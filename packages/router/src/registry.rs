@@ -10,23 +10,27 @@
 use wick_core::{About, WayAbout};
 
 use crate::concept::Concept;
-use crate::jobs::{address_pool, devices, road_map, wireless_network};
+use crate::jobs::{address_pool, devices, home_network, ipv6, load_balancing, road_map, road_rules, tunnel, uplink, wireless_network};
 
 /// Every built job, each with its ways, in the order the overview lists them.
 pub fn built() -> Vec<Concept> {
-    vec![wireless_network::concept(), address_pool::concept(), road_map::concept(), devices::concept()]
+    vec![
+        wireless_network::concept(),
+        address_pool::concept(),
+        road_map::concept(),
+        devices::concept(),
+        uplink::concept(),
+        home_network::concept(),
+        ipv6::concept(),
+        tunnel::concept(),
+        road_rules::concept(),
+        load_balancing::concept(),
+    ]
 }
 
 /// Jobs that are planned but not written yet. Plain title first, expert
 /// term beside it (the same words as `GLOSSARY.md`).
 pub const PLANNED: &[About] = &[
-    About::planned(
-        "home-network",
-        "Home network",
-        "LAN, Linux bridge",
-        "The private network behind the router; every home device is on it.",
-    ),
-    About::planned("uplink", "Uplink", "WAN", "The connection from the router to the internet (a cable, or another Wi-Fi)."),
     About::planned(
         "name-lookup",
         "Name lookup",
@@ -39,12 +43,6 @@ pub const PLANNED: &[About] = &[
         "DNS sinkhole ad blocking",
         "Names on a list get \"no such place\", so ads and trackers don't load.",
     ),
-    About::planned(
-        "road-rules",
-        "Road rules",
-        "policy routing (ip rule, tables, fwmark)",
-        "Pick a different road map by who is sending or what kind of traffic it is.",
-    ),
     About::planned("gatekeeper", "Gatekeeper", "firewall (zones, nftables)", "Decides which traffic may come in, go out, or pass through."),
     About::planned("address-sharing", "Address sharing", "NAT, masquerade", "Many home devices share the uplink's one address."),
     About::planned(
@@ -53,18 +51,11 @@ pub const PLANNED: &[About] = &[
         "port forwarding, DNAT, DMZ",
         "A knock on one of the router's doors from outside is passed to one home device.",
     ),
-    About::planned("tunnel", "Tunnel", "VPN (WireGuard)", "A private, encrypted road between two places over the internet."),
     About::planned(
         "traffic-shaping",
         "Traffic shaping",
         "QoS, SQM, CAKE/fq_codel",
         "Keeps the line from clogging so calls and games stay smooth while big downloads run.",
-    ),
-    About::planned(
-        "load-balancing",
-        "Load balancing",
-        "multi-WAN, failover (mwan3)",
-        "Spread traffic over several uplinks, and stop using one that fails.",
     ),
     About::planned(
         "health-checks",
@@ -103,12 +94,6 @@ pub const PLANNED: &[About] = &[
         "Guest network",
         "isolated SSID on its own subnet and zone",
         "Visitors get the internet, but not the family's computers or the router's settings.",
-    ),
-    About::planned(
-        "ipv6",
-        "Next-generation addresses",
-        "IPv6: router advertisements, SLAAC, DHCPv6, prefix delegation, ULA",
-        "The newer, longer addresses, handed out to each home network and guarded like the old ones.",
     ),
     About::planned(
         "software",

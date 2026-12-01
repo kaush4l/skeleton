@@ -1,0 +1,406 @@
+//! The NetworkManager-and-dnsmasq way of running IPv6 at home.
+//!
+//! The home profile (`wick-lan`, bridge `br-wick`) gets the local prefix's
+//! first address (`<prefix>::1/64`) with `ipv6.method manual`, and the
+//! dnsmasq that NetworkManager already runs for the home network (shared
+//! mode) sends the router advertisements, from one drop-in file of its own:
+//! `/etc/NetworkManager/dnsmasq-shared.d/wick-ipv6.conf`. That file says:
+//! announce the bridge's prefix so devices make their own addresses (SLAAC,
+//! `ra-only`), with the address lifetime and interval from the parameters,
+//! and a router lifetime of 0, so no device takes this router for an IPv6
+//! road to the internet (RFC 7084 G-4, L-4).
+//!
+//! What only this way has: its own setting, the home profile's name
+//! ([`Own`]), and its facts ([`Facts`]: the profile's fields, the drop-in as
+//! it is, the access points in the bridge, fresh random bits).
+//!
+//! What it reads: the home profile's fields, `ip -j addr`, the IPv4 routes
+//! (to find the uplink), the IPv6 routes (an IPv6 road to the internet, if
+//! any), `iw dev`, the drop-in, and random bytes only while no local prefix
+//! is chosen.
+//!
+//! What Apply does, to turn IPv6 on, as one step: write a copy of the
+//! drop-in where nothing reads it and check it with `dnsmasq --test` (both
+//! low impact), write the drop-in, `nmcli connection modify wick-lan
+//! ipv6.method manual ipv6.addresses <prefix>::1/64`, bring the profile up
+//! and restart the access points (dnsmasq reads its files only when it
+//! starts). To turn it off: remove the drop-in, set `ipv6.method disabled`,
+//! bring it up. Undo puts the files back and the two fields as they were
+//! read. Restarting the home network drops every device: high impact.
+//!
+//! What it cannot do: ask the uplink for a prefix (prefix delegation), or
+//! say "this prefix is gone" when it changes (RFC 7084 L-13). Whether
+//! dnsmasq also names itself as a name server in the announcements (RDNSS)
+//! is unverified on the board; names keep working over IPv4.
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+use wick_core::{Allow, Answer, Answers, Change, Command, Look, Need, Plan, Problem, Step, Thing, Way, WayAbout};
+
+use super::{Ipv6, LocalPrefix, Seen, Settings, ADDRESS_LIFETIME, ANNOUNCE_EVERY, SITE_PREFIX};
+use crate::address_plan::{self, Prefix};
+use crate::net::Cidr;
+use crate::programs::{ip, iw, nmcli, od};
+
+/// The profile the board's home network uses, when the settings name none.
+const DEFAULT_PROFILE: &str = "wick-lan";
+
+/// The announcement settings NetworkManager's dnsmasq reads at start.
+const DROP_IN: &str = "/etc/NetworkManager/dnsmasq-shared.d/wick-ipv6.conf";
+
+/// A copy dnsmasq checks before the real file is written. Outside
+/// `dnsmasq-shared.d`, because dnsmasq reads every file in that folder.
+const CHECK_COPY: &str = "/var/lib/wick-ipv6/announce.conf";
+
+/// The IPv6 methods NetworkManager has, which undo may put back.
+const METHODS: &[&str] = &["auto", "dhcp", "manual", "ignore", "disabled", "link-local", "shared"];
+
+pub const WAY: WayAbout = WayAbout {
+    job: "ipv6",
+    id: "nm-dnsmasq",
+    title: "NetworkManager address, dnsmasq announcements",
+    trade_off: "Uses the dnsmasq NetworkManager already runs for the home network, with nothing to install, and announces exactly what this page shows; it needs the home network in shared mode, every change restarts the home network, and it cannot yet ask the uplink for a public prefix.",
+    reads: &[nmcli::READ_HOME, ip::READ_ADDRESSES, ip::READ_ROUTES_V4, ip::READ_ROUTES_V6, iw::READ_DEVICES, od::READ_RANDOM, Allow::File { path: DROP_IN }],
+    changes: &[
+        Change::low(Allow::File { path: CHECK_COPY }, "writes a copy of the announcement settings for dnsmasq to check; nothing uses it"),
+        Change::low(
+            Allow::Program { program: "dnsmasq", args: &["--test", "--conf-file=/var/lib/wick-ipv6/announce.conf"] },
+            "checks the copy's spelling; it changes nothing",
+        ),
+        Change::high(
+            Allow::File { path: DROP_IN },
+            "turns IPv6 announcements on the home network on or off, from the next restart of the home network",
+        ),
+        Change::high(
+            Allow::Program { program: "nmcli", args: &["connection", "modify", "*", "ipv6.method", "*", "ipv6.addresses", "?"] },
+            "gives the home bridge its IPv6 address, or takes it away",
+        ),
+        Change::high(
+            Allow::Program { program: "nmcli", args: &["connection", "up", "*"] },
+            "restarts the home network: every device drops for a few seconds",
+        ),
+        Change::high(
+            Allow::Program { program: "systemctl", args: &["restart", "hostapd@*.service"] },
+            "restarts the access point: every Wi-Fi device drops and must rejoin",
+        ),
+    ],
+    needs: &[
+        Need { thing: Thing::Program("nmcli"), why: "drives NetworkManager, which runs the home network", install: "apt install network-manager" },
+        Need { thing: Thing::Program("dnsmasq"), why: "sends the announcements and checks their file", install: "apt install dnsmasq-base" },
+    ],
+    source: file!(),
+};
+
+pub struct NmDnsmasq;
+
+/// This way's own setting: the home profile's name. Empty means `wick-lan`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Own {
+    pub profile: String,
+}
+
+impl Own {
+    fn profile(&self) -> &str {
+        if self.profile.is_empty() {
+            DEFAULT_PROFILE
+        } else {
+            &self.profile
+        }
+    }
+}
+
+/// What only this way needs from the machine.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Facts {
+    pub fields: BTreeMap<String, String>,
+    /// The drop-in as it is now (`None`: there is none).
+    pub drop_in: Option<String>,
+    pub access_points: Vec<String>,
+}
+
+/// The profile's IPv6 fields as read and checked, so undo puts them back
+/// exactly and nothing odd lands on a command line.
+fn ipv6_now(fields: &BTreeMap<String, String>) -> Option<(String, Vec<Prefix>)> {
+    let method = fields.get("ipv6.method")?.trim().to_string();
+    if !METHODS.contains(&method.as_str()) {
+        return None;
+    }
+    let text = fields.get("ipv6.addresses").cloned().unwrap_or_default();
+    let addresses = text.split(',').map(str::trim).filter(|a| !a.is_empty()).map(|a| Prefix::parse(a).ok()).collect::<Option<Vec<_>>>()?;
+    Some((method, addresses))
+}
+
+/// The drop-in's text, from checked values only: the bridge is an
+/// interface name, the numbers are parameters.
+fn announcement(bridge: &str, s: &Settings) -> String {
+    let lifetime = s.tuning.get(&ADDRESS_LIFETIME);
+    let every = s.tuning.get(&ANNOUNCE_EVERY);
+    format!(
+        "# Written by wick-router (next-generation addresses). NetworkManager's dnsmasq reads it when the home network starts.\n\
+         # Announce the home network's local prefix; devices make their own addresses from it (SLAAC, RFC 4862).\n\
+         enable-ra\n\
+         dhcp-range=::,constructor:{bridge},ra-only,64,{lifetime}\n\
+         # Router lifetime 0: \"I am not a road to the internet\" (RFC 7084 G-4, L-4). One announcement every {every} s.\n\
+         ra-param={bridge},{every},0\n"
+    )
+}
+
+impl Way<Ipv6> for NmDnsmasq {
+    type Own = Own;
+    type Facts = Facts;
+
+    fn about(&self) -> WayAbout {
+        WAY
+    }
+
+    fn looks(&self, settings: &Settings, own: &Own, _seen: &Seen, _facts: &Facts) -> Vec<Look> {
+        let mut looks = vec![
+            nmcli::show(nmcli::HOME_FIELDS, own.profile()),
+            ip::addresses(),
+            ip::routes_v4(),
+            ip::routes_v6(),
+            iw::devices(),
+            Look::file(DROP_IN),
+        ];
+        if settings.local_prefix.is_none() {
+            looks.push(od::random());
+        }
+        looks
+    }
+
+    fn see(&self, _settings: &Settings, own: &Own, answers: &Answers) -> (Seen, Facts) {
+        let profile = own.profile();
+        let mut seen = Seen { source: format!("NetworkManager profile {profile}, ip, iw and {DROP_IN}"), ..Seen::default() };
+        let mut facts = Facts::default();
+        match answers.get(&nmcli::show(nmcli::HOME_FIELDS, profile)) {
+            Some(Answer::Text(text)) => {
+                facts.fields = nmcli::parse_fields(text);
+                let get = |key: &str| facts.fields.get(key).cloned().filter(|v| !v.is_empty());
+                seen.bridge = get("connection.interface-name").filter(|b| crate::net::is_interface_name(b));
+                seen.ipv4_method = get("ipv4.method");
+                seen.ipv6_method = get("ipv6.method");
+            }
+            Some(Answer::Failed(why)) => seen.notes.push(format!("The profile {profile} could not be read: {why}")),
+            _ => {}
+        }
+        match answers.get(&Look::file(DROP_IN)) {
+            Some(Answer::Text(text)) => facts.drop_in = Some(text.clone()),
+            Some(Answer::Failed(why)) => seen.notes.push(format!("{DROP_IN} could not be read: {why}")),
+            _ => {}
+        }
+        seen.announcing = facts.drop_in.is_some();
+        let interfaces = answers.text(&ip::addresses()).and_then(|t| ip::parse_interfaces(t).ok()).unwrap_or_default();
+        let radios = answers.text(&iw::devices()).map(iw::parse_devices).unwrap_or_default();
+        let v6 = |ifname: &str| -> Vec<Cidr> {
+            let found = interfaces.iter().filter(|i| i.ifname == ifname).flat_map(|i| &i.addr_info);
+            found.filter(|a| a.family == "inet6").filter_map(|a| Cidr::parse(&format!("{}/{}", a.local, a.prefixlen))).collect()
+        };
+        let link_local = Cidr::parse("fe80::/10");
+        let global = Cidr::parse("2000::/3");
+        if let Some(bridge) = &seen.bridge {
+            seen.home_addresses = v6(bridge).into_iter().filter(|a| !link_local.is_some_and(|ll| ll.contains(a.address))).collect();
+            facts.access_points = iw::access_points_in(bridge, &interfaces, &radios);
+        }
+        let v4_routes = answers.text(&ip::routes_v4()).and_then(|t| ip::parse_routes(t, false).ok()).unwrap_or_default();
+        seen.uplink =
+            v4_routes.iter().find(|r| r.dst == "default" && r.table() == "main" && r.kind() == "unicast").and_then(|r| r.dev.clone());
+        if let Some(uplink) = &seen.uplink {
+            seen.uplink_global = v6(uplink).into_iter().filter(|a| global.is_some_and(|g| g.contains(a.address))).collect();
+        }
+        let v6_routes = answers.text(&ip::routes_v6()).and_then(|t| ip::parse_routes(t, true).ok()).unwrap_or_default();
+        seen.ipv6_road =
+            v6_routes.iter().find(|r| r.dst == "default" && r.table() == "main" && r.kind() == "unicast").and_then(|r| r.dev.clone());
+        seen.suggested = answers.text(&od::random()).and_then(od::parse_random).and_then(|bytes| LocalPrefix::from_random(&bytes));
+        let named: Vec<(String, String)> = seen.bridge.iter().map(|b| (b.clone(), "the home network".to_string())).collect();
+        seen.claims = address_plan::seen_claims(&interfaces, &named);
+        (seen, facts)
+    }
+
+    fn in_use(&self, seen: &Seen, _facts: &Facts) -> bool {
+        seen.bridge.is_some() && seen.ipv4_method.as_deref() == Some("shared")
+    }
+
+    fn adopt(&self, seen: &Seen, facts: &Facts) -> (Settings, Own) {
+        let configured = ipv6_now(&facts.fields).map(|(_, addresses)| addresses).unwrap_or_default();
+        let site = |a: &Prefix| address_plan::network(Cidr { address: a.address(), prefix: SITE_PREFIX }).to_string();
+        let from_profile = configured.iter().find_map(|a| LocalPrefix::parse(&site(a)).ok());
+        let enabled = seen.announcing && seen.ipv6_method.as_deref() == Some("manual") && from_profile.is_some();
+        let settings = Settings { enabled, local_prefix: from_profile.or(seen.suggested), tuning: Default::default() };
+        (settings, Own { profile: DEFAULT_PROFILE.to_string() })
+    }
+
+    fn check(&self, _old: &Settings, _new: &Settings, own: &Own, seen: &Seen, facts: &Facts) -> Vec<Problem> {
+        if !crate::net::is_interface_name(own.profile()) {
+            return vec![Problem::general("The profile name in ipv6.json (way_settings) must be a plain name like wick-lan.")];
+        }
+        let mut problems = Vec::new();
+        if seen.bridge.is_none() {
+            problems.push(Problem::general(format!(
+                "The home profile {} or its bridge could not be read, so nothing can be planned.",
+                own.profile()
+            )));
+        }
+        if seen.ipv4_method.as_deref() != Some("shared") {
+            problems.push(Problem::general(
+                "NetworkManager runs dnsmasq for the home network only in shared mode, and this way's announcements come from that dnsmasq; the home profile is not in shared mode.",
+            ));
+        }
+        if ipv6_now(&facts.fields).is_none() {
+            problems.push(Problem::general("The home profile's IPv6 fields could not be read, so a change could not be undone exactly."));
+        }
+        problems
+    }
+
+    fn plan(&self, _old: &Settings, new: &Settings, own: &Own, seen: &Seen, facts: &Facts) -> Plan {
+        let (Some(bridge), Some((method, addresses))) = (&seen.bridge, ipv6_now(&facts.fields)) else { return Plan::empty() };
+        let profile = own.profile().to_string();
+        let modify = |method: &str, addresses: &[Prefix]| {
+            let list: Vec<String> = addresses.iter().map(Prefix::to_string).collect();
+            let args = ["connection", "modify", &profile, "ipv6.method", method, "ipv6.addresses", &list.join(",")];
+            Command::program_with("nmcli", args.map(String::from).to_vec())
+        };
+        let restarts = nmcli::bring_up_bridge(&profile, &facts.access_points);
+        let step = if new.enabled {
+            let Some(router) = new.local_prefix.and_then(|p| p.router()) else { return Plan::empty() };
+            let text = announcement(bridge, new);
+            if method == "manual" && addresses == [router] && facts.drop_in.as_deref() == Some(text.as_str()) {
+                return Plan::empty();
+            }
+            Step::new(format!("Give the home network the local IPv6 prefix {} and announce it", router.network()))
+                .run(Command::write_file(CHECK_COPY, text.clone()))
+                .run(Command::program("dnsmasq", &["--test", "--conf-file=/var/lib/wick-ipv6/announce.conf"]))
+                .run(Command::write_file(DROP_IN, text))
+                .run(modify("manual", &[router]))
+                .notice("The home network restarts: every device drops for a few seconds, Wi-Fi devices too. Devices then make IPv6 addresses from the local prefix; the internet stays on the old addresses.")
+        } else {
+            if facts.drop_in.is_none() {
+                return Plan::empty();
+            }
+            Step::new("Stop announcing IPv6 on the home network and take the bridge's IPv6 address away")
+                .run(Command::remove_file(DROP_IN))
+                .run(modify("disabled", &[]))
+                .notice("The home network restarts: every device drops for a few seconds. Devices keep their local IPv6 addresses until they expire, then use only the old addresses.")
+        };
+        let mut step = step;
+        for command in &restarts {
+            step = step.run(command.clone());
+        }
+        step = step.undo(modify(&method, &addresses));
+        for command in restarts {
+            step = step.undo(command);
+        }
+        Plan::new(vec![step])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::concept::Concept;
+    use crate::machine::Machine;
+    use crate::simulated::Simulated;
+    use wick_core::{Impact, Proposal};
+
+    fn adopted() -> Concept {
+        let board = Simulated::new();
+        let mut concept = super::super::concept();
+        concept.probe(&|thing| board.has(thing));
+        concept.adopt(&mut |way, look| board.look(way, look));
+        concept.look(&mut |way, look| board.look(way, look));
+        concept
+    }
+
+    fn propose(concept: &Concept, typed: &[(&str, &str)]) -> Proposal {
+        concept.propose(&typed.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn the_board_adopts_ipv6_off_with_a_local_prefix_made_once_from_random_bits() {
+        let concept = adopted();
+        let settings = concept.settings();
+        assert!(settings.contains("\"enabled\": false") && settings.contains("\"local_prefix\": \"fd4a:7f13:c290::/48\""), "{settings}");
+        let page = concept.page().labels().join("\n");
+        assert!(page.contains("The uplink (wlx020000000a90) offers no IPv6 prefix"), "{page}");
+    }
+
+    #[test]
+    fn a_chosen_prefix_stops_asking_for_random_bits() {
+        let mut concept = adopted();
+        let answers = concept.look(&mut |way, look| Simulated::new().look(way, look));
+        assert!(answers.iter().all(|(look, _)| !look.shown().starts_with("od ")), "the prefix is kept, so no random bits are read again");
+    }
+
+    #[test]
+    fn turning_ipv6_on_checks_the_file_then_writes_it_and_restarts_the_home_network() {
+        let proposal = propose(&adopted(), &[("enabled", "on")]);
+        assert!(proposal.is_ready(), "{:?}", proposal.problems());
+        let step = &proposal.plan().steps[0];
+        let shown: Vec<String> = step.commands.iter().map(Command::short).collect();
+        assert_eq!(
+            shown,
+            [
+                "write /var/lib/wick-ipv6/announce.conf (6 lines)",
+                "dnsmasq --test --conf-file=/var/lib/wick-ipv6/announce.conf",
+                "write /etc/NetworkManager/dnsmasq-shared.d/wick-ipv6.conf (6 lines)",
+                "nmcli connection modify wick-lan ipv6.method manual ipv6.addresses fd4a:7f13:c290::1/64",
+                "nmcli connection up wick-lan",
+                "systemctl restart hostapd@wlp3s0.service",
+            ]
+        );
+        let file = step.commands[2].shown();
+        assert!(file.contains("dhcp-range=::,constructor:br-wick,ra-only,64,2700") && file.contains("ra-param=br-wick,600,0"), "{file}");
+        let undo: Vec<String> = step.undo.iter().map(Command::shown).collect();
+        assert_eq!(
+            undo,
+            [
+                "nmcli connection modify wick-lan ipv6.method disabled ipv6.addresses ''",
+                "nmcli connection up wick-lan",
+                "systemctl restart hostapd@wlp3s0.service"
+            ]
+        );
+        assert_eq!(step.impact(), Impact::High);
+    }
+
+    #[test]
+    fn checking_the_copy_is_low_impact_on_its_own() {
+        let copy = Command::write_file(CHECK_COPY, "x");
+        let test = Command::program("dnsmasq", &["--test", "--conf-file=/var/lib/wick-ipv6/announce.conf"]);
+        assert_eq!((wick_core::reach::impact_of(&WAY, &copy), wick_core::reach::impact_of(&WAY, &test)), (Impact::Low, Impact::Low));
+    }
+
+    #[test]
+    fn off_and_never_on_means_nothing_to_run() {
+        assert!(propose(&adopted(), &[("enabled", "off")]).plan().is_empty());
+    }
+
+    #[test]
+    fn turning_it_off_removes_only_our_file() {
+        let on = announcement("br-wick", &Settings::default());
+        let board = move |way: &WayAbout, look: &Look| match look {
+            Look::File { path } if path == DROP_IN => Answer::Text(on.clone()),
+            _ if look == &nmcli::show(nmcli::HOME_FIELDS, "wick-lan") => Answer::Text(
+                include_str!("../../../fixtures/board/nmcli-wick-lan-more.txt")
+                    .replace("ipv6.method:disabled", "ipv6.method:manual")
+                    .replace("ipv6.addresses:", "ipv6.addresses:fd4a:7f13:c290::1/64"),
+            ),
+            _ => Simulated::new().look(way, look),
+        };
+        let mut concept = super::super::concept();
+        concept.probe(&|_| true);
+        concept.adopt(&mut { board.clone() });
+        concept.look(&mut { board });
+        assert!(concept.settings().contains("\"enabled\": true"));
+        let proposal = propose(&concept, &[("enabled", "off")]);
+        let shown: Vec<String> = proposal.plan().steps[0].commands.iter().map(Command::short).collect();
+        assert_eq!(
+            shown[..2],
+            [
+                "remove /etc/NetworkManager/dnsmasq-shared.d/wick-ipv6.conf",
+                "nmcli connection modify wick-lan ipv6.method disabled ipv6.addresses ''"
+            ]
+        );
+        assert!(proposal.plan().steps[0].undo[0].shown().ends_with("ipv6.method manual ipv6.addresses fd4a:7f13:c290::1/64"));
+    }
+}

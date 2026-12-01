@@ -1,0 +1,147 @@
+# Road rules
+
+The road map page shows that the router can keep more than one map of roads.
+The main map sends everything to the internet through the uplink. Another map
+(say, map 100) might send everything into a tunnel instead.
+
+Road rules decide which map each packet uses. They are read in order, by
+their number, smallest first, and the first rule that fits decides:
+
+- "Anything from the TV uses map 100" sends only the TV through the tunnel.
+- "Anything marked by the firewall as a video call uses map 200."
+
+A rule can also say what happens when its map has no road for a packet: by
+itself, the packet just moves on to the next rule (in the end, the main map,
+straight out to the internet). With "else block", the packet is stopped
+instead. That is a kill switch: the TV's traffic never slips out the normal
+way when the tunnel is down.
+
+Other programs keep rules too. The kernel has three of its own (numbers 0,
+32766, 32767), and Tailscale has five on the board (5210 to 5270). This page
+shows them all and never touches them: wick's rules live only in their own
+range of numbers, 10000 to 19999.
+
+## How it really works
+
+- **The routing policy database.** Linux keeps a list of rules (`ip rule`),
+  read by priority. Each rule has selectors (`from` a source prefix, `to` a
+  destination prefix, `iif` the arriving interface, `fwmark value/mask` a mark
+  a firewall set) and an action: `lookup <table>`, or stop the packet
+  (`unreachable`, `blackhole`, `prohibit`). If the looked-up table has no
+  route that fits, the lookup fails and the next rule is tried.
+- **Tables.** `local` (255) and `default` (253) belong to the kernel; `main`
+  (254) is the normal map; 1 to 252 are free for other maps. The road map page
+  adds roads to them.
+- **Separate families.** IPv4 and IPv6 have separate rule lists
+  (`ip -6 rule`); a rule written for one does nothing for the other.
+- **Marks.** A mark is a number the firewall puts on a packet. Several
+  programs mark packets (Tailscale uses the bits `0xff0000`), so each uses
+  only its own bits, given by the mask. This page refuses a mask that shares
+  bits with another program's.
+- **Reverse-path check.** With rules by sender, replies may come back on
+  another road than the kernel expects; a strict check (`rp_filter` 1) drops
+  them. Loose (2) is the usual setting with policy routing; the board's is 2.
+
+## The ways
+
+One way does this job today.
+
+### iproute2 (ip rule)
+
+Trade-off: takes effect at once with nothing extra installed, and matches by
+sender, destination, arriving interface or firewall mark; the kernel forgets
+the rules when the router restarts.
+
+- Needs: `ip` (`apt install iproute2`).
+- Reads: `ip -j rule` and `ip -j -6 rule`, `ip -j -4 route show table all`
+  and `ip -j -6 route show table all` (which maps have roads), `ip -j addr`
+  (interface names) and `/proc/sys/net/ipv4/conf/all/rp_filter`.
+- A rule in wick's range that uses something this page does not write
+  (`uidrange`, `ipproto`, `not`, `suppress_prefixlength`...) is refused,
+  never changed or removed.
+- Not yet: matching by port or protocol (that needs a firewall mark from the
+  gatekeeper), and keeping rules across a restart.
+
+## What this page shows
+
+- **Road rules now, in the order they are read**: every rule of both
+  families with its number, what it matches, what it does (and "it has no
+  roads: falls through" when its map is empty), and whose it is: wick's, the
+  kernel's, Tailscale's or another program's.
+- **Worth knowing**: a strict reverse-path check when you have rules by
+  sender, and what "else block" is for. A link to the road maps.
+- The settings form, what this way may read and change, what was read, and
+  this guide.
+
+## Settings
+
+### Your road rules
+
+One rule per line: its number, what it matches, which map to use, and if you
+like "else block":
+
+```
+10010 from 10.77.0.50/32 use 100 else block
+10020 in br-wick to 10.20.0.0/16 use 100
+10030 mark 0x100/0xff00 use 200
+10040 from fd4a:7f13:c290::/64 use 100
+```
+
+The words: `from <range>` (who sends), `to <range>` (where to), `in
+<interface>` (arriving on), `mark <value/mask>` (marked by the firewall),
+`use <map>` (main, or 1 to 252), `else block`, and `ipv6` for an IPv6 rule
+that names no address. The expert words `iif`, `fwmark`, `lookup` and
+`table` work too. Ranges are whole networks (`10.77.0.50/32`, not
+`10.77.0.50/24`). A rule must match something; one that matches everything
+would move all traffic. "else block" takes the next number too. Expert note:
+`ip rule add priority <n> ... lookup <table>`, plus `unreachable` at n+1.
+
+### First rule number wick may use
+
+The start of wick's own range of rule numbers (10000 unless you change it).
+wick never adds, changes or removes a rule outside its range. Expert note:
+parameter `first_rule_number`.
+
+### Last rule number wick may use
+
+The end of wick's range (19999 unless you change it); at most 32765, so the
+kernel's 32766 and 32767 stay its own. Expert note: parameter
+`last_rule_number`.
+
+### Most road rules
+
+How many rules the list may hold (1 to 1024, 64 unless you change it).
+Expert note: parameter `most_rules`.
+
+## Exactly what Apply does on the board
+
+One step per kernel rule that changes, each **high impact** (it moves
+traffic):
+
+- adding: `ip rule add priority 10010 from 10.77.0.50/32 lookup 100`, and for
+  else block `ip rule add priority 10011 from 10.77.0.50/32 unreachable`
+  (`ip -6 rule add ...` for IPv6); undo deletes exactly that rule;
+- removing: `ip rule del priority <n> <its selectors as read> <its action>`;
+  undo adds it back exactly so.
+
+Removals run first, then additions in number order, so a rule's "else block"
+comes after its lookup. What you notice: matching traffic takes the new road
+at once; connections already open may stop and start again.
+
+## Safety notes
+
+- Rules outside wick's range (the kernel's, Tailscale's) are never changed or
+  removed.
+- A rule into a map with no roads falls through to the next rule; use "else
+  block" for traffic that must never leave another way (a kill switch).
+- A rule that matches everything is refused: it would move all traffic, the
+  owner's too.
+- Rules by sender with a strict reverse-path check can drop replies; the page
+  says so.
+
+## Sources
+
+- ip-rule(8): https://man7.org/linux/man-pages/man8/ip-rule.8.html
+- Kernel IP sysctls (`rp_filter`): https://docs.kernel.org/networking/ip-sysctl.html
+- RFC 3704, ingress filtering for multihomed networks (reverse-path checks): https://www.rfc-editor.org/rfc/rfc3704.html
+- The research notes behind this chapter: `docs/research/networking-sources.md`, section 8.

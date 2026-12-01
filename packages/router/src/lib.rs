@@ -21,10 +21,13 @@
 //! - [`layout`]: menus as data (DD-WRT tabs, OpenWrt side menu, simple).
 //! - [`net`], [`files`]: small helpers (address ranges, MAC addresses,
 //!   interface names; writing files atomically).
+//! - [`address_plan`]: which address blocks the router already uses, and
+//!   the one overlap check every job calls before it claims another.
 //!
 //! The package works without the server: `examples/look.rs` looks at the
 //! simulated board and proposes a change, in a few lines.
 
+pub mod address_plan;
 pub mod applier;
 pub mod concept;
 pub mod files;

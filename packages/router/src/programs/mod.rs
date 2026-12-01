@@ -10,15 +10,25 @@
 //! - [`nmcli`]: NetworkManager's command line: connection profiles. Text.
 //! - [`dnsmasq`]: the lease file of the address pool. Text.
 //! - [`hostapd`]: `hostapd_cli`, hostapd's own control interface. Text.
+//! - [`tailscale`]: the mesh VPN's status and preferences. JSON.
+//! - [`curl`]: the internet check through one uplink (the one look that
+//!   leaves the machine, asked only when the owner turns it on).
+//! - [`od`]: random bytes from the kernel, for keys and prefixes made once.
+//! - [`keyfile`]: not a reader: NetworkManager's profile files, written only
+//!   from checked values (for profiles that hold a secret).
 //!
 //! Parsers never panic and never guess: a line they do not understand is
 //! skipped, a whole answer they cannot read is an error sentence.
 
+pub mod curl;
 pub mod dnsmasq;
 pub mod hostapd;
 pub mod ip;
 pub mod iw;
+pub mod keyfile;
 pub mod nmcli;
+pub mod od;
+pub mod tailscale;
 
 /// The text of a fixture recorded on the board, for parser tests.
 #[cfg(test)]

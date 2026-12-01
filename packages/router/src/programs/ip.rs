@@ -1,12 +1,17 @@
-//! `ip`, from iproute2: the addresses, routes and neighbours of the machine.
+//! `ip`, from iproute2: the addresses, routes, neighbours and road rules of
+//! the machine.
 //!
 //! `ip -j` prints JSON, so these readers are serde structs with only the
 //! fields we use; any other field is ignored, a missing optional one is
 //! `None`. Expert names: `ip -j addr` lists interfaces and their addresses,
 //! `ip -j -4 route show table all` and `ip -j -6 route show table all` every
-//! routing table of each family, `ip -j neigh` the neighbour table (ARP for
-//! IPv4, NDP for IPv6: which hardware address answered for which IP
-//! address).
+//! routing table of each family (a multipath route lists its next hops, each
+//! with a weight), `ip -j neigh` the neighbour table (ARP for IPv4, NDP for
+//! IPv6: which hardware address answered for which IP address), and `ip -j
+//! rule` / `ip -j -6 rule` the road rules (the routing policy database; `ip
+//! rule` lists IPv4 unless told `-6`). A rule keeps every field this reader
+//! does not model, so a job can tell a rule it understands from one it does
+//! not.
 //!
 //! Routes are always asked one family at a time: on iproute2 6.1 (the
 //! board's) `ip -j route show table all` without `-4` already prints both
@@ -19,6 +24,8 @@ pub const READ_ADDRESSES: Allow = Allow::Program { program: "ip", args: &["-j", 
 pub const READ_ROUTES_V4: Allow = Allow::Program { program: "ip", args: &["-j", "-4", "route", "show", "table", "all"] };
 pub const READ_ROUTES_V6: Allow = Allow::Program { program: "ip", args: &["-j", "-6", "route", "show", "table", "all"] };
 pub const READ_NEIGHBOURS: Allow = Allow::Program { program: "ip", args: &["-j", "neigh"] };
+pub const READ_RULES_V4: Allow = Allow::Program { program: "ip", args: &["-j", "rule"] };
+pub const READ_RULES_V6: Allow = Allow::Program { program: "ip", args: &["-j", "-6", "rule"] };
 
 pub fn addresses() -> Look {
     Look::command("ip", &["-j", "addr"])
@@ -34,6 +41,16 @@ pub fn routes_v6() -> Look {
 
 pub fn neighbours() -> Look {
     Look::command("ip", &["-j", "neigh"])
+}
+
+/// `ip -j rule`: the IPv4 road rules (`ip rule` lists IPv4 unless told `-6`).
+pub fn rules_v4() -> Look {
+    Look::command("ip", &["-j", "rule"])
+}
+
+/// `ip -j -6 rule`: the IPv6 road rules.
+pub fn rules_v6() -> Look {
+    Look::command("ip", &["-j", "-6", "rule"])
 }
 
 /// One interface from `ip -j addr`.
@@ -83,10 +100,26 @@ pub struct Route {
     pub kind: Option<String>,
     #[serde(default)]
     pub flags: Vec<String>,
+    /// The next routers of a route over several ways at once (multipath),
+    /// each with its weight. Empty for an ordinary route.
+    #[serde(default)]
+    pub nexthops: Vec<Nexthop>,
     /// Which family's table it came from. `ip` writes "default" for both
     /// families, so this is what tells the two default routes apart.
     #[serde(skip)]
     pub ipv6: bool,
+}
+
+/// One next router of a multipath route.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+pub struct Nexthop {
+    #[serde(default)]
+    pub gateway: Option<String>,
+    #[serde(default)]
+    pub dev: Option<String>,
+    /// How large a share of new flows it gets (1 to 256).
+    #[serde(default)]
+    pub weight: Option<u32>,
 }
 
 impl Route {
@@ -111,6 +144,74 @@ pub struct Neighbour {
     /// "REACHABLE", "STALE", "FAILED"...
     #[serde(default)]
     pub state: Vec<String>,
+}
+
+/// One road rule from `ip -j rule` (policy routing). `ip` leaves out a
+/// selector that is not set, writes `"src": "all"` for "from anywhere", and
+/// leaves out `srclen` / `dstlen` when the range is one whole address.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+pub struct Rule {
+    pub priority: u32,
+    #[serde(default)]
+    pub src: Option<String>,
+    #[serde(default)]
+    pub srclen: Option<u8>,
+    #[serde(default)]
+    pub dst: Option<String>,
+    #[serde(default)]
+    pub dstlen: Option<u8>,
+    /// Packets arriving on this interface.
+    #[serde(default)]
+    pub iif: Option<String>,
+    #[serde(default)]
+    pub oif: Option<String>,
+    /// The mark a firewall put on the packet, and the bits that count.
+    #[serde(default)]
+    pub fwmark: Option<String>,
+    #[serde(default)]
+    pub fwmask: Option<String>,
+    /// The table to look in, when the rule looks one up.
+    #[serde(default)]
+    pub table: Option<String>,
+    /// What the rule does when it does not look up a table: "unreachable",
+    /// "blackhole", "prohibit", "goto"...
+    #[serde(default)]
+    pub action: Option<String>,
+    /// Which family's list it came from.
+    #[serde(skip)]
+    pub ipv6: bool,
+    /// Every other field `ip` printed (`suppress_prefixlength`, `uidrange`,
+    /// `ipproto`, `not`...), so a reader can tell a rule it fully
+    /// understands from one it does not.
+    #[serde(flatten)]
+    pub other: std::collections::BTreeMap<String, serde_json::Value>,
+}
+
+impl Rule {
+    /// The source range, with the whole-address length filled in.
+    pub fn from(&self) -> Option<String> {
+        self.range(self.src.as_deref(), self.srclen)
+    }
+
+    /// The destination range, with the whole-address length filled in.
+    pub fn to(&self) -> Option<String> {
+        self.range(self.dst.as_deref(), self.dstlen)
+    }
+
+    fn range(&self, address: Option<&str>, length: Option<u8>) -> Option<String> {
+        let address = address.filter(|a| *a != "all")?;
+        let whole = if self.ipv6 { 128 } else { 32 };
+        Some(format!("{address}/{}", length.unwrap_or(whole)))
+    }
+}
+
+/// Read `ip -j rule` or `ip -j -6 rule`; `ipv6` says which was asked.
+pub fn parse_rules(text: &str, ipv6: bool) -> Result<Vec<Rule>, String> {
+    let mut rules: Vec<Rule> = serde_json::from_str(text).map_err(|e| format!("Could not read the output of `ip -j rule`: {e}."))?;
+    for rule in &mut rules {
+        rule.ipv6 = ipv6;
+    }
+    Ok(rules)
 }
 
 pub fn parse_interfaces(text: &str) -> Result<Vec<Interface>, String> {
@@ -154,6 +255,15 @@ mod tests {
     }
 
     #[test]
+    fn a_multipath_route_lists_its_next_routers_with_weights() {
+        let text = r#"[{"dst":"default","protocol":"static","metric":50,"flags":[],"nexthops":[{"gateway":"192.168.8.1","dev":"wlx020000000a90","weight":3,"flags":[]},{"gateway":"198.51.100.1","dev":"end0","weight":1,"flags":[]}]}]"#;
+        let routes = parse_routes(text, false).unwrap_or_default();
+        assert_eq!(routes[0].nexthops.len(), 2);
+        assert_eq!(routes[0].nexthops[0].weight, Some(3));
+        assert_eq!(routes[0].nexthops[1].dev.as_deref(), Some("end0"));
+    }
+
+    #[test]
     fn ipv6_routes_read_the_same_way() {
         let routes = parse_routes(&fixture("ip6-route-all.json"), true).unwrap_or_default();
         assert!(routes.iter().any(|r| r.dst == "fd7a:115c:a1e0::/48" && r.table() == "52" && r.ipv6));
@@ -173,6 +283,28 @@ mod tests {
         assert_eq!(neighbours.len(), 5);
         let failed = neighbours.iter().find(|n| n.dst == "192.168.11.71");
         assert!(failed.is_some_and(|n| n.lladdr.is_none() && n.state == ["FAILED"]));
+    }
+
+    #[test]
+    fn the_board_has_the_kernels_rules_and_tailscales_five() {
+        let rules = parse_rules(&fixture("ip-rule.json"), false).unwrap_or_default();
+        let priorities: Vec<u32> = rules.iter().map(|r| r.priority).collect();
+        assert_eq!(priorities, [0, 5210, 5230, 5250, 5270, 32766, 32767]);
+        let mark = rules.iter().find(|r| r.priority == 5210);
+        assert!(mark.is_some_and(|r| r.fwmark.as_deref() == Some("0x80000") && r.fwmask.as_deref() == Some("0xff0000")));
+        assert!(rules.iter().any(|r| r.priority == 5250 && r.action.as_deref() == Some("unreachable") && r.table.is_none()));
+        assert!(rules.iter().all(|r| r.from().is_none()), "every board rule is from anywhere");
+    }
+
+    #[test]
+    fn a_rule_for_one_address_gets_its_whole_length() {
+        let rules = parse_rules(
+            r#"[{"priority":10010,"src":"10.77.0.50","table":"100"},{"priority":10020,"src":"10.77.0.0","srclen":24,"table":"100"}]"#,
+            false,
+        );
+        let rules = rules.unwrap_or_default();
+        assert_eq!(rules[0].from().as_deref(), Some("10.77.0.50/32"));
+        assert_eq!(rules[1].from().as_deref(), Some("10.77.0.0/24"));
     }
 
     #[test]

@@ -6,6 +6,12 @@
 //! written as `\:` or `\\`; the reader undoes that. An unset value prints as
 //! nothing after the colon.
 //!
+//! Lists (`nmcli -t -f <columns> connection show`, `... device`) print one
+//! line per row with the columns joined by `:`; a `:` inside a value is
+//! written `\:`. [`split_terse`] splits such a line back into its columns.
+//! `nmcli -t -f <fields> device show <interface>` prints one `FIELD:value`
+//! line per field, numbered when there are several (`IP4.DNS[1]:...`).
+//!
 //! Asking for a field this NetworkManager does not have fails the whole
 //! command ("invalid field"), so fields that came later are asked only when
 //! `nmcli --version` says they exist: the shared-mode pool fields arrived in
@@ -14,7 +20,7 @@
 
 use std::collections::BTreeMap;
 
-use wick_core::{Allow, Look};
+use wick_core::{Allow, Command, Look};
 
 /// The profile fields every NetworkManager this project knows has.
 pub const PROFILE_FIELDS: &str = "connection.interface-name,ipv4.method,ipv4.addresses";
@@ -28,6 +34,36 @@ pub const POOL_FIELDS_SINCE: Version = Version(1, 52, 0);
 pub const READ_PROFILE: Allow = Allow::Program { program: "nmcli", args: &["-t", "-f", PROFILE_FIELDS, "connection", "show", "*"] };
 pub const READ_POOL: Allow = Allow::Program { program: "nmcli", args: &["-t", "-f", POOL_FIELDS, "connection", "show", "*"] };
 pub const READ_VERSION: Allow = Allow::Program { program: "nmcli", args: &["--version"] };
+
+/// The columns of the profile list this project asks for: name, id, type,
+/// the interface it is active on, whether it is active, and the file it is
+/// kept in (so a way only writes the file the profile really lives in).
+pub const LIST_FIELDS: &str = "NAME,UUID,TYPE,DEVICE,ACTIVE,FILENAME";
+
+/// The columns of the device list.
+pub const DEVICE_LIST_FIELDS: &str = "DEVICE,TYPE,STATE,CONNECTION";
+
+/// What one device holds now: its state, profile, IPv4 setup, and what the
+/// DHCP server said (the options, among them the sign-in page of RFC 8910
+/// and classless routes of RFC 3442).
+pub const DEVICE_FIELDS: &str = "GENERAL.STATE,GENERAL.CONNECTION,IP4.ADDRESS,IP4.GATEWAY,IP4.DNS,DHCP4";
+
+/// The home profile's fields the home-network and IPv6 jobs read: its
+/// bridge, IPv4 setup, spanning tree and IPv6 setup. Every NetworkManager
+/// this project knows has them.
+pub const HOME_FIELDS: &str =
+    "connection.id,connection.uuid,connection.interface-name,ipv4.method,ipv4.addresses,bridge.stp,ipv6.method,ipv6.addresses";
+
+pub const READ_HOME: Allow = Allow::Program { program: "nmcli", args: &["-t", "-f", HOME_FIELDS, "connection", "show", "*"] };
+
+/// A profile's route cost (`-1`: NetworkManager's default for its kind).
+pub const METRIC_FIELDS: &str = "connection.id,connection.interface-name,ipv4.route-metric";
+
+pub const READ_METRIC: Allow = Allow::Program { program: "nmcli", args: &["-t", "-f", METRIC_FIELDS, "connection", "show", "*"] };
+
+pub const READ_LIST: Allow = Allow::Program { program: "nmcli", args: &["-t", "-f", LIST_FIELDS, "connection", "show"] };
+pub const READ_DEVICE_LIST: Allow = Allow::Program { program: "nmcli", args: &["-t", "-f", DEVICE_LIST_FIELDS, "device"] };
+pub const READ_DEVICE: Allow = Allow::Program { program: "nmcli", args: &["-t", "-f", DEVICE_FIELDS, "device", "show", "*"] };
 
 /// A NetworkManager version: major, minor, micro.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -52,6 +88,156 @@ pub fn pool(name: &str) -> Look {
 /// `nmcli --version`
 pub fn version() -> Look {
     Look::command("nmcli", &["--version"])
+}
+
+/// `nmcli -t -f <fields> connection show <profile>`, for any field set a
+/// way declared (each way declares its own, with the profile as `*`).
+pub fn show(fields: &str, profile: &str) -> Look {
+    Look::command("nmcli", &["-t", "-f", fields, "connection", "show", profile])
+}
+
+/// `nmcli -t -f NAME,UUID,TYPE,DEVICE,ACTIVE,FILENAME connection show`
+pub fn list() -> Look {
+    Look::command("nmcli", &["-t", "-f", LIST_FIELDS, "connection", "show"])
+}
+
+/// `nmcli -t -f DEVICE,TYPE,STATE,CONNECTION device`
+pub fn device_list() -> Look {
+    Look::command("nmcli", &["-t", "-f", DEVICE_LIST_FIELDS, "device"])
+}
+
+/// `nmcli -t -f <device fields> device show <interface>`
+pub fn device(interface: &str) -> Look {
+    Look::command("nmcli", &["-t", "-f", DEVICE_FIELDS, "device", "show", interface])
+}
+
+/// Bring the home profile up again, then restart hostapd for every access
+/// point that was a port of its bridge. Two jobs change the home profile
+/// (home-network, ipv6), and both must do this: on the board hostapd adds
+/// the radio to the bridge itself, and bringing the profile up can rebuild
+/// the bridge without it (address_pool/nm_shared.rs does the same).
+pub fn bring_up_bridge(profile: &str, access_points: &[String]) -> Vec<Command> {
+    let mut commands = vec![Command::program_with("nmcli", vec!["connection".into(), "up".into(), profile.to_string()])];
+    for ap in access_points {
+        commands.push(Command::program_with("systemctl", vec!["restart".into(), format!("hostapd@{ap}.service")]));
+    }
+    commands
+}
+
+/// One profile from the list.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Profile {
+    pub name: String,
+    pub uuid: String,
+    /// `802-11-wireless`, `802-3-ethernet`, `bridge`, `wireguard`, `tun`...
+    pub kind: String,
+    /// The interface it is active on, if it is.
+    pub device: Option<String>,
+    pub active: bool,
+    /// The file NetworkManager keeps it in, if it has one.
+    pub filename: Option<String>,
+}
+
+/// One device from the device list.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Device {
+    pub interface: String,
+    /// `ethernet`, `wifi`, `bridge`, `tun`, `wireguard`...
+    pub kind: String,
+    /// `connected`, `disconnected`, `unavailable` (no cable), `unmanaged`...
+    pub state: String,
+    pub profile: Option<String>,
+}
+
+/// What one device holds now (`device show`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DeviceNow {
+    /// `100 (connected)`, `30 (disconnected)`...
+    pub state: String,
+    pub profile: Option<String>,
+    /// `192.168.10.212/22`
+    pub addresses: Vec<String>,
+    pub gateway: Option<String>,
+    pub dns: Vec<String>,
+    /// What the DHCP server sent, by NetworkManager's option names.
+    pub dhcp: BTreeMap<String, String>,
+}
+
+/// Split one terse list line into its columns, undoing `\:` and `\\`.
+pub fn split_terse(line: &str) -> Vec<String> {
+    let mut columns = vec![String::new()];
+    let mut chars = line.chars();
+    while let Some(c) = chars.next() {
+        let kept = match c {
+            ':' => {
+                columns.push(String::new());
+                continue;
+            }
+            '\\' => match chars.next() {
+                Some(next) => next,
+                None => continue,
+            },
+            other => other,
+        };
+        if let Some(column) = columns.last_mut() {
+            column.push(kept);
+        }
+    }
+    columns
+}
+
+/// Read the profile list (columns [`LIST_FIELDS`]). Lines with too few
+/// columns (or starting with `#`) are skipped.
+pub fn parse_list(text: &str) -> Vec<Profile> {
+    let rows = text.lines().filter(|l| !l.starts_with('#')).map(split_terse);
+    rows.filter(|c| c.len() >= 6)
+        .map(|c| Profile {
+            name: c[0].clone(),
+            uuid: c[1].clone(),
+            kind: c[2].clone(),
+            device: Some(c[3].clone()).filter(|d| !d.is_empty()),
+            active: c[4] == "yes",
+            filename: Some(c[5].clone()).filter(|f| !f.is_empty()),
+        })
+        .collect()
+}
+
+/// Read the device list (columns [`DEVICE_LIST_FIELDS`]).
+pub fn parse_device_list(text: &str) -> Vec<Device> {
+    let rows = text.lines().filter(|l| !l.starts_with('#')).map(split_terse);
+    rows.filter(|c| c.len() >= 4)
+        .map(|c| Device {
+            interface: c[0].clone(),
+            kind: c[1].clone(),
+            state: c[2].clone(),
+            profile: Some(c[3].clone()).filter(|p| !p.is_empty()),
+        })
+        .collect()
+}
+
+/// Read `device show`: `IP4.ADDRESS[1]:...`, `IP4.DNS[2]:...`, and
+/// `DHCP4.OPTION[n]:name = value`.
+pub fn parse_device(text: &str) -> DeviceNow {
+    let mut now = DeviceNow::default();
+    for line in text.lines().filter(|l| !l.starts_with('#')) {
+        let Some((key, value)) = line.split_once(':') else { continue };
+        let value = unescape(value);
+        let field = key.split('[').next().unwrap_or_default();
+        match field {
+            "GENERAL.STATE" => now.state = value,
+            "GENERAL.CONNECTION" => now.profile = Some(value).filter(|p| !p.is_empty() && p != "--"),
+            "IP4.ADDRESS" if !value.is_empty() => now.addresses.push(value),
+            "IP4.GATEWAY" => now.gateway = Some(value).filter(|g| !g.is_empty() && g != "--"),
+            "IP4.DNS" if !value.is_empty() => now.dns.push(value),
+            "DHCP4.OPTION" => {
+                if let Some((name, said)) = value.split_once(" = ") {
+                    now.dhcp.insert(name.trim().to_string(), said.trim().to_string());
+                }
+            }
+            _ => {}
+        }
+    }
+    now
 }
 
 /// Read `nmcli tool, version 1.46.0` (other lines are skipped).
@@ -114,6 +300,44 @@ mod tests {
         assert!(version.is_some_and(|v| v < POOL_FIELDS_SINCE));
         assert_eq!(parse_version("nmcli tool, version 1.52.0-1ubuntu1\n"), Some(Version(1, 52, 0)));
         assert_eq!(parse_version("Error: something"), None);
+    }
+
+    #[test]
+    fn the_board_lists_its_profiles_with_the_uplink_active_on_the_usb_radio() {
+        let real = fixture("nmcli-connections.txt");
+        let first = real.lines().next().map(split_terse).unwrap_or_default();
+        assert_eq!(first, ["wick-lan", "5efa33c4-9941-492d-bf2e-bc0134d01416", "bridge", "br-wick", "no", "yes"]);
+        let profiles = parse_list(&fixture("nmcli-connections-files.txt"));
+        let uplink = profiles.iter().find(|p| p.name == "guest-a9000");
+        assert!(uplink.is_some_and(|p| p.kind == "802-11-wireless" && p.active && p.device.as_deref() == Some("wlx020000000a90")));
+        assert!(uplink.is_some_and(|p| p.filename.as_deref() == Some("/etc/NetworkManager/system-connections/guest-a9000.nmconnection")));
+        assert!(profiles.iter().any(|p| p.name == "Wired connection 1" && !p.active && p.device.is_none()));
+    }
+
+    #[test]
+    fn the_board_has_two_ethernet_ports_without_a_cable() {
+        let devices = parse_device_list(&fixture("nmcli-devices.txt"));
+        assert_eq!(devices.len(), 12);
+        let wifi = devices.iter().find(|d| d.interface == "wlx020000000a90");
+        assert!(wifi.is_some_and(|d| d.kind == "wifi" && d.state == "connected" && d.profile.as_deref() == Some("guest-a9000")));
+        let cables: Vec<&str> =
+            devices.iter().filter(|d| d.kind == "ethernet" && d.state == "unavailable").map(|d| d.interface.as_str()).collect();
+        assert_eq!(cables, ["end0", "enx020000000e70"]);
+    }
+
+    #[test]
+    fn the_uplink_device_shows_its_address_gateway_and_dhcp_answer() {
+        let now = parse_device(&fixture("nmcli-device-wlx020000000a90.txt"));
+        assert_eq!(now.addresses, ["192.168.10.212/22"]);
+        assert_eq!(now.gateway.as_deref(), Some("192.168.8.1"));
+        assert_eq!(now.dns, ["192.168.8.1"]);
+        assert_eq!(now.profile.as_deref(), Some("guest-a9000"));
+        assert_eq!(now.dhcp.get("dhcp_lease_time").map(String::as_str), Some("3600"));
+    }
+
+    #[test]
+    fn a_colon_inside_a_list_value_stays_in_its_column() {
+        assert_eq!(split_terse("Cafe\\: Free:uuid:802-11-wireless::no:"), ["Cafe: Free", "uuid", "802-11-wireless", "", "no", ""]);
     }
 
     #[test]

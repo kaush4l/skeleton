@@ -1,0 +1,11 @@
+{
+  "_synthetic": "what `tailscale debug prefs` prints on the board, cut to the fields wick reads (tailscaled strips keys from these); not recorded. Using no exit node, not accepting other devices' routes and offering none matches table 52 in ip4-route-all.json, which holds only Tailscale's own addresses",
+  "ControlURL": "https://controlplane.tailscale.com",
+  "RouteAll": false,
+  "ExitNodeID": "",
+  "ExitNodeIP": "",
+  "ExitNodeAllowLANAccess": false,
+  "CorpDNS": true,
+  "WantRunning": true,
+  "AdvertiseRoutes": null
+}
