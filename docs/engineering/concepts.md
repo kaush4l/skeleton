@@ -161,12 +161,13 @@ Every value here is passed in by the caller and returned by value or by borrow.
 | Part | Plain meaning | Expert note | File |
 |---|---|---|---|
 | `main`, `Wick` | starts everything; `Wick` is everything a handler can reach | `web::Data<Wick>` (an `Arc`); `serve_forever`, `apply_kept_once`, `tick_forever`, `adopt_in_background`, `Wick::look_first` | `server/src/main.rs` |
-| command line | `wickd`, `wickd password`, `token`, `helper`, `apply-kept`, `reset`, `version`, `wake`, `usage-snapshot` | `cli::parse`, `Command`, `Serve`, `MachineKind` | `server/src/cli.rs` |
+| command line | `wickd`, `wickd` `password`, `token`, `helper`, `apply-kept`, `check`, `install`, `reset`, `version`, `wake`, `usage-snapshot`; and the commands a job adds (`registry::JOB_COMMANDS`): `blocklist-summary`, `blocklist-build` | `cli::parse`, `Command`, `Serve`, `MachineKind` | `server/src/cli.rs` |
 | `wickd.json` | the server's own settings: mode, tokens' hashes, listen addresses, parameters | `Config`, `Mode` (`Observe`, `Apply`), `Scope` (`Read`, `Plan`, `Apply`), `Autonomy`, `TokenEntry` | `server/src/config.rs` |
 | guard | the doors every connection and request passes: who may connect, connection slots, Host, Origin, CSRF, login, token, rate limits, body in time | `Guard`, `Peers`, `Slots`, `Slot`, `Visitor`, `Token`, `Limits`, `guard::gate` | `server/src/guard.rs` |
 | TLS | HTTPS on every listener but loopback; the owner's certificate or a self-signed one kept | `tls::given`, `tls::served`; rustls with graviola | `server/src/tls.rs` |
 | listen rule | where wickd may answer: loopback, a private address on a home interface, Tailscale; never an uplink | `listen::read`, `listen::peers`, `listen::why_allowed` | `server/src/listen.rs` |
 | lifecycle | the one object every page and tool goes through; one change at a time | `Lifecycle`, `Actor` (`Owner`, `Agent`, `Clock`, `Boot`), `TokenName`, `Rules`, `Planned`, `Outcome`, `LookOrder`, `Looked` | `server/src/lifecycle.rs` |
+| how a change ended | the last undo and its cause, and how each plan ended: values kept in memory, never journal sentences read back (A169) | `Ended`, `LastUndo`, `UndoCause`, `endings::by_itself` | `server/src/lifecycle/endings.rs` |
 | places | where each stage happens in the code, for `/lifecycle` and `docs/lifecycle.md` | `PLACES`, `Spot`, `Part`, `places::markdown` | `server/src/places.rs` |
 | pages | the HTML routes: overview, job pages, plans, guide, lifecycle, old menus, login | `pages::routes`, `pages::job_page`, `pages::propose`, `pages::act` | `server/src/pages.rs` |
 | HTML renderer | draws a `Node` tree as HTML, every value escaped | `html::node`, `html::draw`, `html::escape` | `server/src/html.rs` |
@@ -179,8 +180,20 @@ Every value here is passed in by the caller and returned by value or by borrow.
 | schedules runner | runs a due timetable line the owner approved, as the clock | `schedule::tick`, `schedule::approvals`, `Runner`, `Approval` | `server/src/schedule.rs` |
 | health tick | asks the armed health checks' probes when due, counts them, writes the results file | `health::health_forever`, `health::round`, `Monitor` | `server/src/health.rs` |
 | live graphs | the speed page, read only while someone watches | `/graphs`, `Readings` | `server/src/graphs.rs` |
+| steady answers | the outermost layer around every request: refuses too big a head, cuts a late answer (503), turns a panic into a 500, times each answer by kind; `/api/wickd` gives those times (A147) | `steady::steady`, `Steady`, `steady::watch_worker`, `steady::on_connect`, `steady::watch_panics` | `server/src/steady.rs` |
+| auto check | runs the fixed list of read-only checks for the owner, an agent or the health tick; keeps the newest reports | `auto_check::run_in_server`, `auto_check::Reports` | `server/src/auto_check.rs` |
+| monitor | the Status page's cards of how the network has been, and the owner's "run the auto check" button | `monitor::status_cards`, `/admin/auto-check` | `server/src/monitor.rs` |
+| pictures | a history with its p50, p95 and p99, and a timeline of drops, drawn as SVG with no JavaScript | `pictures::history_svg`, `pictures::timeline_svg` | `server/src/pictures.rs` |
+| concepts page | every job on one page, with its ways, options and numbers | `concepts::concepts_screen`, `/concepts` | `server/src/concepts.rs` |
+| skins | the old products' looks drawn over the same pages (A145) | `look::Skin`, `look::stylesheet`, `/skins/{name}` | `server/src/look.rs` |
+| DD-WRT import | a DD-WRT router's settings made into one plan per job; nothing applied here (A146) | `dropin::import`, `dropin::for_agent`, `/import/dd-wrt` | `server/src/dropin.rs` |
+| install | `wickd install`: the README's dozen commands as one plan, taken with `--apply` (F-55) | `install::plan`, `install::run`, `install::look` | `server/src/install.rs` |
+| load generator (tests only) | many clients, and slow ones, against wickd's own web server | `load::hammer`, `load::trickle` | `server/src/load.rs` |
+| structure test (tests only) | "no spaghetti" as numbers the gate holds (F-85) | `LONGEST_FUNCTION`, `LONGEST_FILE`, `DEEPEST_NESTING` | `server/src/structure.rs` |
 | boot runs | `wickd apply-kept`: the guard and firewall tables before the network, the rest after | `boot::apply_kept`, `boot::Stage`, `boot::guard_on_machine`, `boot::put_back_watched` | `server/src/boot.rs` |
-| root helper | the small root service that runs what a way declared, faces no network | `helper::serve`, `helper::answer`, `helper::known_ways`; `helper_content::content_problem`, `helper_content::command_problem`; `helper_files.rs` | `server/src/helper.rs` |
+| root helper | the small root service that runs what a way declared, faces no network | `helper::serve`, `helper::answer`, `helper::known_ways` | `server/src/helper.rs` |
+| what the helper refuses | the content checks: no file or command that would give away root | `helper_content::content_problem`, `helper_content::command_problem` | `server/src/helper_content.rs` |
+| how the helper touches files | never through a link someone else made | `RootFiles` | `server/src/helper_files.rs` |
 | reset | erases wick's own stores after the owner types the word | `reset::erase` | `server/src/reset.rs` |
 | secrets | random bytes, tokens, Argon2id hashes, the journal's key and chain | `secrets::token`, `secrets::hash`, `secrets::verify`, `secrets::journal_key`, `secrets::keyed_chain` | `server/src/secrets.rs` |
 
@@ -199,10 +212,14 @@ sends a ping and a name lookup: `read` means "changes nothing", not "sends nothi
 | `undo` | apply | undoes a change the same token applied | `Lifecycle::undo` |
 
 **The routes.** `/` overview; `/c/{job}` a job (GET draws, POST proposes); `/plans/{plan}`
-and its `/apply`, `/approve`, `/decline`; `/keep`, `/undo`; `/old/{layout}` and
-`/old/{layout}/{n}` an old product's menu and its pages; `/guide` and `/guide/{page}` the
-manual; `/lifecycle` the stages; `/graphs`; `/backups`; `/admin/...`; `/api/jobs`; `/mcp`;
-`/login`, `/logout`, `/prefs`, `/style.css`, `/keep.js`.
+and `/plans/{plan}/apply`, `/plans/{plan}/approve`, `/plans/{plan}/decline`; `/keep`,
+`/undo`; `/old/{layout}` and `/old/{layout}/{number}` an old product's menu and its pages;
+`/guide` and `/guide/{page}` the manual; `/concepts` every job on one page; `/lifecycle` the
+stages; `/graphs`; `/backups` and `/backups/{name}`; `/import/dd-wrt` the DD-WRT import;
+`/tunnel/new-end` a new tunnel end; `/admin/password`, `/admin/token`, `/admin/revoke`,
+`/admin/sign-out-everywhere`, `/admin/auto-check`; `/api/jobs`, `/api/jobs/{id}` and
+`/api/wickd` (the web server's own answer times); `/mcp`; `/login`, `/logout`, `/prefs`,
+`/style.css`, `/skins/{name}` (a skin's stylesheet), `/keep.js`.
 
 ## 5. Metrics
 

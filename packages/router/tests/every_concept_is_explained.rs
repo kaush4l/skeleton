@@ -1091,6 +1091,81 @@ fn the_engineers_mcp_table_lists_every_tool_with_its_scope() {
     }
 }
 
+/// Each constant the engineering manual names in code marks (an
+/// `ALL_CAPS` name of four letters or more) is a `const` or `static` in the
+/// code (DOC-26: `LONGEST_VALUE` outlived its constant).
+#[test]
+fn every_constant_the_engineering_manual_names_is_in_the_code() {
+    let code: Vec<String> = every_source_file().into_iter().map(|(_, text)| text).collect();
+    let declared = |name: &str| {
+        code.iter().any(|text| [format!("const {name}:"), format!("static {name}:")].iter().any(|d| text.contains(d.as_str())))
+    };
+    let mut gone = Vec::new();
+    for page in ["README.md", "concepts.md", "ownership.md", "working.md"] {
+        let text = read(&format!("docs/engineering/{page}"));
+        for name in text.split('`').skip(1).step_by(2) {
+            let constant = name.len() >= 4
+                && name.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+                && name.starts_with(|c: char| c.is_ascii_uppercase());
+            if constant && !declared(name) && !gone.contains(&format!("{page}: `{name}`")) {
+                gone.push(format!("{page}: `{name}`"));
+            }
+        }
+    }
+    assert!(gone.is_empty(), "the engineering manual names constants no code declares:\n{}", gone.join("\n"));
+}
+
+/// The code of a server file outside its tests.
+fn outside_tests(code: &str) -> &str {
+    code.split("#[cfg(test)]").next().unwrap_or(code)
+}
+
+/// The engineer's server table (DOC-26) keeps up with `server/src/`: each
+/// module (tests apart) has a row naming its file; each route the server
+/// serves is in "The routes"; each word `wickd --help` lists is in the
+/// command line row.
+#[test]
+fn the_engineers_server_table_names_every_module_route_and_command() {
+    let page = read(INDEX);
+    let Some(table) = between(&page, "## 4. The server", "**The MCP tools.**") else { panic!("{INDEX} needs its section 4, the server") };
+    let Some(routes) = between(&page, "**The routes.**", "\n## ") else { panic!("{INDEX} needs its \"**The routes.**\"") };
+    let mut missing = Vec::new();
+    let mut files = Vec::new();
+    rust_files(&Path::new(ROOT).join("server/src"), &mut files);
+    assert!(files.len() >= 30, "the server's files were found: {}", files.len());
+    for (path, code) in &files {
+        let name = path.rsplit("server/src/").next().unwrap_or(path);
+        if name.ends_with("_tests.rs") {
+            continue;
+        }
+        if !table.contains(&format!("server/src/{name}")) {
+            missing.push(format!("a row for `server/src/{name}`"));
+        }
+        let code = outside_tests(code);
+        let literal = code.split(".route(\"").skip(1).chain(code.split("config.route(\"").skip(1));
+        let constant = code.split("const PATH: &str = \"").skip(1);
+        for route in literal.chain(constant).filter_map(|r| r.split('"').next()) {
+            if !routes.contains(&format!("`{route}`")) && !missing.contains(&format!("the route `{route}`")) {
+                missing.push(format!("the route `{route}`"));
+            }
+        }
+    }
+    let row = table.lines().find(|l| l.starts_with("| command line |")).unwrap_or_default();
+    let help = read("server/src/cli.rs");
+    for line in help.lines().filter_map(|l| l.strip_prefix("  wickd ")) {
+        let word = line.split_whitespace().next().unwrap_or_default();
+        if word.starts_with(['[', '-']) || word.is_empty() {
+            continue;
+        }
+        if !row.contains(&format!("`{word}`")) {
+            missing.push(format!("the command `wickd {word}` in the command line row"));
+        }
+    }
+    missing.sort();
+    missing.dedup();
+    assert!(missing.is_empty(), "{INDEX}, section 4, needs:\n{}", missing.join("\n"));
+}
+
 /// Every fenced Rust block in the course quotes its file exactly (DOC-12):
 /// each of its lines is in the file the lesson last linked to before it.
 #[test]
