@@ -1203,7 +1203,8 @@ svg.graph .area-bottom { stop-color: var(--received); stop-opacity: 0 }
 .readings .sent-text { color: var(--sent); font-weight: 600 }
 
 /* The monitor's pictures (server/src/pictures.rs): a history with its
-   p50 (dashed) and p99 (dotted) lines, misses on the floor; the drops
+   p50 (dashed) and bad-tail (dotted: p99, or p1 where higher is better)
+   lines, misses on the floor; the drops
    timeline, lane names and time marks in HTML beside it. */
 figure.history { margin: 4px 0 0; display: grid; gap: 6px }
 figure.history figcaption { font-size: var(--small); color: var(--muted); font-variant-numeric: tabular-nums; text-wrap: pretty }

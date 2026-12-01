@@ -46,7 +46,7 @@
 use std::collections::VecDeque;
 
 use serde::Serialize;
-use wick_core::history::{percentile, History, Sample as Reading, Summary};
+use wick_core::history::{percentile, Better, History, Sample as Reading, Summary};
 use wick_core::{Parameter, Tuning};
 
 /// How long every answer time is kept, at the full pace of the checks.
@@ -353,12 +353,15 @@ impl Event {
 }
 
 /// One number the drop rules watch: which job measures it, its key
-/// ([`wick_core::Metric::id`]), and the kind of drop it can show.
+/// ([`wick_core::Metric::id`]), the kind of drop it can show, and which way
+/// it is good (so its pictures and words show the bad end: a signal's or a
+/// rate's bad moments are its low readings).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Watched {
     pub job: &'static str,
     pub metric: &'static str,
     pub kind: Kind,
+    pub better: Better,
 }
 
 /// The numbers a speed drop is judged on. Only a Wi-Fi uplink measures
@@ -366,8 +369,8 @@ pub struct Watched {
 /// named by its job and its kind, so a job has at most one watched number
 /// per kind (a test checks it).
 pub const WATCHED: [Watched; 2] = [
-    Watched { job: "uplink", metric: "uplink_signal", kind: Kind::SignalDrop },
-    Watched { job: "uplink", metric: "uplink_rate", kind: Kind::RateDrop },
+    Watched { job: "uplink", metric: "uplink_signal", kind: Kind::SignalDrop, better: Better::Higher },
+    Watched { job: "uplink", metric: "uplink_rate", kind: Kind::RateDrop, better: Better::Higher },
 ];
 
 /// The jobs to look at for [`WATCHED`], each once.
@@ -598,9 +601,11 @@ pub fn bytes_at_fullest(checks_with_times: usize, every_seconds: u64, rules: &Ru
     checks_with_times * per_check + watched + events
 }
 
-/// Readings in plain words, then the expert terms: "usually 12 ms; 1 in
+/// Answer times in plain words, then the expert terms: "usually 12 ms; 1 in
 /// 100 takes 380 ms or more; 2 missed (p50 12 ms, p95 40 ms, p99 380 ms)".
-/// `show` writes one value with its unit.
+/// For answer times lower is better, so the bad moments are the high tail
+/// ([`Better::Lower`]); `pictures::numbers_in_words` in the server writes
+/// any number either way. `show` writes one value with its unit.
 pub fn in_words(summary: &Summary, show: fn(u64) -> wick_core::metric::Reading) -> String {
     let text = |v: Option<u64>| v.map_or_else(|| "-".to_string(), |v| show(v).text());
     let missed = match summary.missed {
@@ -761,6 +766,14 @@ mod tests {
         }
         assert_eq!((Kind::Outage.with_article(), Kind::Slowdown.with_article()), ("an outage".to_string(), "a slowdown".to_string()));
         assert!(dropped(Kind::RateDrop, 10, 100, &Rules::default()) && !dropped(Kind::Outage, 0, 100, &Rules::default()));
+    }
+
+    #[test]
+    fn a_results_file_written_before_the_low_tail_still_reads() {
+        let old = r#"{"read":2,"missed":0,"p50":5,"p95":9,"p99":9,"highest":9}"#;
+        let s: Summary = serde_json::from_str(old).unwrap_or_default();
+        assert_eq!((s.read, s.p99, s.p1, s.lowest), (2, Some(9), None, None));
+        assert!(WATCHED.iter().all(|w| w.better == Better::Higher), "a signal and a rate: higher is better");
     }
 
     #[test]

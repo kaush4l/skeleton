@@ -227,7 +227,9 @@ pub fn with_pictures(wick: &Wick, mut html: String) -> String {
                         .iter()
                         .map(|n| {
                             let unit = n.unit;
-                            pictures::history_svg(&n.history, day, now, &format!("{}, the last day", n.plain), &|v| unit.reading(v))
+                            pictures::history_svg(&n.history, day, now, &format!("{}, the last day", n.plain), n.better, &|v| {
+                                unit.reading(v)
+                            })
                         })
                         .collect(),
                     other => {
@@ -235,8 +237,9 @@ pub fn with_pictures(wick: &Wick, mut html: String) -> String {
                         let (_, times) = monitor.answer_times().into_iter().find(|(n, _)| *n == check)?;
                         let ms = |v: u64| Reading::Milliseconds(v);
                         let hour: &History = &times.detail;
-                        pictures::history_svg(hour, detail, now, &format!("{check}, every answer time"), &ms)
-                            + &pictures::history_svg(&times.day, day, now, &format!("{check}, each step's p99, the last day"), &ms)
+                        let lower = wick_core::history::Better::Lower;
+                        pictures::history_svg(hour, detail, now, &format!("{check}, every answer time"), lower, &ms)
+                            + &pictures::history_svg(&times.day, day, now, &format!("{check}, each step's p99, the last day"), lower, &ms)
                     }
                 };
                 Some((name, svg))
