@@ -147,8 +147,11 @@ All under `/private/tmp/claude-501/-Users-kaush-Downloads-Dev-dry/79b47f11-c5db-
 
 `scripts/check.sh`: fmt, clippy `-D warnings`, 1,493 tests on the round-1 commit, board build.
 Supply-chain tools are not installed (the script says so). Board binary: about 6.95 MB at
-`af11ea6` (the rules' figure); **7,021,768 bytes** with round 1 (budget 8,000,000). After the
-merge of dev/firmware: see the last line of this record.
+`af11ea6` (the rules' figure); **7,021,768 bytes** with round 1 (budget 8,000,000).
+After merging dev/firmware at `aa847bf` (the concepts page, metrics, the wifi, engineer and
+compare work): all gates pass, **1,599 tests**, board binary **7,228,872 bytes**. The first
+merge (at `97529b1`) failed `the_concepts_index_matches_the_code`; that came with dev/firmware at
+that commit (its docs and code disagreed) and was fixed there by the next commits.
 
 ### Needs from others
 
