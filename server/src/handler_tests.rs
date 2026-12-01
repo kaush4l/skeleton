@@ -29,7 +29,7 @@ use wick_router::simulated::Simulated;
 
 use crate::config::{Autonomy, Mode, Scope};
 use crate::guard::{Guard, Limits, Token, SESSION_COOKIE, TOKEN_ID_LENGTH};
-use crate::lifecycle::{Lifecycle, Rules};
+use crate::lifecycle::{Actor, Lifecycle, Rules};
 use crate::{app, health, html, schedule, secrets, Wick};
 
 const HOST: &str = "127.0.0.1:8088";
@@ -988,5 +988,56 @@ fn an_agents_import_says_each_plans_impact_as_low_or_high() {
         let impacts: Vec<&str> = data["plans"].as_array().into_iter().flatten().filter_map(|p| p["impact"].as_str()).collect();
         assert!(!impacts.is_empty() && impacts.iter().all(|i| *i == "low" || *i == "high"), "{data}");
     });
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+/// UI-4: on the showcase board wickd runs with `--machine simulated`, in
+/// apply mode, the walk a person takes works: keep the gatekeeper, and a
+/// Wi-Fi plan then offers Apply (it does not wait for the gatekeeper); with
+/// wickd's own settings folder handed in, Backup's "Make a backup now"
+/// finds the job files and makes a plan.
+#[test]
+fn on_the_showcase_board_the_gatekeeper_then_wi_fi_and_a_backup_can_be_planned() {
+    let folder = std::env::temp_dir().join(format!("wickd-handlers-showcase-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    let settings = folder.join("settings");
+    let rules = Rules {
+        mode: Mode::Apply,
+        keep_window: Duration::from_secs(90),
+        plan_lifetime: Duration::from_secs(900),
+        most_plans: 8,
+        look_cache: Duration::ZERO,
+        agent_autonomy: Autonomy::Low,
+        agent_pause: Duration::from_secs(300),
+        without_wicks_firewall: false,
+    };
+    let layouts = wick_router::layout::built_in(&wick_router::registry::all_ids()).unwrap_or_default();
+    let board = Simulated::showcase().with_settings(&settings);
+    let life = Lifecycle::start(Box::new(board), settings.clone(), Journal::in_memory(), Pending::nowhere(), layouts, rules);
+    let Ok(mut life) = life else { panic!("the showcase starts") };
+    while life.adopt_one() {}
+    let at = Duration::from_secs;
+    let typed = |pairs: &[(&str, &str)]| pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect::<Vec<_>>();
+    let on = life.propose("gatekeeper", &typed(&[("on", "on")]), Actor::Owner, at(1)).unwrap_or_default();
+    assert!(life.apply(&on, Actor::Owner, at(2)).is_ok(), "the gatekeeper goes on");
+    assert!(life.keep(Actor::Owner, at(3)).is_ok(), "and is kept");
+    let wifi = life.propose("wireless-network", &typed(&[("channel", "36")]), Actor::Owner, at(4)).unwrap_or_default();
+    let page = format!("{:?}", life.plan_screen(&wifi, at(5)));
+    assert!(!page.contains(crate::lifecycle::NO_GUARD) && page.contains("Apply"), "{page}");
+    let backup = life
+        .propose(
+            "backup",
+            &typed(&[
+                ("task", "save"),
+                ("name", "first-copy"),
+                ("passphrase", "copper kettle river lamp"),
+                ("passphrase_again", "copper kettle river lamp"),
+            ]),
+            Actor::Owner,
+            at(6),
+        )
+        .unwrap_or_default();
+    let planned = life.plan(&backup).map(|p| (p.proposal.problems().to_vec(), p.proposal.plan().is_empty()));
+    assert!(planned.as_ref().is_some_and(|(problems, empty)| problems.is_empty() && !empty), "{planned:?}");
     let _ = std::fs::remove_dir_all(folder);
 }
