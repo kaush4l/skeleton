@@ -735,7 +735,7 @@ impl Lifecycle {
         }
         let concept = self.concept(id)?;
         let missing: Vec<wick_core::Thing> = concept.ways().iter().flat_map(|w| w.missing.iter().map(|n| n.thing)).collect();
-        let mut copy = registry::built().into_iter().find(|c| c.about().id == id)?;
+        let mut copy = registry::one(id)?;
         copy.probe(&|thing| !missing.contains(thing));
         copy.load(&concept.settings()).ok()?;
         Some(LookOrder { copy, machine: Arc::clone(&self.machine), generation: self.looks_forgotten })
@@ -1417,7 +1417,7 @@ fn said(report: &UndoReport) -> String {
 /// were kept: a fresh copy of the job, loaded with them. Only for showing
 /// what changes; nothing is saved.
 fn fields_after(job: &str, settings: &str) -> Option<Vec<Field>> {
-    let mut fresh = registry::built().into_iter().find(|c| c.about().id == job)?;
+    let mut fresh = registry::one(job)?;
     fresh.load(settings).ok()?;
     Some(fresh.fields())
 }

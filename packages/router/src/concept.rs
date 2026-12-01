@@ -122,7 +122,7 @@ impl Concept {
 
     /// The way doing the job now, if any way can run here.
     pub fn way(&self) -> Option<WayAbout> {
-        self.ways().into_iter().find(|w| w.active && w.missing.is_empty()).map(|w| w.about)
+        self.held.way()
     }
 
     /// The numbers that tune the active way alone (its
@@ -230,6 +230,7 @@ impl Concept {
 trait Held: Send + Sync {
     fn about(&self) -> About;
     fn ways(&self) -> Vec<WayStatus>;
+    fn way(&self) -> Option<WayAbout>;
     fn way_parameters(&self) -> &'static [Parameter];
     fn every_way_parameters(&self) -> Vec<(WayAbout, &'static [Parameter])>;
     fn metrics(&self) -> Vec<Metric>;
@@ -798,6 +799,12 @@ impl<J: Job> Held for Holding<J> {
             offered: targets.contains(&i),
         })
         .collect()
+    }
+
+    /// The active way, when it can run here, without listing every way
+    /// (research RQ-L2).
+    fn way(&self) -> Option<WayAbout> {
+        self.active_way().map(|w| w.about())
     }
 
     fn way_parameters(&self) -> &'static [Parameter] {
