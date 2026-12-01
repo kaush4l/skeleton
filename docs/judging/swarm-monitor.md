@@ -107,3 +107,24 @@ exit 0 on the simulated machine and 2 on a usage mistake. Servers stopped by PID
 clean; tests core 115, router 1313 (1 ignored) + 5, wickd 279, all passed; board binary 7,631,184 bytes
 (budget 8,000,000), no fixture strings, no `simulated-router`. Supply chain not checked (cargo-deny and
 cargo-audit are not installed; the script says so).
+
+## Follow-up (2026-12-01, after the merge a180e92)
+
+The lead saw on the Health checks page that the uplink's signal and link rate read their good end
+("1 in 100 is -63 dBm or more · highest"). For a number where higher is better, the bad moments are
+the low readings. Fixed in `0e769cd`, on `dev/swarm-monitor` after `dev/firmware` `ec0a52b` (fast-forward):
+
+- `core::history`: `Better { Lower, Higher }`; `Summary` gains `p5`, `p1` and `lowest` (serde default,
+  so results files written before still read); `Summary::tail(better)` gives the bad end (p95, p99,
+  highest, or p5, p1, lowest). Core test `the_low_tail_is_where_a_higher_is_better_number_goes_wrong`.
+- `drops::WATCHED` rows carry `better` (signal and rate: `Higher`); each kept `Number` takes it.
+- `pictures::history_svg(history, from, until, title, better, show)` (one argument added) draws p50 and the
+  bad-tail line (class `tail`, was `p99`; `style.css` and `base.css` follow) and writes "1 in 20 is X or
+  less · 1 in 100 is Y or less · lowest Z (p50, p5, p1, min)" for `Higher`. Answer times pass `Lower`
+  and read as before. Test `a_higher_is_better_history_shows_its_low_tail` (words and the line's place).
+- The drop rules read only medians (`most_of`, `recent_and_usual`), so they are unchanged.
+- Seen live (simulated, `--dev`, headless shell): "Signal from the network (simulated), the last day:
+  usually -63 dBm · 1 in 20 is -80 dBm or less · 1 in 100 is -80 dBm or less · lowest -80 dBm · 0
+  missed of 120 (p50, p5, p1, min)"; the dotted line sits at the dip.
+- Gate: `scripts/check.sh` exit 0 on `0e769cd` (core 116, router 1314 + 5, wickd 280). Board binary
+  **7,633,456** bytes against **7,631,184** at `ec0a52b`: **+2,272**.
