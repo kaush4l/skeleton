@@ -159,7 +159,11 @@ handler runs:
    (`Guard::check_token`: the token's first characters pick its entry, then the token is verified against that entry's Argon2id hash), counted per address and
    per token. Only `/login`, `/style.css` and `/keep.js` are public. Then
    `guard::whole_body_in_time` reads the body within `body_timeout_seconds` and at most
-   `request_limit_kib`, so a slow sender cannot hold a connection. The visitor
+   `request_limit_kib`, so a slow sender cannot hold a connection; only the logged-in
+   owner's DD-WRT import (`POST /import/dd-wrt`) may send up to `guard::IMPORT_MOST` (1 MiB of
+   settings and the form around it). `steady.rs`'s head check, which runs before anyone is
+   known, lets a Content-Length that large through for that one path and refuses any other
+   over `request_limit_kib` at once (413); the guard then says who may send it. The visitor
    (`Visitor::Owner` with its session and CSRF token, or the agent) goes into the request's
    extensions, and every response gets the hardening headers.
 4. **A job's page looks first.** `look_before_job_pages` (the next middleware) runs only

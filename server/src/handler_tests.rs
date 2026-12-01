@@ -842,14 +842,59 @@ fn a_large_dd_wrt_settings_file_is_read_by_the_import() {
             .set_payload(body)
             .to_request();
         // Sent in chunks, as with no Content-Length: the route's own limit
-        // is what is tested. A Content-Length this large is still refused
-        // first by steady.rs's head check (a need in docs/judging/b2-rest.md).
+        // is what is tested (with a Content-Length: the test below).
         sent.headers_mut().remove("content-length");
         let answer = call_service(&app, sent).await;
         let status = answer.status();
         let page = String::from_utf8_lossy(&read_body(answer).await).into_owned();
         assert_eq!(status, StatusCode::OK, "{}", page.get(..400).unwrap_or_default());
         assert!(page.contains("Settings from DD-WRT"), "{}", page.get(..400).unwrap_or_default());
+    });
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+/// K-27: a settings file that says its length in the head (as a browser's
+/// form does) is taken by the import up to its own limit; the same length
+/// to any other address, or more than the import's limit, is still 413.
+#[test]
+fn a_dd_wrt_file_that_says_its_length_is_taken_by_the_import_only() {
+    let (wick, folder) = wick("dd-wrt-length");
+    let (cookie, csrf) = owner(&wick);
+    run(async move {
+        let app = init_service(app(wick, REQUEST_LIMIT)).await;
+        let form = |size: usize| {
+            let mut nvram = String::from("router_name=attic\n");
+            let mut n = 0;
+            while nvram.len() < size {
+                nvram.push_str(&format!("filler_setting_{n}=some value nobody reads here\n"));
+                n += 1;
+            }
+            format!("--b\r\nContent-Disposition: form-data; name=\"csrf\"\r\n\r\n{csrf}\r\n--b\r\nContent-Disposition: form-data; name=\"pasted\"\r\n\r\n{nvram}\r\n--b--\r\n")
+        };
+        let over = crate::guard::IMPORT_MOST + 1;
+        let (login, agent) = (("cookie", cookie.clone()), ("authorization", format!("Bearer {TOKEN}")));
+        // A stranger and an agent (whose door is /mcp and /api/) are refused
+        // before a byte of the body is read: the larger limit is the owner's.
+        for (path, size, status, (name, value)) in [
+            (crate::dropin::PATH, 200 * 1024, StatusCode::OK, login.clone()),
+            ("/c/system", 200 * 1024, StatusCode::PAYLOAD_TOO_LARGE, login.clone()),
+            (crate::dropin::PATH, over, StatusCode::PAYLOAD_TOO_LARGE, login),
+            (crate::dropin::PATH, 200 * 1024, StatusCode::UNAUTHORIZED, ("cookie", String::new())),
+            (crate::dropin::PATH, 200 * 1024, StatusCode::UNAUTHORIZED, agent),
+        ] {
+            let body = form(size);
+            let length = body.len().to_string();
+            let sent = post(path)
+                .insert_header((name, value))
+                .insert_header(("content-type", "multipart/form-data; boundary=b"))
+                .insert_header(("content-length", length.as_str()))
+                .set_payload(body)
+                .to_request();
+            let answer = call_service(&app, sent).await;
+            let said = answer.status();
+            let page = String::from_utf8_lossy(&read_body(answer).await).into_owned();
+            assert_eq!(said, status, "{path} with {size} bytes: {}", page.get(..300).unwrap_or_default());
+        }
     });
     let _ = std::fs::remove_dir_all(folder);
 }

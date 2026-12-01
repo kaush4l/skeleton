@@ -259,7 +259,14 @@ impl Steady {
             return Some(Refused::HeadTooBig);
         }
         let says = headers.get(header::CONTENT_LENGTH).and_then(|v| v.to_str().ok()).and_then(|v| v.trim().parse::<u64>().ok());
-        if says.is_some_and(|length| length > u64::try_from(self.body_most).unwrap_or(u64::MAX)) {
+        // The DD-WRT import takes a whole settings file (K-27); who may send
+        // that much is the guard's to say, after it knows who asks.
+        let most = if req.method() == Method::POST && req.path() == crate::dropin::PATH {
+            self.body_most.max(crate::guard::IMPORT_MOST)
+        } else {
+            self.body_most
+        };
+        if says.is_some_and(|length| length > u64::try_from(most).unwrap_or(u64::MAX)) {
             return Some(Refused::BodyTooBig);
         }
         // "METHOD /path?query HTTP/1.1\r\n", then "name: value\r\n" each.
