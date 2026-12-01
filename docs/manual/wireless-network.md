@@ -322,8 +322,11 @@ password safely from here.
 - **The air around**: after a survey, each network heard (hidden ones as
   "(hidden)"): its main channel, the channels its block uses and their
   frequencies, how loud it is, and how long ago it was heard. The kernel
-  forgets what it heard after about 30 seconds, so look soon after a
-  survey. Without a survey, what one does and what it costs; on a radio
+  forgets what it heard after about 30 seconds. wickd keeps the last survey
+  that heard networks a while longer, for pages only: up to
+  `survey_kept_minutes` (5 minutes; 0 to 30; 0 shows only what the kernel
+  still knows), set under `"tuning"` in `wickd.json`. A plan never uses it:
+  it reads the air as it is. Without a survey, what one does and what it costs; on a radio
   that cannot listen while serving, that it is not offered.
 - **The channel map**, at the top of The air around: the band's
   frequencies from left to right with the channel numbers, each network
@@ -369,7 +372,7 @@ that could not be read is "not known" with the reason, never a zero.
 | `busy_share` | Air busy on this channel | channel busy time / active time | tenths of a percent, shown as % | `iw dev <radio> survey dump`, the channel `[in use]` |
 | `noise_floor` | Background noise | noise floor | dBm | `iw dev <radio> survey dump`, the channel `[in use]` |
 | `best_signal` | Strongest device signal | highest station signal (RSSI) | dBm | `iw dev <radio> station dump` |
-| `networks_on_our_channel` | Other networks on this channel | co-channel BSSs (last survey) | count | `iw dev <radio> scan dump`; not known when the last survey is older than about 30 s |
+| `networks_on_our_channel` | Other networks on this channel | co-channel BSSs (last survey) | count | `iw dev <radio> scan dump`; not known when the kernel forgot the last survey (about 30 s) and wickd keeps none (a page keeps it up to `survey_kept_minutes`) |
 | `better_channel` | A better channel | channel planner recommendation | a state: "stay on ..." (good) or the better block and by how many points | Best channel, from all of the above and `iw phy` |
 
 ## Settings

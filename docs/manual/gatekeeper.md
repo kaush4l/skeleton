@@ -358,6 +358,18 @@ runs anything: the first guard is already up. Only `"without_wicks_firewall":
 true` in `wickd.json`, with no kept file for this table, takes the first
 guard down at boot.
 
+**A held first guard** is not loaded at boot, by step 1 or by step 3. It is
+held when nothing in systemd starts it: neither its unit's link
+(`sysinit.target.wants/wick-first-guard.service`) nor NetworkManager's
+drop-in is there (`install::GUARD_STARTERS`). Install holds it on a machine
+with no `br-wick`, and `sudo wickd install --apply --first-guard-off` holds
+it again. Step 3 reads the same two places (`boot::first_guard_held`), so it
+never loads a held guard in systemd's place, even when this table has no
+kept file. The journal then says "the first guard is held", that nothing of
+wick's guards the router's own doors at this boot, and the command that
+turns it on. Only root writes those two places, so a wickd that was taken
+over cannot hold the guard.
+
 On this page the first guard shows as "wick's first guard runs", the
 gatekeeper's settings start on, and the plan "Load the gatekeeper's rules
 in place of the first guard" loads your rules; its undo puts the first
@@ -367,8 +379,9 @@ table runs, until the next boot, when the first guard goes up again (unless
 `without_wicks_firewall`).
 
 **A first guard turned on later.** `wickd install` holds the first guard on
-a machine with no `br-wick`. When you turn it on later (`sudo wickd install
---apply`, once `br-wick` exists), install starts it at once, and it loads
+a machine with no `br-wick`, and a later run of install (an upgrade
+included) leaves it held. When you turn it on (`sudo wickd install --apply
+--first-guard-on`), install starts it at once, and it loads
 over this table's kept rules: the same table, replaced in one step. Your
 rules come back at the next boot, when step 3 loads them over the first
 guard, or sooner if you apply and keep this page's plan again.

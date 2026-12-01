@@ -982,6 +982,42 @@ fn no_current_page_calls_wickd_install_unbuilt() {
     assert!(stale.is_empty(), "`wickd install` is built; these lines say otherwise:\n{}", stale.join("\n"));
 }
 
+/// The pages that tell the owner how to turn a held first guard on and how
+/// to hold it again.
+const FIRST_GUARD_PAGES: &[&str] = &["README.md", "docs/manual/gatekeeper.md", "docs/boards/raspberry-pi.md"];
+
+/// A command `server/src/install.rs` names as `pub const <name>: &str`.
+fn install_command(name: &str) -> String {
+    let code = read("server/src/install.rs");
+    let start = format!("pub const {name}: &str = \"");
+    code.split(&start).nth(1).and_then(|rest| rest.split('"').next()).unwrap_or_default().to_string()
+}
+
+/// The first guard is turned on and held again by install's own two
+/// commands (`install::TURN_ON`, `install::TURN_OFF`, K-87): each page that
+/// tells how gives them as they are, and no current page gives round 1's
+/// `--first-guard-anyway`, which `cli.rs` keeps only for old scripts.
+#[test]
+fn the_pages_turn_the_first_guard_on_and_off_with_installs_commands() {
+    let (on, off) = (install_command("TURN_ON"), install_command("TURN_OFF"));
+    assert!(on.contains("--first-guard-on") && off.contains("--first-guard-off"), "install.rs names TURN_ON and TURN_OFF");
+    let mut wrong = Vec::new();
+    for page in FIRST_GUARD_PAGES {
+        let text = squashed(&read(page).replace('`', ""));
+        for command in [&on, &off] {
+            if !text.contains(command.as_str()) {
+                wrong.push(format!("{page} does not give `{command}`"));
+            }
+        }
+    }
+    for (name, text) in current_pages() {
+        if text.contains("--first-guard-anyway") {
+            wrong.push(format!("{name} gives --first-guard-anyway (now `{on}`)"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 /// Lines of current pages that report a measurement with the count of its
 /// day, and say so.
 const COUNTED_THEN: &[&str] = &[

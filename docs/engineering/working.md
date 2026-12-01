@@ -164,7 +164,12 @@ handler runs:
    cuts an answer not ready in `answer_time_seconds` with 503, turns a panic in a handler
    into a 500 with the same headers, and keeps each answer's time by kind (pages, API, MCP,
    files, logging in). `Sent` then closes a connection whose answer is not taken within
-   `answer_send_seconds`.
+   `answer_send_seconds`. A request that said it sends a body (chunked, or a length above
+   0) whose body was not read to its end (refused first, or never finished: no
+   `guard::BodyRead` in its extensions) is answered with `Connection: close`, and its
+   socket is shut `disconnect_timeout_seconds` after the answer was handed over (BB-13,
+   A183). The rest of such a body cannot be told from a next request, and a chunked one
+   may never end.
 4. **The request.** `guard::gate` is the next middleware, inside the steady layer. It calls
    `Guard::admit`:
    a foreign `Host` is 421, a foreign or `null` `Origin` 403, a cross-site POST 403; a page
@@ -602,3 +607,15 @@ services that changed: that is the upgrade. The units and the guard files are bu
 with `include_str!` from `server/systemd/`, and a test keeps them byte for byte equal.
 Not yet run on Linux or the board. The way back from the first guard on a Raspberry Pi is
 in [docs/boards/raspberry-pi.md](../boards/raspberry-pi.md), section 4a.
+
+`wickd uninstall` (`server/src/install/uninstall.rs`, F-87) is install backwards, with
+the same `Facts` and the same `Hands`. `uninstall::plan` is a pure function too: wickd,
+its helper and the boot stages are disabled and stopped (`systemctl disable --now`); the
+first guard is disabled but never stopped, since stopping it unloads nothing; then the
+units, NetworkManager's drop-in, the guard's two files and the binary go. It keeps
+`/etc/wick`, `/var/lib/wick`, `/etc/wick-hosting` and root's own record
+`/var/lib/wick-helper`, unless `--erase` and the typed word `erase`
+(`uninstall::SAY_YES`, the same word as `wickd reset`). It always keeps the user `wick`
+and any `.wick-old` copy. What runs in the kernel now stays until the next boot, and
+nothing of wick's loads it again. `uninstall::main` shows the plan alone, and takes it
+with `--apply`.
