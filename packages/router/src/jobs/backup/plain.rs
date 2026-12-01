@@ -65,8 +65,8 @@ impl Way<Backup> for Plain {
         WAY
     }
 
-    fn looks(&self, settings: &Settings, _own: &(), seen: &Seen, _facts: &()) -> Vec<Look> {
-        super::looks(settings, seen)
+    fn looks(&self, _settings: &Settings, _own: &(), _seen: &Seen, _facts: &()) -> Vec<Look> {
+        super::looks()
     }
 
     fn see(&self, settings: &Settings, _own: &(), answers: &Answers) -> (Seen, ()) {
@@ -212,7 +212,7 @@ mod tests {
     }
 
     #[test]
-    fn a_shown_plain_backup_never_shows_a_secret_even_one_pasted_in() {
+    fn a_plain_backup_pointed_to_never_shows_its_text_or_a_secret_pasted_in() {
         let board = board();
         let mut wifi = kept_wifi(&board);
         wifi["settings"]["password"] = serde_json::Value::from("pasted-in-passphrase");
@@ -229,7 +229,7 @@ mod tests {
         assert!(concept.load(shown.settings()).is_ok());
         concept.look(&mut |way, look| board.look(way, look));
         let text = concept.page().labels().join("\n");
-        assert!(text.contains("Copy all of it into a file called odd.json") && text.contains("\"password\": \"(hidden)\""), "{text}");
+        assert!(text.contains("odd.json downloads as a file") && !text.contains("\"password\""), "{text}");
         assert!(!text.contains("pasted-in-passphrase"));
     }
 }

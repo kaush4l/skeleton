@@ -3,9 +3,8 @@
 Getting a router just right takes time: the Wi-Fi name and password, the
 devices that always get the same address, the roads. A backup is a copy of
 every one of those choices, kept on the router in a folder of its own. You
-can also take a copy home: download it as a file to your own computer (or
-copy it as text from the page), and bring it back later by choosing the
-file (or pasting the text). A copy that comes back is only put with the
+can also take a copy home: download it as a file to your own computer, and
+bring it back later by choosing the file (or pasting its text). A copy that comes back is only put with the
 others; nothing is restored until you open it and say so.
 
 If a change goes wrong, or you move to a new router, you take out the copy
@@ -166,9 +165,11 @@ lost ones.
 - **Restored settings waiting for their plans**: every job waiting, what
   still differs, and that job's own form filled in with the backup's
   values, to check its plan.
-- **A backup as text**: the copy named in "Show this backup as text", to
-  copy into a file on your own computer (secrets of a plain copy shown as
-  `(hidden)`).
+- **A backup to keep off the router**: the copy named in "Point to this
+  backup", with its download link. Its text is never on this page: the page
+  is also what an agent's look reads, and a copy sealed with a passphrase an
+  agent knew would hand it every secret (round-3 judging WB3-04). The link
+  works only for you, logged in (`/backups/<name>`).
 - **Backup files**: a "Download" link for each kept copy written as text
   (sealed `.json.asc`, or plain `.json`), and the link "Bring back a backup
   from a file on this computer". A copy sealed as raw bytes (`.json.gpg`)
@@ -240,14 +241,15 @@ other. A pasted plain copy is shown on the plan page with every secret as
 "Largest request". Expert note: backup text: ASCII-armoured OpenPGP or
 plain JSON (not stored).
 
-### Show this backup as text
+### Point to this backup
 
-The name of a kept copy to show at the bottom of this page, so you can copy
-it into a file of the same name on your own computer (`nightly.json.asc`).
-A sealed copy is unreadable without its passphrase; a plain one has no
-secrets (any found are shown as `(hidden)`). Copies sealed as raw bytes
-(`.json.gpg`) cannot be shown: open one and make a new backup. Choosing it
-runs nothing. Expert note: export (stored).
+The name of a kept copy to point to at the bottom of this page, with the
+link that downloads it as a file of the same name to your own computer
+(`nightly.json.asc`). Only you, logged in, can follow the link; no agent's
+token reaches it, and the copy's text is never on the page. A sealed copy
+is unreadable without its passphrase; a plain one has no secrets. Copies
+sealed as raw bytes (`.json.gpg`) cannot be downloaded: open one and make
+a new backup. Choosing it runs nothing. Expert note: export (stored).
 
 ### Passphrase
 
@@ -286,7 +288,7 @@ characters. Default 15, range 8 to 128.
 
 ## Exactly what Apply does on the board
 
-### Make a backup, gpg way (low impact)
+### Make a backup, gpg way (high impact)
 
 One step, "Seal a copy of the settings of N jobs as `<name>.json.asc`":
 
@@ -301,7 +303,12 @@ remove /var/lib/wick/backup-staging/passphrase
 ```
 
 The plan page shows neither the passphrase nor the plain copy (the copy
-holds other jobs' secrets). `install -d -m 700` makes each folder readable
+holds other jobs' secrets). It is **high impact** (round-3 judging WB3-04):
+the copy holds every secret (Wi-Fi passwords, the PPPoE login, tokens),
+sealed with the passphrase given, so whoever knows that passphrase reads
+them all. An agent may propose one, but it waits for your approval (with
+your password asked again), and the approval names the agent: approve only
+if you want that agent to be able to read every secret. `install -d -m 700` makes each folder readable
 by wickd's user only (GNU `install` sets the mode whether or not the folder
 was there). Undo removes the sealed copy and both staging files again (the
 applier first puts back the files the step removed, so undo removes them
