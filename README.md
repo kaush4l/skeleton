@@ -329,7 +329,9 @@ page's "Every page" list). A file that breaks a rule is skipped, and every page 
 rule and every job it missed; a file whose `id` is a built-in one replaces it, and every
 page says so; a section, field or word that names nothing a job has is listed on the status
 page. `words` show beside the labels after `follows` (the old product) or, without it, the
-layout's title.
+layout's title. `skin` picks the look (A145): `blue-tabs` (the Tabs layout: a black page,
+grey and blue tabs, a help column) or `dark-bar` (the Side menu layout: a dark bar with
+the menu on top, white sections); without one, pages keep wick's own look.
 
 Server parameters (`tuning`), each shown with its help on the "How a change happens"
 page:
@@ -443,9 +445,12 @@ scripts/              check.sh: every gate in one script (also run by .github/wo
                       sanitize-fixtures.py: cleans new board recordings of private values
 docs/
   architecture.md       how the program runs; what is decided and what is open
+  plan.md               what runs now, what waits, and where every feature stands
   lifecycle.md          every stage of a change, and the code that does it
   writing-a-job.md      the standard every job and way follows
   manual/               the guide: one chapter per job (also shown in the app)
+  engineering/          the engineer's manual: the whole working, who owns what, every concept
+  learn/                the networking course for children, one lesson at a time
   parity.md             every DD-WRT and OpenWrt menu item, mapped to our jobs
   comparison/dd-wrt.md  wick against a DD-WRT full build: efficiency, parity, stability,
                         C libraries (A144), and the plan to measure both head to head

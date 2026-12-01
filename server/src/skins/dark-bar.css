@@ -1,0 +1,609 @@
+/* dark-bar: a dark bar on top and white sections below (A145), for the Side menu layout.
+   Written from scratch from public screenshots and measured sizes: a dark bar with
+   the router's name, the menu (each section opens a list) and the state labels at
+   the right; a centred white page with plain headings, rows with the label right-aligned
+   before the control, plain tables, buttons coloured by what they do and a light bar
+   of buttons under each form. Every rule starts with .skin-dark-bar. No images, no
+   fonts loaded, no names. Works without JavaScript: a section's list opens when
+   its name is chosen (and on hover, where the browser can). */
+
+:root.skin-dark-bar {
+  --db-page: #ffffff;
+  --db-ink: #404040;
+  --db-strong: #000000;
+  --db-soft: #808080;
+  --db-edge: #cccccc;
+  --db-line: #dddddd;
+  --db-faint: #eeeeee;
+  --db-zebra: #f9f9f9;
+  --db-panel: #f5f5f5;
+  --db-field: #ffffff;
+  --db-blue: #1976d2;
+  --db-blue-mid: #1564c0;
+  --db-blue-low: #0d46a1;
+  --db-green: #00ac59;
+  --db-green-mid: #009a4c;
+  --db-green-low: #007936;
+  --db-red: #f62b12;
+  --db-red-mid: #e8210d;
+  --db-red-low: #d00000;
+  --db-amber: #efbd0b;
+  --db-amber-mid: #f0c629;
+  --db-amber-low: #f2d24f;
+  --db-note-top: #fceec1;
+  --db-note-bottom: #eedc94;
+  --db-on-color: #ffffff;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root.skin-dark-bar:not([data-theme=light]) {
+    --db-page: #222222;
+    --db-ink: #bfbfbf;
+    --db-strong: #ffffff;
+    --db-soft: #7f7f7f;
+    --db-edge: #555555;
+    --db-line: #444444;
+    --db-faint: #333333;
+    --db-zebra: #282828;
+    --db-panel: #2c2c2c;
+    --db-field: #222222;
+    --db-blue: #4da1c0;
+    --db-blue-mid: #448da6;
+    --db-blue-low: #3c7a8d;
+    --db-green: #00a66c;
+    --db-green-mid: #00945e;
+    --db-green-low: #008252;
+    --db-red: #d15653;
+    --db-red-mid: #bf4e4c;
+    --db-red-low: #b14946;
+    --db-amber: #a69461;
+    --db-amber-mid: #a68d45;
+    --db-amber-low: #a68732;
+    --db-note-top: #4a4128;
+    --db-note-bottom: #3d3620;
+  }
+}
+
+:root.skin-dark-bar[data-theme=dark] {
+  --db-page: #222222;
+  --db-ink: #bfbfbf;
+  --db-strong: #ffffff;
+  --db-soft: #7f7f7f;
+  --db-edge: #555555;
+  --db-line: #444444;
+  --db-faint: #333333;
+  --db-zebra: #282828;
+  --db-panel: #2c2c2c;
+  --db-field: #222222;
+  --db-blue: #4da1c0;
+  --db-blue-mid: #448da6;
+  --db-blue-low: #3c7a8d;
+  --db-green: #00a66c;
+  --db-green-mid: #00945e;
+  --db-green-low: #008252;
+  --db-red: #d15653;
+  --db-red-mid: #bf4e4c;
+  --db-red-low: #b14946;
+  --db-amber: #a69461;
+  --db-amber-mid: #a68d45;
+  --db-amber-low: #a68732;
+  --db-note-top: #4a4128;
+  --db-note-bottom: #3d3620;
+}
+
+/* The page: white, 13px plain sans, a centred column. */
+.skin-dark-bar body {
+  margin: 0;
+  background: var(--db-page);
+  color: var(--db-ink);
+  font: 13px/18px "Helvetica Neue", Helvetica, Arial, ui-sans-serif, system-ui, sans-serif;
+}
+.skin-dark-bar a { color: var(--db-blue); text-decoration: none; }
+.skin-dark-bar a:hover { color: var(--db-blue-low); text-decoration: underline; }
+
+/* The dark bar: the router's name, the menu, the state labels; wick's tools on a
+   slim second line. */
+.skin-dark-bar header.top {
+  position: sticky;
+  top: 0;
+  z-index: 800;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: stretch;
+  gap: 0;
+  margin: 0 0 15px;
+  padding: 0 max(10px, calc((100% - 1180px) / 2));
+  background: linear-gradient(#333333, #222222);
+  border: 0;
+  box-shadow: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  color: #bfbfbf;
+}
+.skin-dark-bar header.top > .brand { display: none; }
+.skin-dark-bar header.top > .glance { display: flex; align-items: center; margin: 0; }
+.skin-dark-bar .glance > div:not(.glance-0) { display: none; }
+.skin-dark-bar .glance dt {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.skin-dark-bar .glance dd {
+  margin: 0;
+  padding: 8px 20px 12px 0;
+  color: #ffffff;
+  font-size: 20px;
+  font-weight: 200;
+  line-height: 20px;
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The menu in the bar: each section a name that opens its list below the bar. */
+.skin-dark-bar header.top > nav.menu {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: stretch;
+  margin: 0;
+  padding: 0;
+}
+.skin-dark-bar nav.menu ul { list-style: none; margin: 0; padding: 0; }
+.skin-dark-bar nav.menu details { position: relative; margin: 0; }
+.skin-dark-bar nav.menu summary {
+  display: block;
+  list-style: none;
+  padding: 10px 22px 11px 10px;
+  line-height: 19px;
+  color: #bfbfbf;
+  cursor: pointer;
+  position: relative;
+  white-space: nowrap;
+}
+.skin-dark-bar nav.menu summary::-webkit-details-marker { display: none; }
+.skin-dark-bar nav.menu summary::after {
+  content: "";
+  position: absolute;
+  right: 9px;
+  top: 18px;
+  border: 4px solid transparent;
+  border-top-color: #ffffff;
+  opacity: 0.5;
+}
+.skin-dark-bar nav.menu summary:hover,
+.skin-dark-bar nav.menu details[open] > summary {
+  color: #ffffff;
+  background: rgba(255, 255, 255, 0.05);
+}
+.skin-dark-bar nav.menu details:has(li.current) > summary {
+  color: #ffffff;
+  background: rgba(0, 0, 0, 0.5);
+}
+.skin-dark-bar nav.menu details > ul {
+  position: absolute;
+  top: 100%;
+  left: 0;
+  z-index: 900;
+  min-width: 160px;
+  max-width: 340px;
+  max-height: 70vh;
+  overflow-y: auto;
+  padding: 6px 0;
+  background: #333333;
+  border: 1px solid rgba(0, 0, 0, 0.2);
+  border-top: 0;
+  border-radius: 0 0 6px 6px;
+  box-shadow: 0 2px 4px rgba(0, 0, 0, 0.2);
+}
+.skin-dark-bar nav.menu details:last-of-type > ul { left: auto; right: 0; }
+.skin-dark-bar nav.menu details > ul > li { padding: 0; }
+.skin-dark-bar nav.menu details > ul > li > a {
+  display: block;
+  padding: 4px 15px;
+  line-height: 18px;
+  color: #999999;
+  font-weight: normal;
+  text-decoration: none;
+}
+.skin-dark-bar nav.menu details > ul > li > a:hover,
+.skin-dark-bar nav.menu details > ul > li.current > a {
+  color: #ffffff;
+  background: linear-gradient(#292929, #191919);
+  text-decoration: none;
+}
+.skin-dark-bar nav.menu ul.parts { margin: 0 0 4px 12px; font-size: 12px; }
+.skin-dark-bar nav.menu ul.parts a { display: block; padding: 2px 15px; color: #8a8a8a; }
+.skin-dark-bar nav.menu ul.after { display: flex; }
+.skin-dark-bar nav.menu ul.after > li > a {
+  display: block;
+  padding: 10px 10px 11px;
+  line-height: 19px;
+  color: #bfbfbf;
+  font-weight: normal;
+  text-decoration: none;
+}
+.skin-dark-bar nav.menu ul.after > li > a:hover { color: #ffffff; background: rgba(255, 255, 255, 0.05); }
+.skin-dark-bar nav.menu ul.after > li.current > a { color: #ffffff; background: rgba(0, 0, 0, 0.5); }
+
+/* Where the browser can show a closed list, hovering a section opens it too. */
+@supports selector(::details-content) {
+  @media (hover: hover) and (min-width: 721px) {
+    .skin-dark-bar nav.menu details:hover::details-content { content-visibility: visible; }
+    .skin-dark-bar nav.menu details:hover > summary { color: #ffffff; background: rgba(255, 255, 255, 0.05); }
+  }
+}
+
+/* The state labels, small capitals on the right of the bar. */
+.skin-dark-bar header.top > .badge {
+  align-self: center;
+  margin: 0.125em 0 0.125em 0.4em;
+  padding: 3px 3px 2px;
+  border: 0;
+  border-radius: 3px;
+  font-size: 9.75px;
+  font-weight: bold;
+  line-height: 13px;
+  text-transform: uppercase;
+  white-space: nowrap;
+  background: var(--db-panel);
+  color: var(--db-ink);
+  box-shadow: none;
+}
+.skin-dark-bar header.top > .badge:first-of-type { margin-left: auto; }
+.skin-dark-bar header.top > .badge.warning { background: var(--db-amber); color: #000000; }
+.skin-dark-bar header.top > .badge.problem { background: var(--db-red); color: var(--db-on-color); }
+.skin-dark-bar header.top > .badge.ok { background: var(--db-green); color: var(--db-on-color); }
+
+/* wick's tools: a slim line under the bar. */
+.skin-dark-bar header.top > nav.tools {
+  order: 9;
+  flex: 1 0 100%;
+  justify-content: flex-end;
+  gap: 4px 14px;
+  margin: 0;
+  padding: 4px 0 5px;
+  border-top: 1px solid rgba(255, 255, 255, 0.07);
+  font-size: 12px;
+}
+.skin-dark-bar header.top nav.tools a { color: #bfbfbf; text-decoration: none; }
+.skin-dark-bar header.top nav.tools a:hover { color: #ffffff; }
+.skin-dark-bar header.top label { color: #bfbfbf; font-weight: normal; }
+.skin-dark-bar header.top select {
+  font: inherit;
+  height: 22px;
+  padding: 0 4px;
+  border: 1px solid #555555;
+  border-radius: 3px;
+  background: #2a2a2a;
+  color: #dddddd;
+}
+.skin-dark-bar header.top button {
+  font: inherit;
+  padding: 0 10px;
+  line-height: 20px;
+  border: 1px solid #555555;
+  border-radius: 4px;
+  background: linear-gradient(#444444, #333333);
+  color: #dddddd;
+  box-shadow: none;
+}
+
+/* The page under the bar: no side column any more. */
+.skin-dark-bar .frame.sidebar {
+  display: block;
+  max-width: 1180px;
+  margin: 0 auto;
+  padding: 0 10px 20px;
+}
+.skin-dark-bar main { display: block; margin: 0; }
+.skin-dark-bar main > .column { gap: 14px; }
+.skin-dark-bar main .gap-md { gap: 12px; }
+.skin-dark-bar main .gap-sm { gap: 6px; }
+
+/* Headings: bold, dark, no rules. */
+.skin-dark-bar main h1 { margin: 0; font-size: 24px; line-height: 36px; font-weight: bold; color: var(--db-ink); }
+.skin-dark-bar main h2 { margin: 0; font-size: 18px; line-height: 36px; font-weight: bold; color: var(--db-ink); }
+.skin-dark-bar main h3,
+.skin-dark-bar main h4,
+.skin-dark-bar main h5 { font-size: 16px; line-height: 27px; color: var(--db-ink); margin: 8px 0 0; }
+.skin-dark-bar main p { margin: 0 0 9px; }
+.skin-dark-bar main .muted,
+.skin-dark-bar main small { color: var(--db-soft); font-size: 12px; }
+
+/* A section: white, no box, its heading and then its rows. */
+.skin-dark-bar main .card {
+  padding: 0;
+  gap: 9px;
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+.skin-dark-bar main .card > span[id]:empty { position: absolute; }
+
+/* A long page's own list of its sections ("On this page:"), drawn as a row of tabs. */
+.skin-dark-bar main .row:has(> p.muted:first-child + a[href^="#section-"]) {
+  align-items: flex-end;
+  gap: 0;
+  padding: 0 2px;
+  border-bottom: 1px solid var(--db-line);
+}
+.skin-dark-bar main .row:has(> p.muted:first-child + a[href^="#section-"]) > p.muted { margin: 0 6px 5px 0; }
+.skin-dark-bar main .row:has(> p.muted:first-child + a[href^="#section-"]) > a {
+  margin: 4px 2px 0;
+  padding: 0 6px;
+  line-height: 25px;
+  border: 1px solid var(--db-line);
+  border-bottom: 0;
+  border-radius: 4px 4px 0 0;
+  background: linear-gradient(var(--db-panel), var(--db-line));
+  color: var(--db-ink);
+  text-decoration: none;
+}
+.skin-dark-bar main .row:has(> p.muted:first-child + a[href^="#section-"]) > a:hover {
+  background: var(--db-page);
+  color: var(--db-blue);
+}
+
+/* What waits for the owner: the pale yellow note. */
+.skin-dark-bar aside.banners { gap: 8px; }
+.skin-dark-bar aside.banners .card {
+  padding: 0.5em 0.6em 0.4em;
+  background: linear-gradient(var(--db-note-top), var(--db-note-bottom));
+  border: 1px solid var(--db-note-bottom);
+  border-radius: 4px;
+  color: var(--db-ink);
+}
+
+/* A setting: the label right-aligned in a 180px column, then the control. */
+.skin-dark-bar form.settings { gap: 14px; }
+.skin-dark-bar main .field {
+  grid-template-columns: 180px auto minmax(0, 1fr);
+  column-gap: 20px;
+  row-gap: 4px;
+  align-items: baseline;
+}
+.skin-dark-bar main .field > label,
+.skin-dark-bar main .field > .field-name {
+  grid-column: 1;
+  padding-top: 6px;
+  text-align: right;
+  font-weight: normal;
+  color: var(--db-ink);
+}
+.skin-dark-bar main .field small.beside { display: block; font-size: 11px; line-height: 14px; }
+.skin-dark-bar main .field > input,
+.skin-dark-bar main .field > select,
+.skin-dark-bar main .field > textarea,
+.skin-dark-bar main .field > .number { grid-column: 2; justify-self: start; }
+.skin-dark-bar main .field > label,
+.skin-dark-bar main .field > .field-name,
+.skin-dark-bar main .field > input,
+.skin-dark-bar main .field > select,
+.skin-dark-bar main .field > textarea,
+.skin-dark-bar main .field > .number,
+.skin-dark-bar main .field > details.help:not([open]) { grid-row: 1; }
+.skin-dark-bar main .field > details.help { grid-column: 3; justify-self: start; align-self: center; }
+.skin-dark-bar main .field > details.help[open],
+.skin-dark-bar main .field > p,
+.skin-dark-bar main .field > .table-wrap,
+.skin-dark-bar main .field > details.lines { grid-column: 2 / -1; }
+.skin-dark-bar main .field > p.muted { margin: 0; font-size: 12px; }
+.skin-dark-bar main .field .problem { color: var(--db-red-mid); }
+.skin-dark-bar main details.help summary {
+  width: 18px;
+  height: 18px;
+  line-height: 16px;
+  border: 1px solid var(--db-blue);
+  border-radius: 50%;
+  color: var(--db-blue);
+  font-size: 11px;
+  font-weight: bold;
+  background: transparent;
+}
+.skin-dark-bar main details.help[open] { padding: 6px 0 0; }
+
+/* Controls: 30px high, light edges, a blue glow when chosen. */
+.skin-dark-bar main input,
+.skin-dark-bar main select,
+.skin-dark-bar main textarea {
+  font: 13px/18px "Helvetica Neue", Helvetica, Arial, ui-sans-serif, system-ui, sans-serif;
+  padding: 4px;
+  border: 1px solid var(--db-edge);
+  border-radius: 3px;
+  background: var(--db-field);
+  color: var(--db-ink);
+  box-shadow: none;
+}
+.skin-dark-bar main input[type=text],
+.skin-dark-bar main input[type=password],
+.skin-dark-bar main select { width: 210px; max-width: 100%; height: 30px; }
+.skin-dark-bar main input[type=number] { width: 100px; height: 30px; }
+.skin-dark-bar main textarea { width: 420px; max-width: 100%; font-family: Monaco, "Andale Mono", "Courier New", ui-monospace, monospace; }
+.skin-dark-bar main input:focus,
+.skin-dark-bar main select:focus,
+.skin-dark-bar main textarea:focus {
+  outline: 0;
+  border-color: rgba(82, 168, 236, 0.8);
+  box-shadow: 0 0 8px rgba(82, 168, 236, 0.6);
+}
+.skin-dark-bar main input[type=checkbox] {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 14px;
+  height: 14px;
+  padding: 0;
+  margin: 0;
+  border: 1px solid var(--db-edge);
+  border-radius: 2px;
+  background: linear-gradient(var(--db-field), var(--db-panel));
+  vertical-align: middle;
+}
+.skin-dark-bar main input[type=checkbox]:checked {
+  background: var(--db-ink);
+  box-shadow: inset 0 0 0 3px var(--db-field);
+}
+.skin-dark-bar main input[type=checkbox]:focus-visible { box-shadow: 0 0 8px rgba(82, 168, 236, 0.6); }
+.skin-dark-bar main input[type=checkbox]:checked:focus-visible {
+  box-shadow: inset 0 0 0 3px var(--db-field), 0 0 8px rgba(82, 168, 236, 0.6);
+}
+.skin-dark-bar main .field.has-problem input,
+.skin-dark-bar main .field.has-problem select,
+.skin-dark-bar main .field.has-problem textarea { border-color: var(--db-red-mid); color: var(--db-red-mid); }
+
+/* "Advanced details" as a tab over the settings it holds. */
+.skin-dark-bar main details.advanced { border-top: 1px solid var(--db-line); padding-top: 0; }
+.skin-dark-bar main details.advanced > summary {
+  display: inline-block;
+  margin: -1px 0 12px;
+  padding: 3px 8px;
+  line-height: 18px;
+  border: 1px solid var(--db-line);
+  border-top: 0;
+  border-radius: 0 0 4px 4px;
+  background: linear-gradient(var(--db-panel), var(--db-line));
+  color: var(--db-ink);
+  font-weight: normal;
+  list-style: none;
+  cursor: pointer;
+}
+.skin-dark-bar main details.advanced > summary::-webkit-details-marker { display: none; }
+.skin-dark-bar main details.advanced[open] > summary { background: var(--db-page); color: var(--db-blue); }
+.skin-dark-bar main details.advanced[open] { display: flex; flex-direction: column; gap: 14px; }
+
+/* Buttons: light and neutral; coloured by what they do. */
+.skin-dark-bar main button,
+.skin-dark-bar main .button {
+  display: inline-block;
+  font: 13px/2em "Helvetica Neue", Helvetica, Arial, ui-sans-serif, system-ui, sans-serif;
+  padding: 0 14px;
+  border: 1px solid var(--db-edge);
+  border-radius: 4px;
+  background: linear-gradient(var(--db-page), var(--db-panel));
+  color: var(--db-ink);
+  box-shadow: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  text-decoration: none;
+  cursor: pointer;
+}
+.skin-dark-bar main button.primary,
+.skin-dark-bar main .button.primary,
+.skin-dark-bar main form[action$="/apply"] button,
+.skin-dark-bar main form[action$="/approve"] button {
+  background: linear-gradient(var(--db-blue-mid), var(--db-blue-low));
+  border-color: var(--db-blue-low);
+  color: var(--db-on-color);
+}
+.skin-dark-bar main form[action="/keep"] button {
+  background: linear-gradient(var(--db-green-mid), var(--db-green-low));
+  border-color: var(--db-green-low);
+  color: var(--db-on-color);
+}
+.skin-dark-bar main form[action="/undo"] button,
+.skin-dark-bar main form[action$="/decline"] button {
+  background: linear-gradient(var(--db-page), var(--db-panel));
+  border-color: var(--db-red);
+  color: var(--db-red);
+}
+.skin-dark-bar main button:hover,
+.skin-dark-bar main .button:hover { filter: brightness(0.96); text-decoration: none; }
+
+/* The bar of buttons under a form: light grey, buttons to the right. */
+.skin-dark-bar main .actions {
+  margin: 4px 0 0;
+  padding: 17px 20px 18px 17px;
+  background: var(--db-panel);
+  border-top: 1px solid var(--db-line);
+  border-radius: 0 0 3px 3px;
+  text-align: right;
+}
+
+/* Tables: full width, a line over each row, a light title row. */
+.skin-dark-bar main table { width: 100%; margin: 0 0 9px; border-collapse: collapse; font-size: 13px; }
+.skin-dark-bar main th,
+.skin-dark-bar main td {
+  padding: 10px 10px 9px;
+  line-height: 18px;
+  text-align: left;
+  vertical-align: middle;
+  border: 0;
+  border-top: 1px solid var(--db-line);
+}
+.skin-dark-bar main thead th { background: var(--db-zebra); font-weight: bold; padding-top: 9px; }
+.skin-dark-bar main thead th small { display: block; font-weight: normal; font-size: 11px; line-height: 14px; }
+.skin-dark-bar main tbody th { font-weight: normal; }
+.skin-dark-bar main tbody tr:hover > th,
+.skin-dark-bar main tbody tr:hover > td { background: var(--db-panel); }
+
+/* State words as small coloured labels. */
+.skin-dark-bar main .column > .badge,
+.skin-dark-bar main .card > .badge { align-self: flex-start; }
+.skin-dark-bar main .badge {
+  padding: 3px 3px 2px;
+  border: 0;
+  border-radius: 3px;
+  font-size: 9.75px;
+  font-weight: bold;
+  line-height: 13px;
+  text-transform: uppercase;
+  background: var(--db-panel);
+  color: var(--db-ink);
+  box-shadow: none;
+}
+.skin-dark-bar main .badge.ok { background: var(--db-green); color: var(--db-on-color); }
+.skin-dark-bar main .badge.warning { background: var(--db-amber); color: #000000; }
+.skin-dark-bar main .badge.problem { background: var(--db-red); color: var(--db-on-color); }
+.skin-dark-bar main pre {
+  padding: 8px;
+  border: 1px solid var(--db-line);
+  border-radius: 3px;
+  background: var(--db-zebra);
+  font: 12px Monaco, "Andale Mono", "Courier New", ui-monospace, monospace;
+}
+
+.skin-dark-bar main td pre,
+.skin-dark-bar main th pre { display: inline-block; padding: 0; border: 0; background: transparent; }
+
+/* A phone: the bar wraps, the lists open in place, labels sit over controls. */
+@media (max-width: 720px) {
+  .skin-dark-bar header.top { position: static; padding: 0 8px; }
+  .skin-dark-bar header.top > nav.menu { order: 5; flex: 1 0 100%; border-top: 1px solid rgba(255, 255, 255, 0.07); }
+  .skin-dark-bar nav.menu details { position: static; }
+  .skin-dark-bar nav.menu details > ul {
+    position: absolute;
+    left: 8px;
+    right: 8px;
+    max-width: none;
+    top: auto;
+    margin-top: 0;
+  }
+  .skin-dark-bar nav.menu details:last-of-type > ul { left: 8px; right: 8px; }
+  .skin-dark-bar main .field { grid-template-columns: minmax(0, 1fr) auto; column-gap: 8px; }
+  .skin-dark-bar main .field > label,
+  .skin-dark-bar main .field > .field-name { grid-column: 1 / -1; text-align: left; padding-top: 0; font-weight: bold; }
+  .skin-dark-bar main .field > input,
+  .skin-dark-bar main .field > select,
+  .skin-dark-bar main .field > textarea,
+  .skin-dark-bar main .field > .number { grid-column: 1; }
+  .skin-dark-bar main .field > details.help { grid-column: 2; }
+  .skin-dark-bar main .field > input,
+  .skin-dark-bar main .field > select,
+  .skin-dark-bar main .field > textarea,
+  .skin-dark-bar main .field > .number,
+  .skin-dark-bar main .field > details.help:not([open]) { grid-row: 2; }
+  .skin-dark-bar main .field > details.help[open],
+  .skin-dark-bar main .field > p,
+  .skin-dark-bar main .field > .table-wrap,
+  .skin-dark-bar main .field > details.lines { grid-column: 1 / -1; }
+  .skin-dark-bar main input[type=text],
+  .skin-dark-bar main input[type=password],
+  .skin-dark-bar main select { width: 100%; }
+  .skin-dark-bar main .actions { padding: 12px; }
+}

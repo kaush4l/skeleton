@@ -793,11 +793,9 @@ form.settings > .field, details.advanced > .field {
   border-top: 1px solid var(--hairline);
 }
 form.settings > .field:first-of-type { border-top: 0; padding-top: 4px }
-form.settings > button[type=submit] {
-  margin-top: 16px;
-  align-self: stretch;
-  min-height: 48px;
-}
+/* The bar under a form: its button full width on a phone. */
+form .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px }
+form .actions > button { flex: 1 1 100%; min-height: 48px }
 
 .field {
   display: grid;
@@ -1234,7 +1232,7 @@ meter, progress { width: 100%; height: 8px; border-radius: 999px; accent-color: 
   nav.tools::before { display: none }
   nav.tools a { min-height: 36px }
   .frame { padding-top: 18px }
-  form.settings > button[type=submit] { align-self: flex-start; min-height: var(--btn-height) }
+  form .actions > button { flex: 0 0 auto; min-height: var(--btn-height) }
   .table-wrap { margin-inline: 0; padding-inline: 0; max-width: 100% }
 }
 

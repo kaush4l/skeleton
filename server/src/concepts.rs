@@ -320,6 +320,7 @@ mod tests {
                 banners: Vec::new(),
                 countdown: false,
                 path: "/concepts",
+                glance: None,
             };
             let html = crate::html::page("Concepts", &frame, &page);
             assert_eq!(html.matches("<h1").count(), 1, "{}: one h1", layout.id);

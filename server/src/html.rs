@@ -13,10 +13,11 @@
 //! - **Links and forms come from actions**, never from strings: an
 //!   [`Action`] becomes a fixed path built from our own ids, and every form
 //!   carries the CSRF token.
-//! - **No inline script or style.** The page loads `/style.css` and, only
-//!   while a change waits for Keep, `/keep.js` (a countdown); the content
-//!   security policy forbids anything else. Without JavaScript everything
-//!   still works.
+//! - **No inline script or style.** The page loads `/style.css`, its
+//!   layout's skin (`/skins/<name>.css`, `look.rs`) if it names one, and,
+//!   only while a change waits for Keep, `/keep.js` (a countdown); the
+//!   content security policy forbids anything else. Without JavaScript
+//!   everything still works.
 //! - **Every id once.** A page may draw several jobs' forms (an old page
 //!   that held several jobs), and two of them may have a field with the
 //!   same key. The [`Pen`] remembers every id written on the page and gives
@@ -34,6 +35,13 @@
 //! first, for keyboards and screen readers. The page's own title (its h1)
 //! comes before the banners (a change waiting for Keep, an agent's plan),
 //! so the heading order starts with the page's name.
+//!
+//! A layout may name a skin (A145, `look.rs`): the old products' looks. The
+//! renderer then marks `<html>` with the skin's class, links its
+//! stylesheet, draws the router at a glance in the header, draws the menu
+//! in the top bar when the skin wants it there (no section open), and the
+//! help column after the page when the skin has one. Every form ends with
+//! its button in a `div.actions`, the bar the skins draw.
 
 use std::collections::BTreeSet;
 
@@ -42,6 +50,7 @@ use wick_core::{Action, ColumnName, Field, FieldKind, Gap, Level, Node, Status, 
 use wick_router::layout::{Frame as Shape, Layout, Page, Part};
 
 use crate::config::Mode;
+use crate::look::Skin;
 
 /// Escape text for HTML text and quoted attributes.
 pub fn escape(text: &str) -> String {
@@ -120,11 +129,15 @@ pub fn slug(text: &str) -> String {
 pub struct Pen<'a> {
     csrf: &'a str,
     ids: BTreeSet<String>,
+    /// A skin draws this page (A145): every control stays the plain one
+    /// its stylesheet was written for (a list, not segments; a checkbox,
+    /// not a switch).
+    plain_controls: bool,
 }
 
 impl<'a> Pen<'a> {
     pub fn new(csrf: &'a str) -> Pen<'a> {
-        Pen { csrf, ids: BTreeSet::new() }
+        Pen { csrf, ids: BTreeSet::new(), plain_controls: false }
     }
 
     /// An id not yet written on this page: `wanted` itself, or `wanted-2`,
@@ -361,8 +374,9 @@ fn form(action: &Action, fields: &[Field], submit: &str, pen: &mut Pen, out: &mu
         }
         out.push_str("</details>");
     }
+    // The button bar under a form (a wrapper the skins draw as a bar).
     let class = if destructive(action) { "primary destructive" } else { "primary" };
-    out.push_str(&format!("<button class=\"{class}\" type=\"submit\">{}</button></form>", escape(submit)));
+    out.push_str(&format!("<div class=\"actions\"><button class=\"{class}\" type=\"submit\">{}</button></div></form>", escape(submit)));
 }
 
 /// One field: its label (with the old product's name or the expert term
@@ -404,7 +418,7 @@ fn field(f: &Field, pen: &mut Pen, out: &mut String) {
         extra.push_str(" aria-invalid=\"true\"");
     }
     let as_rows = matches!(f.kind, FieldKind::Lines { .. }) && !f.columns.is_empty();
-    let as_segments = segmented(f);
+    let as_segments = !pen.plain_controls && segmented(f);
     // A group of rows or of segments has no single input to label: its
     // name names the group (`aria-labelledby`).
     let named = as_rows || as_segments;
@@ -473,8 +487,9 @@ fn field(f: &Field, pen: &mut Pen, out: &mut String) {
         }
         FieldKind::Toggle => {
             let checked = if f.value == "on" { " checked" } else { "" };
+            let switch = if pen.plain_controls { "" } else { " class=\"switch\" role=\"switch\"" };
             out.push_str(&format!(
-                "<input type=\"hidden\" name=\"{name}\" value=\"off\"><input type=\"checkbox\" class=\"switch\" role=\"switch\" id=\"{id}\" name=\"{name}\" value=\"on\"{checked}{extra}>"
+                "<input type=\"hidden\" name=\"{name}\" value=\"off\"><input type=\"checkbox\"{switch} id=\"{id}\" name=\"{name}\" value=\"on\"{checked}{extra}>"
             ));
         }
         FieldKind::Lines { max_lines, .. } if as_rows => {
@@ -885,6 +900,8 @@ pub struct Frame<'a> {
     pub countdown: bool,
     /// This page's own path, so the layout and theme picker comes back here.
     pub path: &'a str,
+    /// The router at a glance, for a skin's box at the top (`look.rs`).
+    pub glance: Option<crate::look::Glance>,
 }
 
 /// A whole page: head, a skip link, header, menu, banners and body.
@@ -894,12 +911,20 @@ pub fn page(title: &str, frame: &Frame, body: &Node<Action>) -> String {
         "light" | "dark" => format!(" data-theme=\"{}\"", frame.theme),
         _ => String::new(),
     };
-    // `data-layout` is the hook a layout's skin hangs its look on.
+    // The layout's skin (A145, `look.rs`): a class every rule of its
+    // stylesheet starts with, and the stylesheet after wick's own.
+    // `data-skin` says a skin draws this page, so wick's own look stands
+    // aside (`html::stylesheet`); `data-layout` names the frame's shape.
+    let skin = Skin::of(frame.layout);
+    let skin_attributes = skin.map(|s| format!(" class=\"{}\" data-skin=\"{}\"", s.class(), s.name())).unwrap_or_default();
     out.push_str(&format!(
-        "<!doctype html><html lang=\"en\" data-layout=\"{}\"{theme}><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1, viewport-fit=cover\"><title>{} · wick-router</title><link rel=\"stylesheet\" href=\"/style.css\">",
+        "<!doctype html><html lang=\"en\"{skin_attributes} data-layout=\"{}\"{theme}><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1, viewport-fit=cover\"><title>{} · wick-router</title><link rel=\"stylesheet\" href=\"/style.css\">",
         shape_class(frame.layout.frame),
         escape(title)
     ));
+    if let Some(skin) = skin {
+        out.push_str(&format!("<link rel=\"stylesheet\" href=\"{}\">", skin.href()));
+    }
     if frame.countdown {
         out.push_str("<script src=\"/keep.js\" defer></script>");
     }
@@ -907,9 +932,12 @@ pub fn page(title: &str, frame: &Frame, body: &Node<Action>) -> String {
     header(frame, &mut out);
     let shape = frame.layout.frame;
     out.push_str(&format!("<div class=\"frame {}\">", shape_class(shape)));
-    menu(frame, &mut out);
+    if !skin.is_some_and(Skin::menu_on_top) {
+        menu(frame, &mut out);
+    }
     out.push_str("<main id=\"main\">");
     let mut pen = Pen::new(frame.csrf);
+    pen.plain_controls = skin.is_some();
     pen.ids.insert("main".into());
     let mut drawn = String::new();
     draw(body, &mut pen, &mut drawn);
@@ -924,6 +952,9 @@ pub fn page(title: &str, frame: &Frame, body: &Node<Action>) -> String {
         drawn.insert_str(at, &aside);
     }
     out.push_str(&drawn);
+    if skin.is_some_and(Skin::has_help_column) {
+        crate::look::help_column(body, &mut out);
+    }
     out.push_str("</main></div></body></html>");
     out
 }
@@ -948,9 +979,15 @@ fn header(frame: &Frame, out: &mut String) {
         Mode::Apply => "<span class=\"badge warning\">apply mode</span>",
     };
     let machine = if frame.machine == "simulated" { "<span class=\"badge warning\">simulated machine</span>" } else { "" };
-    out.push_str(&format!(
-        "<header class=\"top\"><a class=\"brand\" href=\"/\"><span class=\"mark\" aria-hidden=\"true\"></span>wick-router</a><div class=\"modes\">{mode}{machine}</div><nav class=\"tools\" aria-label=\"Tools\">"
-    ));
+    if Skin::of(frame.layout).is_some() {
+        skin_header(frame, mode, machine, out);
+        return;
+    }
+    out.push_str("<header class=\"top\"><a class=\"brand\" href=\"/\"><span class=\"mark\" aria-hidden=\"true\"></span>wick-router</a>");
+    if let Some(glance) = &frame.glance {
+        crate::look::draw_glance(glance, out);
+    }
+    out.push_str(&format!("<div class=\"modes\">{mode}{machine}</div><nav class=\"tools\" aria-label=\"Tools\">"));
     for (path, label) in TOOLS {
         let current = if frame.path == path { " aria-current=\"page\"" } else { "" };
         out.push_str(&format!("<a href=\"{path}\"{current}>{label}</a>"));
@@ -978,6 +1015,47 @@ fn header(frame: &Frame, out: &mut String) {
         ));
     }
     out.push_str("</header>");
+}
+
+/// The top bar a skin draws (A145): the markup its stylesheet was written
+/// for, kept as it was: the badges and the tools straight in the bar, the
+/// layout and theme picker inline, and the menu inside it when the skin
+/// wants it there.
+fn skin_header(frame: &Frame, mode: &str, machine: &str, out: &mut String) {
+    out.push_str("<header class=\"top\"><a class=\"brand\" href=\"/\">wick-router</a>");
+    if let Some(glance) = &frame.glance {
+        crate::look::draw_glance(glance, out);
+    }
+    if Skin::of(frame.layout).is_some_and(Skin::menu_on_top) {
+        menu(frame, out);
+    }
+    out.push_str(&format!("{mode}{machine}<nav class=\"tools\" aria-label=\"Tools\">"));
+    for (path, label) in TOOLS {
+        let current = if frame.path == path { " aria-current=\"page\"" } else { "" };
+        out.push_str(&format!("<a href=\"{path}\"{current}>{label}</a>"));
+    }
+    if frame.logged_in {
+        out.push_str(&format!(
+            "<form method=\"post\" action=\"/prefs\" class=\"inline prefs\">{}<input type=\"hidden\" name=\"back\" value=\"{}\"><label>Layout <select name=\"layout\">",
+            csrf_field(frame.csrf),
+            escape(frame.path)
+        ));
+        for layout in frame.layouts {
+            let selected = if layout.id == frame.layout.id { " selected" } else { "" };
+            out.push_str(&format!("<option value=\"{}\"{selected}>{}</option>", escape(&layout.id), escape(&layout.title)));
+        }
+        out.push_str("</select></label><label>Theme <select name=\"theme\">");
+        for theme in ["auto", "light", "dark"] {
+            let selected = if theme == frame.theme { " selected" } else { "" };
+            out.push_str(&format!("<option value=\"{theme}\"{selected}>{theme}</option>"));
+        }
+        out.push_str("</select></label><button type=\"submit\" class=\"secondary\">Use</button></form>");
+        out.push_str(&format!(
+            "<form method=\"post\" action=\"/logout\" class=\"inline\">{}<button type=\"submit\" class=\"secondary\">Log out</button></form>",
+            csrf_field(frame.csrf)
+        ));
+    }
+    out.push_str("</nav></header>");
 }
 
 /// Where a menu item goes: an old page that held several jobs opens its
@@ -1055,7 +1133,10 @@ fn menu(frame: &Frame, out: &mut String) {
                 if pages.is_empty() {
                     continue;
                 }
-                let open = if Some(index) == open_section || layout.frame == Shape::Simple { " open" } else { "" };
+                // A menu drawn in a skin's top bar opens no section by itself
+                // (it would cover the page); each opens when chosen.
+                let on_top = Skin::of(layout).is_some_and(Skin::menu_on_top);
+                let open = if (Some(index) == open_section && !on_top) || layout.frame == Shape::Simple { " open" } else { "" };
                 out.push_str(&format!("<details{open}><summary>{}</summary><ul>", escape(&section.label)));
                 for (number, page) in pages {
                     menu_item(frame, number, page, true, out);
@@ -1113,26 +1194,122 @@ fn not_here_link(frame: &Frame, current: bool, out: &mut String) {
 }
 
 /// The stylesheet: the theme tokens as CSS custom properties (light, dark,
-/// and the system's choice), then `style.css`, whose rules read only those
-/// properties. Built once when wickd starts; comments and runs of spaces
-/// are taken out, so a phone downloads less.
+/// and the system's choice); then the plain base a skin is drawn on
+/// (`base.css`), kept to pages a skin draws (`html[data-skin]`); then
+/// wick's own look (`style.css`), whose rules read only the tokens, kept
+/// to every other page. So a skin (A145) is never touched by wick's glass,
+/// and wick's look never by the base. Built once when wickd starts;
+/// comments and runs of spaces are taken out, so a phone downloads less.
 pub fn stylesheet() -> String {
     let light = ThemeName::Light.tokens();
     let dark = ThemeName::Dark.tokens();
     format!(
         ":root{{{}{}color-scheme:light}}\n\
 @media (prefers-color-scheme: dark){{:root:not([data-theme=light]){{{}color-scheme:dark}}}}\n\
-:root[data-theme=dark]{{{}color-scheme:dark}}\n{}",
+:root[data-theme=dark]{{{}color-scheme:dark}}\n{}\n{}",
         shared_tokens(&light.size),
         colour_tokens(light),
         colour_tokens(dark),
         colour_tokens(dark),
-        minify(STYLE)
+        scoped(&minify(BASE), SKINNED),
+        scoped(&minify(STYLE), UNSKINNED)
     )
 }
 
-/// The rules, written to be read: `server/src/style.css`.
+/// wick's own look, written to be read: `server/src/style.css`.
 const STYLE: &str = include_str!("style.css");
+
+/// The plain base the skins were drawn on: `server/src/base.css`.
+const BASE: &str = include_str!("base.css");
+
+/// A page a skin draws, and a page it does not (`page` writes `data-skin`).
+const SKINNED: &str = ":root[data-skin]";
+const UNSKINNED: &str = ":root:not([data-skin])";
+
+/// Every rule of (minified) `css`, kept to pages where `root` holds.
+/// `html` and `:root` become `root` itself, and a view transition's parts
+/// hang on it; every other selector is looked for inside it, through
+/// `:where()`, so no rule gets stronger than it was written. `@media`,
+/// `@supports` and `@starting-style` are walked into; any other at-rule
+/// (`@keyframes`, `@view-transition`) is kept as it is.
+fn scoped(css: &str, root: &str) -> String {
+    let mut out = String::with_capacity(css.len() + css.len() / 2);
+    scope_rules(css, root, &mut out);
+    out
+}
+
+fn scope_rules(css: &str, root: &str, out: &mut String) {
+    let mut rest = css;
+    while let Some(open) = rest.find('{') {
+        let prelude = rest[..open].trim();
+        let close = closing(rest, open);
+        let body = &rest[open + 1..close];
+        if prelude.starts_with("@media") || prelude.starts_with("@supports") || prelude.starts_with("@starting-style") {
+            out.push_str(prelude);
+            out.push('{');
+            scope_rules(body, root, out);
+            out.push('}');
+        } else if prelude.starts_with('@') {
+            out.push_str(&rest[..=close]);
+        } else {
+            let selectors: Vec<String> = top_level(prelude, ',').into_iter().map(|s| scope_selector(s.trim(), root)).collect();
+            out.push_str(&selectors.join(","));
+            out.push('{');
+            out.push_str(body);
+            out.push('}');
+        }
+        rest = &rest[(close + 1).min(rest.len())..];
+    }
+}
+
+/// Where the block opened at `open` closes (the end, if it never does).
+fn closing(css: &str, open: usize) -> usize {
+    let mut depth = 0;
+    for (index, c) in css[open..].char_indices() {
+        match c {
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return open + index;
+                }
+            }
+            _ => {}
+        }
+    }
+    css.len().saturating_sub(1)
+}
+
+/// `text` cut at each `cut` that is not inside brackets.
+fn top_level(text: &str, cut: char) -> Vec<&str> {
+    let (mut parts, mut depth, mut start) = (Vec::new(), 0i32, 0);
+    for (index, c) in text.char_indices() {
+        match c {
+            '(' | '[' => depth += 1,
+            ')' | ']' => depth -= 1,
+            c if c == cut && depth == 0 => {
+                parts.push(&text[start..index]);
+                start = index + c.len_utf8();
+            }
+            _ => {}
+        }
+    }
+    parts.push(&text[start..]);
+    parts
+}
+
+fn scope_selector(selector: &str, root: &str) -> String {
+    let is_word_end = |rest: &str| rest.chars().next().is_none_or(|c| !(c.is_ascii_alphanumeric() || c == '-' || c == '_'));
+    if let Some(rest) = selector.strip_prefix(":root").filter(|rest| is_word_end(rest)) {
+        format!("{root}{rest}")
+    } else if let Some(rest) = selector.strip_prefix("html").filter(|rest| is_word_end(rest)) {
+        format!("{root}{rest}")
+    } else if selector.starts_with("::view-transition") {
+        format!("{root}{selector}")
+    } else {
+        format!(":where({root}) {selector}")
+    }
+}
 
 /// One palette's colours. Each colour once as `#rrggbb` (`--text`), and the
 /// ones drawn at many strengths also as channels (`--text-rgb: 14 17 22`),
@@ -1553,6 +1730,7 @@ mod tests {
             banners: vec![Node::card(vec![Node::body("An agent asks")])],
             countdown: false,
             path: "/",
+            glance: None,
         };
         let out = page("Status", &frame, &Node::column(vec![Node::title("Status"), Node::body("now")]));
         let (h1, aside) = (out.find("<h1>Status</h1>"), out.find("<aside class=\"banners\""));
@@ -1561,7 +1739,13 @@ mod tests {
 
     #[test]
     fn long_words_wrap_instead_of_pushing_the_page_sideways() {
-        assert!(stylesheet().contains("h1,h2,h3,h4,h5,p,li,code,label,summary,.field-name{overflow-wrap:anywhere}"));
+        let scope = ":where(:root:not([data-skin])) ";
+        let selectors: Vec<String> = ["h1", "h2", "h3", "h4", "h5", "p", "li", "code", "label", "summary", ".field-name"]
+            .iter()
+            .map(|s| format!("{scope}{s}"))
+            .collect();
+        assert!(stylesheet().contains(&format!("{}{{overflow-wrap:anywhere}}", selectors.join(","))));
+        assert!(stylesheet().contains(":where(:root[data-skin]) h1,:where(:root[data-skin]) h2"), "and on a skinned page, from the base");
     }
 
     #[test]
@@ -1579,7 +1763,7 @@ mod tests {
         assert!(!css.contains("/*"), "comments are taken out");
         assert!(!css.contains("  "), "runs of spaces are taken out");
         assert!(!css.contains("url(") && !css.contains("@import") && !css.contains("@font-face"), "no picture, font or sheet is fetched");
-        assert!(css.len() < 64 * 1024, "{} bytes", css.len());
+        assert!(css.len() < 96 * 1024, "{} bytes (about 12 KB compressed; the scoping prefix repeats)", css.len());
         assert_eq!(css.matches('{').count(), css.matches('}').count(), "every rule is closed");
     }
 
@@ -1616,15 +1800,88 @@ mod tests {
                 banners: Vec::new(),
                 countdown: false,
                 path: "/guide",
+                glance: None,
             };
             let out = page("Guide", &frame, &Node::column(vec![Node::title("Guide")]));
-            assert!(
-                out.contains(&format!("<html lang=\"en\" data-layout=\"{}\" data-theme=\"dark\">", shape_class(layout.frame))),
-                "{out}"
-            );
+            let skin = Skin::of(layout).map(|s| format!(" class=\"{}\" data-skin=\"{}\"", s.class(), s.name())).unwrap_or_default();
+            let opening = format!("<html lang=\"en\"{skin} data-layout=\"{}\" data-theme=\"dark\">", shape_class(layout.frame));
+            assert!(out.contains(&opening), "{opening}\n{out}");
             assert!(out.contains("<a href=\"/guide\" aria-current=\"page\">Guide</a>"), "the tool in use is marked");
-            assert!(out.contains("<input type=\"radio\" name=\"theme\" value=\"dark\" checked>"), "the theme in use is chosen");
+            if Skin::of(layout).is_some() {
+                assert!(out.contains("<option value=\"dark\" selected>dark</option>"), "a skin keeps the plain list");
+                assert!(!out.contains("class=\"modes\""), "a skin keeps the top bar it was drawn for");
+            } else {
+                assert!(out.contains("<input type=\"radio\" name=\"theme\" value=\"dark\" checked>"), "the theme in use is chosen");
+            }
         }
+    }
+
+    #[test]
+    fn a_skinned_page_draws_plain_controls() {
+        use wick_core::Choice;
+        let band = Field::new(
+            "band",
+            "Band",
+            "",
+            "help",
+            FieldKind::Choice { options: vec![Choice::new("5", "5 GHz"), Choice::new("2.4", "2.4 GHz")] },
+            "5",
+        );
+        let on = Field::new("on", "Wi-Fi on", "", "help", FieldKind::Toggle, "on");
+        let mut pen = Pen::new("t");
+        pen.plain_controls = true;
+        let mut out = String::new();
+        super::draw(&Node::Form { on_submit: Action::Keep, fields: vec![band, on], submit: "Go".into() }, &mut pen, &mut out);
+        assert!(out.contains("<select id=\"f-band\"") && !out.contains("segmented"), "{out}");
+        assert!(out.contains("<input type=\"checkbox\" id=\"f-on\"") && !out.contains("role=\"switch\""), "{out}");
+        assert!(out.contains("<div class=\"actions\"><button class=\"primary\" type=\"submit\">Go</button></div>"));
+    }
+
+    #[test]
+    fn the_skins_base_and_wicks_look_never_reach_each_other() {
+        let css = stylesheet();
+        assert!(css.contains(":where(:root[data-skin]) .card{"), "the base reaches skinned pages only");
+        assert!(css.contains(":where(:root:not([data-skin])) .card{"), "the glass reaches the other pages only");
+        let look = scoped(&minify(STYLE), UNSKINNED);
+        for kept_out in [".glance", ".help-column", "skin-"] {
+            assert!(!look.contains(kept_out), "wick's look leaves {kept_out} to the skins");
+        }
+        let base = scoped(&minify(BASE), SKINNED);
+        for (css, scope) in [(&look, UNSKINNED), (&base, SKINNED)] {
+            let mut unscoped = Vec::new();
+            every_selector(css, &mut unscoped, scope);
+            assert!(unscoped.is_empty(), "unscoped: {unscoped:?}");
+        }
+    }
+
+    /// Every selector of every rule (inside `@media` and the like too) that
+    /// does not name `scope`.
+    fn every_selector(css: &str, unscoped: &mut Vec<String>, scope: &str) {
+        let mut rest = css;
+        while let Some(open) = rest.find('{') {
+            let prelude = rest[..open].trim();
+            let close = closing(rest, open);
+            if prelude.starts_with("@media") || prelude.starts_with("@supports") || prelude.starts_with("@starting-style") {
+                every_selector(&rest[open + 1..close], unscoped, scope);
+            } else if !prelude.starts_with('@') {
+                unscoped.extend(top_level(prelude, ',').into_iter().filter(|s| !s.contains(scope)).map(str::to_string));
+            }
+            rest = &rest[close + 1..];
+        }
+    }
+
+    #[test]
+    fn scoping_keeps_each_rule_as_strong_as_it_was_written() {
+        let css = scoped(
+            "html{a:1}:root{--x:1}.a,.b>c{b:2}@media (x){p{c:3}}@keyframes k{from{o:0}}::view-transition-old(root){d:4}",
+            ":root:not([s])",
+        );
+        assert_eq!(
+            css,
+            ":root:not([s]){a:1}:root:not([s]){--x:1}:where(:root:not([s])) .a,:where(:root:not([s])) .b>c{b:2}@media (x){:where(:root:not([s])) p{c:3}}@keyframes k{from{o:0}}:root:not([s])::view-transition-old(root){d:4}"
+        );
+        assert_eq!(scope_selector(":root:not([data-theme=light])", ":root[s]"), ":root[s]:not([data-theme=light])");
+        assert_eq!(scope_selector("header.top", ":root[s]"), ":where(:root[s]) header.top", "html is not a prefix of header");
     }
 
     #[test]
