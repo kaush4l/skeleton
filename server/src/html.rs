@@ -1061,7 +1061,14 @@ fn shape_class(shape: Shape) -> &'static str {
 }
 
 /// The links in the top bar, always there.
-const TOOLS: [(&str, &str); 4] = [("/", "Status"), ("/guide", "Guide"), ("/concepts", "Concepts"), ("/lifecycle", "How a change happens")];
+/// The tools in the bar: where each goes, its words, and the sign a phone's
+/// tab bar draws over them (`sign-<name>` in the stylesheet).
+const TOOLS: [(&str, &str, &str); 4] = [
+    ("/", "Status", "status"),
+    ("/guide", "Guide", "guide"),
+    ("/concepts", "Concepts", "concepts"),
+    ("/lifecycle", "How a change happens", "lifecycle"),
+];
 
 /// The top bar: the name, the mode the machine is in, the tools, and (when
 /// logged in) the layout and theme picker, folded under one button, and
@@ -1098,14 +1105,18 @@ fn header(title: &str, frame: &Frame, out: &mut String) {
     };
     let machine = if frame.machine == "simulated" { badge("warning", "Simulated", "simulated machine") } else { String::new() };
     out.push_str(&format!("<div class=\"modes\">{mode}{machine}</div><nav class=\"tools\" aria-label=\"Tools\">"));
-    for (path, label) in TOOLS {
+    for (path, label, sign) in TOOLS {
         let current = if frame.path == path { " aria-current=\"page\"" } else { "" };
-        out.push_str(&format!("<a href=\"{path}\"{current}>{label}</a>"));
+        out.push_str(&format!("<a href=\"{path}\" class=\"sign-{sign}\"{current}><span>{label}</span></a>"));
     }
     // Simple's menu opens from a tab where it is not a rail beside the page
-    // (a popover: Escape and a tap outside close it, with no script).
+    // (a popover: Escape and a tap outside close it, with no script). On a
+    // page no tool owns (a job's page) it is the current tab.
     if frame.logged_in && frame.layout.frame == Shape::Simple {
-        out.push_str("<button type=\"button\" class=\"menu-tab\" popovertarget=\"menu\">Menu</button>");
+        let current = if TOOLS.iter().any(|(path, ..)| frame.path == *path) { "" } else { " aria-current=\"true\"" };
+        out.push_str(&format!(
+            "<button type=\"button\" class=\"menu-tab sign-menu\" popovertarget=\"menu\"{current}><span>Menu</span></button>"
+        ));
     }
     out.push_str("</nav>");
     // Layout and theme: a sheet in the top layer (a popover), so Escape and
@@ -1147,7 +1158,7 @@ fn skin_header(frame: &Frame, mode: &str, machine: &str, out: &mut String) {
         menu(frame, out);
     }
     out.push_str(&format!("{mode}{machine}<nav class=\"tools\" aria-label=\"Tools\">"));
-    for (path, label) in TOOLS {
+    for (path, label, _) in TOOLS {
         let current = if frame.path == path { " aria-current=\"page\"" } else { "" };
         out.push_str(&format!("<a href=\"{path}\"{current}>{label}</a>"));
     }
@@ -1939,7 +1950,12 @@ mod tests {
             let skin = Skin::of(layout).map(|s| format!(" class=\"{}\" data-skin=\"{}\"", s.class(), s.name())).unwrap_or_default();
             let opening = format!("<html lang=\"en\"{skin} data-layout=\"{}\" data-theme=\"dark\">", shape_class(layout.frame));
             assert!(out.contains(&opening), "{opening}\n{out}");
-            assert!(out.contains("<a href=\"/guide\" aria-current=\"page\">Guide</a>"), "the tool in use is marked");
+            let marked = if Skin::of(layout).is_some() {
+                "<a href=\"/guide\" aria-current=\"page\">Guide</a>"
+            } else {
+                "<a href=\"/guide\" class=\"sign-guide\" aria-current=\"page\"><span>Guide</span></a>"
+            };
+            assert!(out.contains(marked), "the tool in use is marked");
             if Skin::of(layout).is_some() {
                 assert!(out.contains("<option value=\"dark\" selected>dark</option>"), "a skin keeps the plain list");
                 assert!(!out.contains("class=\"modes\""), "a skin keeps the top bar it was drawn for");
@@ -2221,6 +2237,33 @@ mod tests {
         for part in ["position-try-order: normal", "transform-origin: center", "scale: .98"] {
             assert!(list.contains(part), "{part}: {list}");
         }
+    }
+
+    /// UX-15: on a phone every tab is a sign over a word, 56 px, and a
+    /// page no tool owns lights the Menu tab: one tab is always current.
+    #[test]
+    fn every_tab_has_a_sign_and_one_tab_is_current() {
+        let layouts = wick_router::layout::built_in(&wick_router::registry::all_ids()).unwrap_or_default();
+        let tools = |path: &str| {
+            let out = page("A page", &simple_frame(&layouts, path), &Node::column(vec![Node::title("A page")]));
+            out.split("<nav class=\"tools\"").nth(1).and_then(|t| t.split("</nav>").next()).unwrap_or("").to_string()
+        };
+        let job = tools("/c/wireless-network");
+        assert!(job.contains("<button type=\"button\" class=\"menu-tab sign-menu\" popovertarget=\"menu\" aria-current=\"true\"><span>Menu</span></button>"), "{job}");
+        assert_eq!(job.matches("aria-current").count(), 1, "{job}");
+        let status = tools("/");
+        assert!(status.contains("<a href=\"/\" class=\"sign-status\" aria-current=\"page\"><span>Status</span></a>"), "{status}");
+        assert_eq!(status.matches("aria-current").count(), 1, "{status}");
+        let tab = rules_for("nav.tools :is(a, .menu-tab)").replace(' ', "");
+        for part in ["min-height:56px", "flex-direction:column", "font-size:var(--caption)", "font-weight:500", "white-space:nowrap"] {
+            assert!(tab.contains(part), "{part} in {tab}");
+        }
+        let sign = rules_for("nav.tools :is(a, .menu-tab)::before").replace(' ', "");
+        assert!(sign.contains("width:24px") && sign.contains("height:24px") && sign.contains("mask:var(--sign)"), "{sign}");
+        for name in ["status", "guide", "concepts", "lifecycle", "menu"] {
+            assert!(rules_for(&format!("nav.tools .sign-{name}")).contains("--sign:"), "a sign for {name}");
+        }
+        assert!(rules_for("nav.tools .menu-tab[aria-current]").contains("var(--lens)"));
     }
 
     /// UX-5: the bar floats with the same gap all round, its ends on the

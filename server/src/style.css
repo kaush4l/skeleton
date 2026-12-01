@@ -452,7 +452,15 @@ nav.tools a[aria-current], .tabbar li.current > a, .pace a[aria-current] {
 }
 nav.tools .menu-tab { background: none; font: inherit; font-weight: 500; letter-spacing: inherit; cursor: pointer }
 /* On a page no tool owns (a job's page), the Menu tab is the one lit. */
-nav.tools:not(:has(a[aria-current])) .menu-tab { background: var(--lens); box-shadow: var(--lens-shadow); font-weight: 600; color: var(--accent) }
+nav.tools .menu-tab[aria-current] { background: var(--lens); box-shadow: var(--lens-shadow); font-weight: 600; color: var(--accent) }
+/* The tabs' signs, drawn with gradients on a 24 px square: bars for
+   Status, an open book for the Guide, a bulb for Concepts, three steps
+   on a line for how a change happens, four tiles for the Menu. */
+nav.tools .sign-status { --sign: linear-gradient(#000 0 0) 3px 13px / 4.5px 8px no-repeat, linear-gradient(#000 0 0) 9.75px 8px / 4.5px 13px no-repeat, linear-gradient(#000 0 0) 16.5px 3px / 4.5px 18px no-repeat }
+nav.tools .sign-guide { --sign: linear-gradient(#000 0 0) 3.75px 6.75px / 7.5px 10.5px no-repeat exclude, linear-gradient(#000 0 0) 12.75px 6.75px / 7.5px 10.5px no-repeat exclude, linear-gradient(#000 0 0) 2px 5px / 20px 14px no-repeat }
+nav.tools .sign-concepts { --sign: radial-gradient(circle at 12px 9.5px, #000 0 6.5px, transparent 7px) 0 0 / 24px 24px no-repeat, linear-gradient(#000 0 0) 9px 16.5px / 6px 2.5px no-repeat, linear-gradient(#000 0 0) 10px 20px / 4px 1.75px no-repeat }
+nav.tools .sign-lifecycle { --sign: radial-gradient(circle at 4.5px 12px, #000 0 3px, transparent 3.5px) 0 0 / 24px 24px no-repeat, radial-gradient(circle at 12px 12px, #000 0 3px, transparent 3.5px) 0 0 / 24px 24px no-repeat, radial-gradient(circle at 19.5px 12px, #000 0 3px, transparent 3.5px) 0 0 / 24px 24px no-repeat, linear-gradient(#000 0 0) 4.5px 11.25px / 15px 1.5px no-repeat }
+nav.tools .sign-menu { --sign: linear-gradient(#000 0 0) 3.5px 3.5px / 7.5px 7.5px no-repeat, linear-gradient(#000 0 0) 13px 3.5px / 7.5px 7.5px no-repeat, linear-gradient(#000 0 0) 3.5px 13px / 7.5px 7.5px no-repeat, linear-gradient(#000 0 0) 13px 13px / 7.5px 7.5px no-repeat }
 
 /* The page's title in the bar: it takes the name's place once the page's
    own large title has scrolled away (a fade driven by the scroll, no
@@ -512,20 +520,26 @@ header.top .page-title {
   }
 }
 nav.tools a[aria-current] { view-transition-name: wick-tool; color: var(--accent) }
+/* On a phone a tab is a sign over its word, on one line: the bar 64 px,
+   each tab at least 56 x 56. */
 @media (max-width: 719px) {
-  nav.tools { width: calc(100vw - 20px) }
+  nav.tools { width: calc(100vw - 20px); padding: 3px }
   nav.tools :is(a, .menu-tab) {
     flex: 1 1 0;
     min-width: 0;
-    min-height: 46px;
-    padding: 4px 6px;
-    border-radius: 22px;
-    white-space: normal;
-    text-align: center;
-    font-size: 12.5px;
-    line-height: 1.15;
-    text-wrap: balance;
+    min-height: 56px;
+    flex-direction: column;
+    gap: 2px;
+    padding: 5px 4px 4px;
+    border-radius: 29px;
+    white-space: nowrap;
+    font-size: var(--caption);
+    font-weight: 500;
+    letter-spacing: var(--caption-tracking);
+    line-height: 1.2;
   }
+  nav.tools :is(a, .menu-tab) > span { max-width: 100%; overflow: hidden; text-overflow: ellipsis }
+  nav.tools :is(a, .menu-tab)::before { content: ""; width: 24px; height: 24px; flex: none; background: currentColor; mask: var(--sign) }
 }
 
 /* The frame around a page */
