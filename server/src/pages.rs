@@ -856,12 +856,21 @@ impl TypedRow {
 /// back into its lines, as the job reads them: each row's words in order,
 /// joined by spaces; a removed or empty row is left out. The plain-lines
 /// box (`<key>`) wins when the owner changed it, so typing lines still
-/// works; otherwise the rows are the list.
+/// works; otherwise the rows are the list. "Changed" is from what the page
+/// drew (`<key>.drawn`), or the stored value when a post does not say.
 fn rows_to_lines(typed: Vec<(String, String)>, fields: &[Field]) -> Vec<(String, String)> {
     let tidy = |text: &str| text.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join("\n");
     let mut out: Vec<(String, String)> = Vec::new();
     let mut lists: Vec<(String, std::collections::BTreeMap<usize, TypedRow>)> = Vec::new();
+    // What the page drew in a list's rows and box (`<key>.drawn`, with a
+    // suggested line in it): an edit is a change from that. It is never a
+    // setting; a forged one only picks rows or box, both the owner's.
+    let mut drawn: Vec<(String, String)> = Vec::new();
     for (key, value) in typed {
+        if let Some(list) = key.strip_suffix(".drawn").filter(|list| fields.iter().any(|f| f.key == *list && !f.columns.is_empty())) {
+            drawn.push((list.to_string(), tidy(&value)));
+            continue;
+        }
         let Some((list, row, word)) = row_part(&key, fields) else {
             out.push((key, value));
             continue;
@@ -878,7 +887,8 @@ fn rows_to_lines(typed: Vec<(String, String)>, fields: &[Field]) -> Vec<(String,
     }
     for (list, rows) in lists {
         let lines: Vec<String> = rows.into_values().filter(|r| !r.removed).map(TypedRow::line).filter(|l| !l.is_empty()).collect();
-        let current = fields.iter().find(|f| f.key == list).map(|f| tidy(&f.value)).unwrap_or_default();
+        let stored = || fields.iter().find(|f| f.key == list).map(|f| tidy(&f.value)).unwrap_or_default();
+        let current = drawn.iter().rev().find(|(k, _)| *k == list).map_or_else(stored, |(_, v)| v.clone());
         let plain_box = out.iter().rev().find(|(k, _)| *k == list).map(|(_, v)| tidy(v));
         let rows_text = lines.join("\n");
         match plain_box {
@@ -2029,6 +2039,35 @@ mod tests {
         assert_eq!(lines, pairs(&[("rules", "a 02:00:00:00:00:03 always"), ("rules", "kid 02:00:00:00:00:02 always")]));
     }
 
+    /// A page opened with a suggested line drew the rows and the plain box
+    /// with it already in them; `<key>.drawn` says what was drawn, so one
+    /// edit of a row is one change, not two (the health lane's need).
+    #[test]
+    fn a_suggested_line_edited_in_its_row_is_one_change() {
+        let drawn = "tv 02:00:00:00:00:01 always\nnew 02:00:00:00:00:04 ?";
+        let edited = |plain: &str| {
+            pairs(&[
+                ("rules.0.0", "tv"),
+                ("rules.0.1", "02:00:00:00:00:01"),
+                ("rules.0.2", "always"),
+                ("rules.1.0", "new"),
+                ("rules.1.1", "02:00:00:00:00:04"),
+                ("rules.1.2", "sun 08:00-09:00"),
+                ("rules", plain),
+                ("rules.drawn", drawn),
+            ])
+        };
+        let rows = "tv 02:00:00:00:00:01 always\nnew 02:00:00:00:00:04 sun 08:00-09:00";
+        assert_eq!(rows_to_lines(edited(drawn), &rows_field()), pairs(&[("rules", rows)]), "the row's edit wins; .drawn never reaches the job");
+        // Both edited is still two ways (BB-L8).
+        assert_eq!(rows_to_lines(edited("a 02:00:00:00:00:03 always"), &rows_field()).len(), 2);
+        // The plain box edited alone still wins over rows left as drawn.
+        let mut alone = edited("a 02:00:00:00:00:03 always");
+        alone.retain(|(k, _)| k != "rules.1.2");
+        alone.push(("rules.1.2".into(), "?".into()));
+        assert_eq!(rows_to_lines(alone, &rows_field()), pairs(&[("rules", "a 02:00:00:00:00:03 always")]));
+    }
+
     #[test]
     fn a_problem_that_names_another_page_links_to_it() {
         let pages: Vec<About> = registry::built().iter().map(|c| c.about()).collect();
@@ -2063,6 +2102,10 @@ mod tests {
         page.each_form(&mut |_, fields| rules = fields.iter().find(|f| f.key == "rules").map(|f| f.value.clone()));
         assert_eq!(rules.as_deref(), Some("pixel-9 02:00:00:00:00:0d always"));
         assert!(page.labels().iter().any(|l| l.contains("One line was added to")));
+        // The rows say what they were drawn with, suggestion and all.
+        let mut html = String::new();
+        html::node(&page, "t", &mut html);
+        assert!(html.contains("<input type=\"hidden\" name=\"rules.drawn\" value=\"pixel-9 02:00:00:00:00:0d always\">"), "{html}");
     }
 
     #[test]
