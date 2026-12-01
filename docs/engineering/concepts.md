@@ -21,7 +21,7 @@ the recorded board (`docs/manual/00-how-to-read.md` says both once). The coverag
 is made from the code too.
 
 <!-- coverage: made by coverage_part() in packages/router/tests/every_concept_is_explained.rs; a test checks this part -->
-**Coverage, made from the code:** 29 jobs, 41 ways, 301 options on the job pages (117 of them
+**Coverage, made from the code:** 29 jobs, 41 ways, 303 options on the job pages (118 of them
 numbers; 33 belong to a way, not to the job), 40 shared parameters. Every one has a row
 here with the code's own explanation; every job has its chapter, every way a heading, every
 option a heading with its default and, for a number, its unit and range.
@@ -559,6 +559,7 @@ chapter says what each option does in full.
 | `list_oisd_nsfw_small` | Use OISD NSFW small (adult sites) | on or off | `off` | as default | basic | job | Blocks adult sites. Kept by Stephan van Ruth (oisd.nl). Usually about 17343 names (243 KiB). Licence: GPL-3.0 (linked from the list's own header; the web site states no other terms). Fetched from nsfw-small.oisd.nl when you apply. |
 | `list_hagezi_gambling_mini` | Use Hagezi Gambling mini | on or off | `off` | as default | basic | job | Blocks gambling. Kept by HaGeZi (github.com/hagezi/dns-blocklists). Usually about 54164 names (931 KiB). Licence: GPL-3.0 (the repository's LICENSE, linked from every list's header). Fetched from cdn.jsdelivr.net when you apply. |
 | `list_hagezi_doh` | Use Hagezi Encrypted DNS servers (DoH bypass) | on or off | `off` | as default | basic | job | Blocks encrypted DNS servers (a way around the blocklist). Kept by HaGeZi (github.com/hagezi/dns-blocklists). Usually about 3609 names (70 KiB). Licence: GPL-3.0 (the repository's LICENSE, linked from every list's header). Fetched from cdn.jsdelivr.net when you apply. |
+| `own_lists` | Lists of your own (by address) | list, up to 4 lines | (empty) | as default | advanced | job | One address per line, like https://lists.example.org/ads.txt: a list in hosts format (0.0.0.0 name) or one name per line, fetched over HTTPS when you apply, its names blocked exactly. Only addresses on the internet, by name. Changing it is high impact, so an agent's change waits for your approval: the router fetches from the site you name, which learns its address. |
 | `allow` | Names to allow | list, up to 500 lines | (empty) | as default | advanced | job | One name per line. It, and every name under it, is never blocked. Changing it is high impact, so an agent's change waits for your approval. |
 | `block` | Names to block | list, up to 500 lines | (empty) | as default | advanced | job | One name per line, blocked whatever the lists say (unless it is also allowed). Changing it is high impact, so an agent's change waits for your approval. |
 | `exempt` | Devices that skip the blocklist | list, up to 500 lines | (empty) | as default | basic | job | One device per line, by its hardware address (02:00:00:00:00:0d). Its name questions to the router go to the servers below instead, so nothing is blocked for it. Its IPv6 questions skip the lists only when an IPv6 server is named too; its local names (printer.home.arpa) then do not answer. |
@@ -574,6 +575,7 @@ chapter says what each option does in full.
 | `fetch_seconds` | Longest a download may take | number, 5 to 300 seconds | `15` | as default | advanced | job | A download still running after this long is stopped and the old list stays in use. wickd's own command time limit (20 s unless changed) also applies. |
 | `most_blocked_names` | Most blocked names | number, 1000 to 2000000 names | `150000` | as default | advanced | job | The most names the blocklist may hold. dnsmasq keeps every name in its own memory (each about 24 bytes in each of the two files it reads, one for IPv4 answers and one for IPv6); about 150,000 names fit every list this page offers on its own. |
 | `most_own_names` | Most names in your own lists | number, 1 to 2000 names | `500` | as default | advanced | job | How many names your allow list and your block list may each hold. A form field also takes at most 16 KiB, about a thousand names. |
+| `most_own_lists` | Most lists of your own | number, 1 to 16 lists | `4` | as default | advanced | job | How many lists you may add by their address. Each is fetched from its site like the others, and adds its names to the blocked list. |
 | `query_lines_read` | Diary lines read for the count | number, 1000 to 50000 lines | `20000` | as default | advanced | job | With counting on, how many of today's newest dnsmasq lines the page reads (each question writes two or three). More lines count further back into the day; the page says when the count stops short of midnight. |
 
 ### Hosting (`hosting`)

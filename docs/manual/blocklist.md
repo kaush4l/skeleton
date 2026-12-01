@@ -293,6 +293,25 @@ names".
 
 Default: off.
 
+### Lists of your own (by address)
+
+One address per line, like `https://lists.example.org/ads.txt`: a list in
+hosts format (`0.0.0.0 ads.example.com`) or one name per line, which this
+page does not offer. It is fetched like the others (HTTPS only, the same
+size and time caps, into `/var/lib/wick-blocklist/own-<id>.download`,
+where the id is the address's fingerprint, never the address itself), read
+with the same strict rules, and its names are blocked exactly. Its site is
+never blocked, so it can be fetched again. Only an address of a name on the
+internet is taken: no `http://`, no bare address, port or user, no name
+inside the home (`home.arpa`, `.local`, `.lan`, `.internal`, `ts.net`). It
+sits under Advanced details: a change is high impact, so an AI agent's
+change waits for your approval (the router fetches from the site named, and
+that site learns its address). Taking an address off removes its download.
+Its terms are its site's: read them before you add it. Expert note: custom
+adlist; `curl ... --output /var/lib/wick-blocklist/own-*.download <address>`.
+
+Default: empty.
+
 ### Names to allow
 
 One name per line, like `example.com`. It and every name under it are never
@@ -459,6 +478,11 @@ to 2000000.
 How many names your allow list and your block list may each hold (and how
 many devices may skip it). A form field also takes at most 16 KiB, about a
 thousand names. Unit: names. Default 500, range 1 to 2000.
+
+### Most lists of your own
+
+How many lists you may add by their address. Unit: lists. Default 4, range
+1 to 16.
 
 ### Diary lines read for the count
 

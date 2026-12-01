@@ -95,8 +95,8 @@ use super::catalogue::{
     HAGEZI_DOH, HAGEZI_FAKE, HAGEZI_GAMBLING_MINI, HAGEZI_LIGHT, OISD_NSFW_SMALL, OISD_SMALL, PHISHING_ARMY, STEVENBLACK,
 };
 use super::{
-    needed_names, Blocklist, Fetched, Matches, Pause, Seen, Settings, CATALOGUE, FETCH_TIME, LARGEST_DOWNLOAD, MOST_NAMES, QUERY_LINES,
-    TOP_NAMES,
+    needed_names, Blocklist, Fetched, Matches, OwnList, Pause, Seen, Settings, CATALOGUE, FETCH_TIME, LARGEST_DOWNLOAD, MOST_NAMES,
+    QUERY_LINES, TOP_NAMES,
 };
 use crate::net::Cidr;
 use crate::programs::dnsmasq::{self, OtherNetwork, SharedHome};
@@ -117,11 +117,35 @@ pub const EXEMPT_TABLE: OwnTable = OwnTable {
 
 /// `wickd blocklist-summary`: the downloads and the files built from them,
 /// in a few hundred bytes ([`build::summary`]).
-const SUMMARY: Allow = Allow::Program { program: wickd::PATH, args: &["blocklist-summary"] };
+/// It is told the ids of the owner's own lists (round-4 F-31).
+const SUMMARY: Allow = Allow::Program { program: wickd::PATH, args: &["blocklist-summary", "…"] };
 
 /// The look behind [`SUMMARY`].
-pub fn summary_look() -> Look {
-    Look::command(wickd::PATH, &["blocklist-summary"])
+pub fn summary_look(s: &Settings) -> Look {
+    let own: Vec<String> = s.own_lists.iter().map(OwnList::id).collect();
+    let mut args = vec!["blocklist-summary"];
+    args.extend(own.iter().map(String::as_str));
+    Look::command(wickd::PATH, &args)
+}
+
+/// The own lists' ids a summary look asks about, if it is one.
+pub fn summary_asks(look: &Look) -> Option<Vec<String>> {
+    match look {
+        Look::Command { program, args } if program == wickd::PATH && args.first().is_some_and(|a| a == "blocklist-summary") => {
+            Some(args[1..].to_vec())
+        }
+        _ => None,
+    }
+}
+
+/// The options of a fetch, then the download file and the address: one
+/// catalogue list, or one of the owner's own.
+fn fetch_args(s: &Settings, download: &str, url: &str) -> Vec<String> {
+    let bytes = (s.tuning.get(&LARGEST_DOWNLOAD) * 1024).to_string();
+    let seconds = s.tuning.get(&FETCH_TIME).to_string();
+    let mut args: Vec<String> = FETCH.iter().map(|w| w.to_string()).collect();
+    args.extend(["--create-dirs", "--max-filesize", &bytes, "--max-time", &seconds, "--output", download, url].map(String::from));
+    args
 }
 
 /// `wickd blocklist-build <word>`: a build, or its undo.
@@ -200,6 +224,32 @@ pub const WAY: WayAbout = WayAbout {
         fetch!(OISD_NSFW_SMALL, "downloads OISD's NSFW small list into a file nothing reads yet"),
         fetch!(HAGEZI_GAMBLING_MINI, "downloads Hagezi's Gambling mini list into a file nothing reads yet"),
         fetch!(HAGEZI_DOH, "downloads Hagezi's list of encrypted DNS servers into a file nothing reads yet"),
+        // A list of the owner's own, by its address (round-4 F-31): checked
+        // as an HTTPS address of a name on the internet before it gets here,
+        // and only the owner may add one (an advanced field).
+        Change::low(
+            Allow::Program {
+                program: "curl",
+                args: &[
+                    FETCH[0],
+                    FETCH[1],
+                    FETCH[2],
+                    FETCH[3],
+                    FETCH[4],
+                    FETCH[5],
+                    FETCH[6],
+                    "--create-dirs",
+                    "--max-filesize",
+                    "?",
+                    "--max-time",
+                    "?",
+                    "--output",
+                    "/var/lib/wick-blocklist/own-*.download",
+                    "?",
+                ],
+            },
+            "downloads a list you added by its address into a file nothing reads yet",
+        ),
         Change::low(
             Allow::File { path: "/var/lib/wick-blocklist/*.download" },
             "removes a download nothing uses (when a fetch is undone, or its list was turned off)",
@@ -320,7 +370,7 @@ impl Way<Blocklist> for DnsmasqHosts {
 
     fn looks(&self, settings: &Settings, own: &Own, seen: &Seen, _facts: &Facts) -> Vec<Look> {
         let mut looks = dnsmasq::shared_home_looks(own.profile());
-        looks.extend([summary_look(), Look::file(RESOLVED_FILE), dnsmasq::other_networks_look()]);
+        looks.extend([summary_look(settings), Look::file(RESOLVED_FILE), dnsmasq::other_networks_look()]);
         looks.extend(nft::table_looks(&EXEMPT_TABLE));
         looks.push(date::utc_now());
         // Round two: when each download that is there was made, and, while
@@ -351,7 +401,7 @@ impl Way<Blocklist> for DnsmasqHosts {
             }
         }
         seen.files_read = true;
-        match answers.get(&summary_look()) {
+        match answers.get(&summary_look(settings)) {
             Some(Answer::Text(text)) => facts.summary = build::parse_summary(text),
             Some(Answer::Failed(why)) => {
                 seen.files_read = false;
@@ -384,6 +434,14 @@ impl Way<Blocklist> for DnsmasqHosts {
                 seen.downloaded_at.push((list.id, at));
             }
             seen.fetched.push((list.id, fetched));
+        }
+        for list in &settings.own_lists {
+            let id = list.id();
+            let fetched = summary.download(&id).map(|d| Fetched { count: d.count, refused: d.refused, bytes: d.bytes, hash: d.hash });
+            if let Some((_, why)) = summary.unreadable.iter().find(|(unread, _)| *unread == id) {
+                seen.notes.push(format!("The download of {} could not be read: {why}", list.url()));
+            }
+            seen.own_fetched.push((id, fetched));
         }
         seen.kept = summary.kept.clone();
         seen.kept_count = summary.kept_count;
@@ -437,6 +495,15 @@ impl Way<Blocklist> for DnsmasqHosts {
                 ));
             }
         }
+        for list in new.own_lists.iter().filter(|l| seen.fetched(&l.id()).is_some_and(|f| f.count == 0)) {
+            problems.push(Problem::about(
+                "own_lists",
+                format!(
+                    "{} holds no names that could be read (hosts lines or one name a line); check the address, or fetch it again.",
+                    list.url()
+                ),
+            ));
+        }
         let count = most_names(new, seen);
         let most = new.tuning.get(&MOST_NAMES);
         if count as i64 > most {
@@ -447,17 +514,11 @@ impl Way<Blocklist> for DnsmasqHosts {
         problems
     }
 
-    fn plan(&self, _old: &Settings, new: &Settings, _own: &Own, seen: &Seen, facts: &Facts) -> Plan {
+    fn plan(&self, old: &Settings, new: &Settings, _own: &Own, seen: &Seen, facts: &Facts) -> Plan {
         let mut steps = Vec::new();
         if new.fetch_now || waiting(new, seen) {
-            let bytes = (new.tuning.get(&LARGEST_DOWNLOAD) * 1024).to_string();
-            let seconds = new.tuning.get(&FETCH_TIME).to_string();
             for list in CATALOGUE.iter().filter(|l| new.chose(l) && (new.fetch_now || seen.fetched(l.id).is_none())) {
-                let mut args: Vec<String> = FETCH.iter().map(|w| w.to_string()).collect();
-                args.extend(
-                    ["--create-dirs", "--max-filesize", &bytes, "--max-time", &seconds, "--output", list.download, list.url]
-                        .map(String::from),
-                );
+                let args = fetch_args(new, list.download, list.url);
                 steps.push(
                     Step::new(format!("Download {} (nothing is blocked yet: blocking starts with the next check and Apply)", list.title))
                         .run(Command::program_with("curl", args))
@@ -468,7 +529,19 @@ impl Way<Blocklist> for DnsmasqHosts {
                         )),
                 );
             }
-            steps.extend(forget_unchosen(new, seen));
+            for list in new.own_lists.iter().filter(|l| new.fetch_now || seen.fetched(&l.id()).is_none()) {
+                let download = list.download();
+                steps.push(
+                    Step::new(format!("Download your list {} (nothing is blocked yet: blocking starts with the next check and Apply)", list.url()))
+                        .run(Command::program_with("curl", fetch_args(new, &download, list.url())))
+                        .undo(Command::remove_file(&download))
+                        .notice(format!(
+                            "The router downloads the list from {}; that site learns the router's internet address, and wick reads only the names in it.",
+                            list.host()
+                        )),
+                );
+            }
+            steps.extend(forget_unchosen(old, new, seen));
             steps.extend(exempt_steps(new, seen, facts));
             return Plan::new(steps);
         }
@@ -525,7 +598,7 @@ impl Way<Blocklist> for DnsmasqHosts {
                 );
             }
         }
-        steps.extend(forget_unchosen(new, seen));
+        steps.extend(forget_unchosen(old, new, seen));
         steps.extend(exempt_steps(new, seen, facts));
         Plan::new(steps)
     }
@@ -534,7 +607,9 @@ impl Way<Blocklist> for DnsmasqHosts {
 /// What the build is asked for: the chosen downloads with the fingerprints
 /// this look saw, your own names, and the router's needs.
 fn recipe(s: &Settings, seen: &Seen, facts: &Facts) -> Recipe {
-    let needed = needed_names(&facts.dot_names);
+    // Your own lists' sites stay reachable, so they can be fetched again.
+    let mut needed = needed_names(&facts.dot_names);
+    needed.extend(s.own_lists.iter().map(|l| l.host().to_string()));
     let allow: Vec<String> = s.allow.iter().map(|n| n.as_str().to_string()).collect();
     let most_names = u64::try_from(s.tuning.get(&MOST_NAMES)).unwrap_or(0);
     let sources = |matches: Matches| -> Vec<Source> {
@@ -543,9 +618,10 @@ fn recipe(s: &Settings, seen: &Seen, facts: &Facts) -> Recipe {
             .filter_map(|l| seen.fetched(l.id).map(|f| Source { id: l.id.to_string(), hash: f.hash }))
             .collect()
     };
+    let own = s.own_lists.iter().filter_map(|l| seen.fetched(&l.id()).map(|f| Source { id: l.id(), hash: f.hash }));
     Recipe {
         exact: Part {
-            lists: sources(Matches::Exactly),
+            lists: sources(Matches::Exactly).into_iter().chain(own).collect(),
             allow: allow.clone(),
             block: s.block.iter().map(|n| n.as_str().to_string()).collect(),
             needed: needed.clone(),
@@ -559,24 +635,37 @@ fn recipe(s: &Settings, seen: &Seen, facts: &Facts) -> Recipe {
 /// The most exact names the build could write: the chosen hosts and plain
 /// lists' names and your own (some may be the same, allowed or needed).
 fn exact_names(s: &Settings, seen: &Seen) -> usize {
-    s.chosen().filter(|l| l.matches == Matches::Exactly).filter_map(|l| seen.fetched(l.id)).map(|f| f.count).sum::<usize>() + s.block.len()
+    let lists: usize = s.chosen().filter(|l| l.matches == Matches::Exactly).filter_map(|l| seen.fetched(l.id)).map(|f| f.count).sum();
+    lists + own_names(s, seen) + s.block.len()
+}
+
+/// The names your own lists hold, as downloaded.
+fn own_names(s: &Settings, seen: &Seen) -> usize {
+    s.own_lists.iter().filter_map(|l| seen.fetched(&l.id())).map(|f| f.count).sum()
 }
 
 /// The most names the build could write in all.
 fn most_names(s: &Settings, seen: &Seen) -> usize {
-    s.chosen().filter_map(|l| seen.fetched(l.id)).map(|f| f.count).sum::<usize>() + s.block.len()
+    s.chosen().filter_map(|l| seen.fetched(l.id)).map(|f| f.count).sum::<usize>() + own_names(s, seen) + s.block.len()
 }
 
 /// The downloads of lists that are no longer chosen, removed, so wickd
 /// does not read them again at every look (round-4 research RQ-H4: look
 /// answers are kept whole). Low impact: nothing reads a list that is not
 /// chosen.
-fn forget_unchosen(s: &Settings, seen: &Seen) -> Vec<Step> {
-    CATALOGUE
+fn forget_unchosen(old: &Settings, s: &Settings, seen: &Seen) -> Vec<Step> {
+    let mut steps: Vec<Step> = CATALOGUE
         .iter()
         .filter(|l| !s.chose(l) && seen.fetched(l.id).is_some())
         .map(|l| Step::new(format!("Remove the download of {}, which is no longer chosen", l.title)).run(Command::remove_file(l.download)))
-        .collect()
+        .collect();
+    for list in old.own_lists.iter().filter(|l| !s.own_lists.contains(l) && seen.fetched(&l.id()).is_some()) {
+        steps.push(
+            Step::new(format!("Remove the download of your list {}, which is no longer listed", list.url()))
+                .run(Command::remove_file(&list.download())),
+        );
+    }
+    steps
 }
 
 /// How many of today's dnsmasq lines to read.
@@ -842,7 +931,7 @@ fn clock_words(seconds: u64) -> String {
 
 /// Is a chosen list still to be downloaded? Then this plan only fetches.
 fn waiting(s: &Settings, seen: &Seen) -> bool {
-    CATALOGUE.iter().any(|l| s.chose(l) && seen.fetched(l.id).is_none())
+    CATALOGUE.iter().any(|l| s.chose(l) && seen.fetched(l.id).is_none()) || s.own_lists.iter().any(|l| seen.fetched(&l.id()).is_none())
 }
 
 /// The step that writes (or removes) the wildcard drop-in and restarts the
@@ -900,7 +989,7 @@ mod tests {
     #[test]
     fn an_unreadable_blocklist_file_is_not_known_never_off_and_nothing_is_planned() {
         let board = |way: &WayAbout, look: &Look| {
-            if look == &summary_look() {
+            if summary_asks(look).is_some() {
                 return Answer::Text("built exact unreadable Permission denied\nbuilt exact6 none\nbuilt wildcard none\nkept 0\n".into());
             }
             Simulated::new().look(way, look)
@@ -942,7 +1031,7 @@ mod tests {
 
     fn board_over(files: &Memory, base: &dyn Fn(&WayAbout, &Look) -> Answer) -> Concept {
         let answer = |way: &WayAbout, look: &Look| match look {
-            _ if look == &summary_look() => Answer::Text(build::summary(files)),
+            _ if summary_asks(look).is_some() => Answer::Text(build::summary(files, &summary_asks(look).unwrap_or_default())),
             Look::File { path } => files.get(path).map_or_else(|| base(way, look), Answer::Text),
             _ => base(way, look),
         };
@@ -1017,13 +1106,65 @@ mod tests {
         assert!(small.is_ready() && small.impact() == Impact::Low, "a list that fits the default is low impact: {:?}", small.problems());
     }
 
+    /// Round-4 F-31: a list of your own is fetched from its address, then
+    /// used like the others (its names blocked exactly, its own site never),
+    /// and its download goes when it is taken off.
+    #[test]
+    fn a_list_of_your_own_is_fetched_by_its_address_then_used_and_forgotten() {
+        const ADDRESS: &str = "https://lists.example.org/ads.txt";
+        let files = files(&[]);
+        let mut concept = board(&files);
+        let fetch = propose(&concept, &[("own_lists", ADDRESS)]);
+        assert!(fetch.is_ready(), "{:?}", fetch.problems());
+        assert_eq!(fetch.impact(), Impact::High, "the router fetches from a site someone named: the owner's word");
+        let id = OwnList::parse(ADDRESS).map(|l| l.id()).unwrap_or_default();
+        let download = format!("/var/lib/wick-blocklist/{id}.download");
+        let curl = fetch.plan().steps[0].commands[0].shown();
+        assert!(curl.starts_with("curl --disable --proto =https") && curl.ends_with(&format!("--output {download} {ADDRESS}")), "{curl}");
+        assert!(concept.load(fetch.settings()).is_ok());
+        files.0.borrow_mut().insert(download.clone(), "# mine\n0.0.0.0 ads.mine.example\nplain.mine.example\nlists.example.org\n".into());
+        board_over_into(&mut concept, &files, &|way, look| Simulated::new().look(way, look));
+        assert!(concept.page().labels().join("\n").contains("3 names, 0 lines refused"), "the page shows your list's download");
+        let use_it = propose(&concept, &[]);
+        assert!(use_it.is_ready(), "{:?}", use_it.problems());
+        apply(&use_it, &files);
+        let four = files.get(HOSTS_FILE).unwrap_or_default();
+        assert!(four.contains("0.0.0.0 ads.mine.example plain.mine.example\n"), "{four}");
+        assert!(!four.contains("lists.example.org"), "its own site stays reachable, so it can be fetched again");
+        let off = propose(&concept, &[("own_lists", "")]);
+        let shown: Vec<String> = off.plan().steps.iter().flat_map(|s| s.commands.iter().map(Command::shown)).collect();
+        assert!(shown.contains(&format!("remove {download}")), "{shown:?}");
+    }
+
+    #[test]
+    fn only_an_https_address_of_a_name_on_the_internet_is_a_list_of_your_own() {
+        for bad in [
+            "http://lists.example.org/ads.txt",
+            "https://192.0.2.10/ads.txt",
+            "https://lists.example.org:8443/ads.txt",
+            "https://user@lists.example.org/ads.txt",
+            "https://nas.home.arpa/ads.txt",
+            "https://printer.local/ads.txt",
+            "https://Lists.Example.org/ads.txt",
+            "https://lists.example.org/a b.txt",
+            "-https://lists.example.org/ads.txt",
+            "file:///etc/shadow",
+        ] {
+            let proposal = propose(&adopted(), &[("own_lists", bad)]);
+            assert!(proposal.problems().iter().any(|p| p.setting.as_deref() == Some("own_lists")), "{bad}: {:?}", proposal.problems());
+        }
+        let long = format!("https://lists.example.org/{}", "a".repeat(300));
+        assert!(OwnList::parse(&long).is_err());
+        assert!(OwnList::parse("https://cdn.example.net/lists/ads.txt?v=2").is_ok());
+    }
+
     /// Round-4 S-1: no list text in wickd's memory, in a look or in a plan.
     #[test]
     fn no_list_text_is_in_a_look_or_a_plan() {
         let big: String = (0..100_000).map(|i| format!("0.0.0.0 n{i}.example.com\n")).collect();
         let files = files(&[(SB, &big)]);
         let answer = |way: &WayAbout, look: &Look| match look {
-            _ if look == &summary_look() => Answer::Text(build::summary(&files)),
+            _ if summary_asks(look).is_some() => Answer::Text(build::summary(&files, &[])),
             Look::File { path } => files.get(path).map_or_else(|| Simulated::new().look(way, look), Answer::Text),
             _ => Simulated::new().look(way, look),
         };
@@ -1280,7 +1421,7 @@ mod tests {
         let hostile: String = (0..200_000).map(|i| format!("0.0.0.0 h{i}.tailscale.com\n")).collect();
         let files = files(&[(SB, &hostile)]);
         let started = std::time::Instant::now();
-        let said = build::summary(&files);
+        let said = build::summary(&files, &[]);
         let took = started.elapsed();
         // About 1 s in a debug build on the M4 Max run alone, most of it
         // reading the list, and a few seconds beside the other tests; the
@@ -1318,7 +1459,7 @@ mod tests {
     /// Look again at the board with these files.
     fn board_over_into(concept: &mut Concept, files: &Memory, base: &dyn Fn(&WayAbout, &Look) -> Answer) {
         let answer = |way: &WayAbout, look: &Look| match look {
-            _ if look == &summary_look() => Answer::Text(build::summary(files)),
+            _ if summary_asks(look).is_some() => Answer::Text(build::summary(files, &summary_asks(look).unwrap_or_default())),
             Look::File { path } => files.get(path).map_or_else(|| base(way, look), Answer::Text),
             _ => base(way, look),
         };
@@ -1535,11 +1676,11 @@ mod tests {
         // What `wickd blocklist-summary` prints of these downloads, made
         // before measuring: on the board it runs in a process of its own,
         // and wickd receives only these lines (round-4 S-1).
-        let said = build::summary(&Memory::with(&texts.iter().map(|(p, t)| (*p, t.as_str())).collect::<Vec<_>>()));
+        let said = build::summary(&Memory::with(&texts.iter().map(|(p, t)| (*p, t.as_str())).collect::<Vec<_>>()), &[]);
         let before = rss_kib();
         let board = Simulated::new();
         let answer = |way: &WayAbout, look: &Look| match look {
-            _ if look == &summary_look() => Answer::Text(said.clone()),
+            _ if summary_asks(look).is_some() => Answer::Text(said.clone()),
             Look::File { path } if path == dnsmasq::DROP_IN => Answer::Text(dnsmasq::drop_in()),
             _ => board.look(way, look),
         };

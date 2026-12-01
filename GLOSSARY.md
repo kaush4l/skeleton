@@ -177,6 +177,8 @@ learners can look it up.
 | **exempt device** | per-device DNS filtering exemption (`dnat` of port 53, `table inet wick_blocklist`) | A device, by hardware address, whose name questions to the router are sent on to a server the owner names, so the blocklist does not apply to it. |
 | **counting** (what is turned away) | dnsmasq `log-queries`, read with `journalctl -t dnsmasq` | Counting the questions the blocklist answered today; off by default, because dnsmasq's diary says which device asked for which name. |
 | **catalogue** (of lists) | curated blocklist sources | The lists the Blocklist page offers, as data: keeper, address, format, usual size and licence (`jobs/blocklist/catalogue.rs`). |
+| **list of your own** | custom adlist | A list the owner adds to the Blocklist by its HTTPS address, read like the catalogue's and blocked exactly; only the owner may add one (`OwnList`, round-4 F-31). |
+| **blocklist build** | out-of-process list compilation | `wickd blocklist-build`, the plan step that reads the downloaded lists and writes the files dnsmasq reads, in a process of its own, so wickd never holds a list (`jobs/blocklist/build.rs`, round-4 S-1). |
 | **turned away lately** | logged drops (kernel `nf_log` lines) | The newest packets the rules turned away, from the journal. |
 | **sites kept from one device** | per-device DNS-based blocking (dnsmasq `nftset`) | Sites whose looked-up addresses one device may not reach. |
 | **rewriting rule** | static SNAT | A home network's traffic leaves with an outside address the owner names. |

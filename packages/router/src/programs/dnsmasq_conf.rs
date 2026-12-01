@@ -306,7 +306,7 @@ mod tests {
         move |way: &WayAbout, look: &Look| match look {
             // The blocklist reads its downloads only through the summary
             // (round-4 S-1).
-            _ if look == &crate::jobs::blocklist::dnsmasq_hosts::summary_look() => Answer::Text(build::summary(&downloads())),
+            _ if crate::jobs::blocklist::dnsmasq_hosts::summary_asks(look).is_some() => Answer::Text(build::summary(&downloads(), &[])),
             _ if with_guest => dnsmasq::with_guest_network(way, look),
             _ => Simulated::new().look(way, look),
         }

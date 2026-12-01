@@ -94,7 +94,7 @@ pub const ABOUT: wick_core::About = wick_core::About {
     title: "Blocklist",
     expert: "DNS sinkhole (dnsmasq hosts files answering 0.0.0.0 and ::), fetched lists, allowlist, per-device exemptions",
     summary: "Names on a list get \"no such place\", so ads, trackers and dangerous sites don't load.",
-    parameters: &[LARGEST_DOWNLOAD, MOST_LIST_TEXT, FETCH_TIME, MOST_NAMES, MOST_OWN_NAMES, QUERY_LINES],
+    parameters: &[LARGEST_DOWNLOAD, MOST_LIST_TEXT, FETCH_TIME, MOST_NAMES, MOST_OWN_NAMES, MOST_OWN_LISTS, QUERY_LINES],
     guide: include_str!("../../../../../docs/manual/blocklist.md"),
     source: file!(),
     // The exemptions are a firewall table, which the kernel forgets at a
@@ -158,6 +158,24 @@ pub const MOST_OWN_NAMES: Parameter = Parameter {
     max: 2_000,
 };
 
+pub const MOST_OWN_LISTS: Parameter = Parameter {
+    key: "most_own_lists",
+    label: "Most lists of your own",
+    help: "How many lists you may add by their address. Each is fetched from its site like the others, and adds its names to the blocked list.",
+    unit: "lists",
+    default: 4,
+    min: 1,
+    max: 16,
+};
+
+/// The longest address of a list of your own, in bytes.
+pub const OWN_ADDRESS_MOST: usize = 300;
+
+/// Name endings that stand for the home network or this machine: a list
+/// is never fetched from inside the home (the router would be asked to
+/// reach its own network for whoever typed the address).
+const INSIDE_NAMES: &[&str] = &["home.arpa", "local", "localhost", "internal", "lan", "ts.net"];
+
 pub const QUERY_LINES: Parameter = Parameter {
     key: "query_lines_read",
     label: "Diary lines read for the count",
@@ -200,6 +218,9 @@ pub struct Blocklist;
 pub struct Settings {
     /// The chosen lists, by catalogue id.
     pub lists: Vec<ListChoice>,
+    /// Lists the owner added by their address (round-4 F-31).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub own_lists: Vec<OwnList>,
     /// Names never blocked, with everything under them.
     pub allow: Vec<DomainName>,
     /// Names blocked whatever the lists say (each exactly).
@@ -280,6 +301,75 @@ impl From<ListChoice> for String {
     }
 }
 
+/// A list the owner added by its address (round-4 F-31): an HTTPS
+/// address whose host is a name (never a bare address, never a name inside
+/// the home), with a plain path. Its names are blocked exactly, read with
+/// the same strict rules as the catalogue's hosts and plain lists.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct OwnList(String);
+
+impl OwnList {
+    /// Read one address, or say why it is not one this page fetches.
+    pub fn parse(text: &str) -> Result<OwnList, String> {
+        let shown = wick_core::plan::shown(text, wick_core::plan::ECHO_MOST);
+        if text.len() > OWN_ADDRESS_MOST {
+            return Err(format!("\"{shown}\" is longer than {OWN_ADDRESS_MOST} characters."));
+        }
+        let rest = text
+            .strip_prefix("https://")
+            .ok_or_else(|| format!("\"{shown}\" does not start with https:// (lists come over HTTPS only)."))?;
+        let (host, path) = rest.split_once('/').map_or((rest, ""), |(h, p)| (h, p));
+        let named = DomainName::parse(host).is_ok_and(|n| n.labels() >= 2 && n.as_str() == host);
+        if !named {
+            return Err(format!(
+                "\"{shown}\": the site must be a name in small letters, like lists.example.org (no address, port or user)."
+            ));
+        }
+        if INSIDE_NAMES.iter().any(|inside| within(host, inside)) {
+            return Err(format!("\"{shown}\" is a name inside the home; lists are fetched from the internet only."));
+        }
+        if !path.chars().all(|c| c.is_ascii_alphanumeric() || "-._~/%?=&+:,".contains(c)) {
+            return Err(format!("\"{shown}\" holds characters an address of a list does not need."));
+        }
+        Ok(OwnList(text.to_string()))
+    }
+
+    pub fn url(&self) -> &str {
+        &self.0
+    }
+
+    /// The site it comes from, which is never blocked (it must stay
+    /// fetchable).
+    pub fn host(&self) -> &str {
+        let rest = self.0.strip_prefix("https://").unwrap_or(&self.0);
+        rest.split('/').next().unwrap_or(rest)
+    }
+
+    /// Its id: `own-` and the address's fingerprint, so the download's
+    /// name never comes from the address itself.
+    pub fn id(&self) -> String {
+        format!("own-{:016x}", build::fingerprint(&self.0).1)
+    }
+
+    pub fn download(&self) -> String {
+        format!("{}/{}.download", build::DOWNLOADS, self.id())
+    }
+}
+
+impl TryFrom<String> for OwnList {
+    type Error = String;
+    fn try_from(text: String) -> Result<OwnList, String> {
+        OwnList::parse(&text)
+    }
+}
+
+impl From<OwnList> for String {
+    fn from(list: OwnList) -> String {
+        list.0
+    }
+}
+
 impl Settings {
     pub fn chose(&self, list: &List) -> bool {
         self.lists.iter().any(|c| c.0 == list.id)
@@ -341,6 +431,8 @@ pub struct Seen {
     /// The bytes of the files dnsmasq reads for the blocklist now (the
     /// hosts file and the wildcard drop-in), when both could be read.
     pub file_bytes: Option<usize>,
+    /// The downloads of your own lists, by id (`None`: not fetched).
+    pub own_fetched: Vec<(String, Option<Fetched>)>,
     /// The questions turned away today, or why that is not known; `None`
     /// while counting is off.
     pub turned_away: Option<Result<TurnedAway, String>>,
@@ -362,7 +454,8 @@ pub struct Seen {
 
 impl Seen {
     pub fn fetched(&self, id: &str) -> Option<&Fetched> {
-        self.fetched.iter().find(|(list, _)| *list == id).and_then(|(_, f)| f.as_ref())
+        let own = self.own_fetched.iter().map(|(list, f)| (list.as_str(), f));
+        self.fetched.iter().map(|(list, f)| (*list, f)).chain(own).find(|(list, _)| *list == id).and_then(|(_, f)| f.as_ref())
     }
 
     /// How long ago this list was downloaded, in seconds, when both its
@@ -415,6 +508,20 @@ impl Job for Blocklist {
             })
             .collect();
         fields.extend([
+            Field::new(
+                "own_lists",
+                "Lists of your own (by address)",
+                "custom adlists: HTTPS addresses of hosts-format or plain-domain lists, names blocked exactly",
+                "One address per line, like https://lists.example.org/ads.txt: a list in hosts format (0.0.0.0 name) or one name per line, fetched over HTTPS when you apply, its names blocked exactly. Only addresses on the internet, by name. Changing it is high impact, so an agent's change waits for your approval: the router fetches from the site you name, which learns its address.",
+                FieldKind::Lines {
+                    example: "https://lists.example.org/ads.txt".into(),
+                    max_lines: usize::try_from(s.tuning.get(&MOST_OWN_LISTS)).unwrap_or(0),
+                },
+                s.own_lists.iter().map(OwnList::url).collect::<Vec<_>>().join("\n"),
+            )
+            // An agent adding an address would have the router fetch from a
+            // site of its choosing: the owner's word (round-4 F-31).
+            .advanced(),
             Field::new(
                 "allow",
                 "Names to allow",
@@ -528,6 +635,11 @@ impl Job for Blocklist {
                 None => {}
             }
         }
+        match changes.lines("own_lists", |line| OwnList::parse(line.trim())) {
+            Some(Ok(lists)) => s.own_lists = lists,
+            Some(Err(bad)) => problems.extend(bad),
+            None => {}
+        }
         match changes.lines("exempt", |line| Mac::parse(line.trim())) {
             Some(Ok(devices)) => s.exempt = devices,
             Some(Err(bad)) => problems.extend(bad),
@@ -605,6 +717,15 @@ fn check_settings(s: &Settings) -> Vec<Problem> {
             "block",
             format!("The router itself needs {name} (its time, updates, lists or admin path); it cannot be blocked."),
         ));
+    }
+    let most_lists = s.tuning.get(&MOST_OWN_LISTS);
+    if s.own_lists.len() as i64 > most_lists {
+        problems.push(Problem::about("own_lists", format!("At most {most_lists} lists of your own (Most lists of your own).")));
+    }
+    for (index, list) in s.own_lists.iter().enumerate() {
+        if s.own_lists[..index].contains(list) {
+            problems.push(Problem::about("own_lists", format!("{} is listed twice.", list.url())));
+        }
     }
     for (index, device) in s.exempt.iter().enumerate() {
         if s.exempt[..index].contains(device) {
@@ -819,7 +940,7 @@ pub fn metrics(s: &Settings, seen: &Seen) -> Vec<Metric> {
     };
     let mut out = vec![
         Metric::new("names_blocked", "Names answered with nothing", "sinkholed domains (hosts entries and local= domains)", blocking),
-        Metric::new("lists_in_use", "Lists chosen", "enabled blocklist feeds", Reading::Count(s.lists.len() as u64)),
+        Metric::new("lists_in_use", "Lists chosen", "enabled blocklist feeds", Reading::Count((s.lists.len() + s.own_lists.len()) as u64)),
         Metric::new(
             "turned_away_today",
             "Questions turned away today",
@@ -902,6 +1023,26 @@ fn draw_page(s: &Settings, seen: &Seen) -> Node<Action> {
             ]
         })
         .collect();
+    let own_rows: Vec<Vec<Node<Action>>> = s
+        .own_lists
+        .iter()
+        .map(|list| {
+            let fetched = match seen.fetched(&list.id()) {
+                Some(f) => format!("{} names, {} lines refused, {} KiB", f.count, f.refused, f.bytes / 1024),
+                None => "not fetched yet: Apply fetches it".into(),
+            };
+            vec![
+                Node::code(list.url().to_string()),
+                Node::body("your own list (exact names)"),
+                Node::badge("chosen", Status::Ok),
+                Node::body(fetched),
+                Node::muted("not known before it is fetched"),
+                Node::muted(format!("Its terms are its site's ({}).", list.host())),
+            ]
+        })
+        .collect();
+    let rows: Vec<Vec<Node<Action>>> = rows;
+    let rows: Vec<Vec<Node<Action>>> = rows.into_iter().chain(own_rows).collect();
     let columns = vec![
         ColumnName::new("list", "source"),
         ColumnName::new("blocks", "category"),

@@ -150,9 +150,19 @@ pub fn fingerprint(text: &str) -> (usize, u64) {
     (text.len(), hash)
 }
 
-/// The download of a list, by its id: only the catalogue's.
+/// The download of a list, by its id: the catalogue's, or a list of the
+/// owner's own by its id (`own-` and 16 hexadecimal digits, round-4 F-31).
 pub fn download_path(id: &str) -> Option<String> {
-    CATALOGUE.iter().find(|l| l.id == id).map(|l| l.download.to_string())
+    if let Some(list) = CATALOGUE.iter().find(|l| l.id == id) {
+        return Some(list.download.to_string());
+    }
+    is_own_id(id).then(|| format!("{DOWNLOADS}/{id}.download"))
+}
+
+/// Is this the id of a list of the owner's own: `own-` and 16 lower-case
+/// hexadecimal digits, and nothing else (so it names one file, here)?
+pub fn is_own_id(id: &str) -> bool {
+    id.strip_prefix("own-").is_some_and(|hex| hex.len() == 16 && hex.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
 }
 
 /// Does a list's name stand for everything under it too?
@@ -276,18 +286,20 @@ impl Summary {
 /// built wildcard - 0 0 0
 /// kept 2 ntp.ubuntu.com tailscale.com
 /// ```
-pub fn summary(files: &dyn Files) -> String {
+pub fn summary(files: &dyn Files, own: &[String]) -> String {
     let mut out = String::new();
     let dot_names: Vec<DomainName> = files.read(RESOLVED_FILE).ok().flatten().map(|t| dot_names(&t)).unwrap_or_default();
     let needed = needed_names(&dot_names);
     let mut kept: BTreeSet<String> = BTreeSet::new();
-    for list in CATALOGUE {
-        match files.read(list.download) {
+    let ids = CATALOGUE.iter().map(|l| l.id.to_string()).chain(own.iter().filter(|id| is_own_id(id)).cloned());
+    for id in ids {
+        let Some(path) = download_path(&id) else { continue };
+        match files.read(&path) {
             Ok(Some(text)) => {
                 let read = read_list(&text);
                 let (bytes, hash) = fingerprint(&text);
-                out.push_str(&format!("download {} {bytes} {} {} {hash:016x}\n", list.id, read.count, read.refused));
-                let wide = below(list.id);
+                out.push_str(&format!("download {id} {bytes} {} {} {hash:016x}\n", read.count, read.refused));
+                let wide = below(&id);
                 for name in read.names.lines() {
                     if needed.iter().any(|n| within(name, n) || (wide && within(n, name))) {
                         kept.insert(name.to_string());
@@ -295,7 +307,7 @@ pub fn summary(files: &dyn Files) -> String {
                 }
             }
             Ok(None) => {}
-            Err(why) => out.push_str(&format!("unreadable {} {}\n", list.id, one_line(&why))),
+            Err(why) => out.push_str(&format!("unreadable {id} {}\n", one_line(&why))),
         }
     }
     for (word, path) in [("exact", HOSTS_FILE), ("exact6", HOSTS6_FILE), ("wildcard", WILDCARD_FILE)] {
@@ -393,11 +405,12 @@ fn one_line(why: &str) -> String {
 
 // ---- The two commands ------------------------------------------------------
 
-/// `wickd blocklist-summary`, on the disk.
+/// `wickd blocklist-summary [OWN-ID]...`, on the disk: the catalogue's
+/// downloads, and those of the owner's own lists named.
 pub fn summary_command(words: &[String]) -> Result<String, String> {
-    match words {
-        [] => Ok(summary(&Disk)),
-        _ => Err("wickd blocklist-summary takes no words.".into()),
+    match words.iter().find(|w| !is_own_id(w)) {
+        None => Ok(summary(&Disk, words)),
+        Some(word) => Err(format!("wickd blocklist-summary takes the ids of your own lists only, not \"{}\".", one_line(word))),
     }
 }
 
@@ -592,7 +605,7 @@ pub mod tests {
         let four = files.get(HOSTS_FILE).unwrap_or_default();
         assert!(four.ends_with("\n0.0.0.0 ads.example.com mine.example.com\n"), "{four}");
         assert!(files.get(HOSTS6_FILE).is_some_and(|t| t.ends_with("\n:: ads.example.com mine.example.com\n")));
-        let said = parse_summary(&summary(&files));
+        let said = parse_summary(&summary(&files, &[]));
         let wanted = serde_json::from_str::<Recipe>(&files.get(RECIPE_FILE).unwrap_or_default()).map(|r| stamp(&r.exact)).ok();
         assert_eq!(said.exact.stamp(), wanted, "the summary reads back which recipe wrote the file");
         assert_eq!((said.exact.names(), said.kept_count, said.kept.as_slice()), (2, 1, ["ntp.ubuntu.com".to_string()].as_slice()));
@@ -615,11 +628,25 @@ pub mod tests {
         assert!(build(Mode::Exact, &files).is_err_and(|e| e.contains("not a list this page offers")));
     }
 
+    /// Round-4 F-31: a list of the owner's own is named by an id that can
+    /// only be one file in the downloads folder.
+    #[test]
+    fn an_own_lists_id_names_one_download_and_nothing_else() {
+        assert_eq!(download_path("own-0123456789abcdef").as_deref(), Some("/var/lib/wick-blocklist/own-0123456789abcdef.download"));
+        for bad in ["own-0123", "own-0123456789ABCDEF", "own-0123456789abcdef/../x", "own-../../etc/shadow", "stevenblack2"] {
+            assert_eq!(download_path(bad), None, "{bad}");
+        }
+        let files = Memory::with(&[("/var/lib/wick-blocklist/own-0123456789abcdef.download", "a.example.com\nb.example.com\n")]);
+        let said = parse_summary(&summary(&files, &["own-0123456789abcdef".into(), "own-x".into()]));
+        assert_eq!(said.download("own-0123456789abcdef").map(|d| d.count), Some(2));
+        assert!(summary_command(&["/etc/shadow".into()]).is_err());
+    }
+
     #[test]
     fn the_summary_stays_small_whatever_the_lists_hold() {
         let big: String = (0..100_000).map(|i| format!("0.0.0.0 n{i}.example.com\n")).collect();
         let files = Memory::with(&[(SB, &big)]);
-        let said = summary(&files);
+        let said = summary(&files, &[]);
         assert!(said.len() < 1024, "{} bytes", said.len());
         assert_eq!(parse_summary(&said).download("stevenblack").map(|d| d.count), Some(100_000));
     }
