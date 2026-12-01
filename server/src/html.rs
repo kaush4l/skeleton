@@ -561,7 +561,7 @@ fn field(f: &Field, pen: &mut Pen, out: &mut String) {
             out.push_str("</div>");
         }
         FieldKind::Choice { options } => {
-            out.push_str(&format!("<select id=\"{id}\" name=\"{name}\"{extra}>"));
+            out.push_str(&format!("<select id=\"{id}\" name=\"{name}\"{extra}><button><selectedcontent></selectedcontent></button>"));
             for option in options {
                 let selected = if option.value == f.value { " selected" } else { "" };
                 out.push_str(&format!("<option value=\"{}\"{selected}>{}</option>", escape(&option.value), escape(&option.label)));
@@ -2693,6 +2693,34 @@ mod tests {
         assert!(rules_for("details.help:not([open]) > .help-body").contains("max-height: 0"));
         assert!(minify(STYLE)
             .contains("@supports not (interpolate-size: allow-keywords){details::details-content{content-visibility: visible}"));
+    }
+
+    /// UX-32, UX-33: an open list reads over anything (a sheet's fill) and
+    /// stays 12 px clear of the screen's edge, its rows 44 px on touch; a
+    /// select's chosen words are drawn in its own button, which ends them in
+    /// an ellipsis and always leaves the chevron its room.
+    #[test]
+    fn a_select_and_its_list_read_whole() {
+        use wick_core::Choice;
+        let words = "WPA2 + WPA3 (old and new devices; WPA3 where they can)";
+        let options = vec![Choice::new("a", words), Choice::new("b", "WPA3 only"), Choice::new("c", "WPA2 only"), Choice::new("d", "none")];
+        let security = Field::new("security", "Security", "", "help", FieldKind::Choice { options }, "a");
+        let mut pen = Pen::new("t");
+        let mut out = String::new();
+        super::draw(&Node::Form { on_submit: Action::Keep, fields: vec![security], submit: "Go".into() }, &mut pen, &mut out);
+        assert!(out.contains("name=\"security\"><button><selectedcontent></selectedcontent></button><option"), "{out}");
+        let list = rules_for("::picker(select)");
+        for wanted in [
+            "var(--sheet-fill)",
+            "margin-bottom: 12px",
+            "max-block-size: max(min(440px,calc(100% - 18px)),16rem)",
+            "position-try-fallbacks: flip-block",
+        ] {
+            assert!(list.contains(wanted), "the list has {wanted}: {list}");
+        }
+        assert!(minify(STYLE).contains("@media (pointer: coarse){select option{min-height: 44px}}"));
+        assert!(rules_for("select::picker-icon").contains("flex: none"));
+        assert!(rules_for("select selectedcontent").contains("text-overflow: ellipsis"));
     }
 
     /// UX-12: under reduced motion a fold and a list change in place: the

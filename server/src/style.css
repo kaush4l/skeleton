@@ -1845,19 +1845,31 @@ meter, progress { width: 100%; height: 8px; border-radius: 999px; accent-color: 
     transition: rotate var(--spring-ms) var(--spring), translate var(--spring-ms) var(--spring);
   }
   select:open::picker-icon { rotate: 225deg; translate: 0 2px }
+  /* Long words end in an ellipsis inside the field, and the chevron always
+     keeps its room (UX-33): the chosen words are drawn in the select's
+     own button (html.rs), which can clip them. */
+  select::picker-icon { flex: none }
+  select > button { all: unset; display: flex; flex: 1 1 auto; min-width: 0; align-items: center }
+  select selectedcontent { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
   ::picker(select) {
     appearance: base-select;
     margin-top: 6px;
     padding: 6px;
     border: 1px solid var(--bar-edge);
     border-radius: 14px;
-    background: var(--bar-fill);
+    /* A sheet's fill, so its words read over anything without leaning on
+       a blur this list may not get (UX-32). */
+    background: var(--bar-sheen), var(--sheet-fill);
     -webkit-backdrop-filter: var(--bar-filter);
     backdrop-filter: var(--bar-filter);
     box-shadow: var(--float-shadow);
-    max-block-size: min(62vh, 440px);
-    /* Below its button whenever it fits there; its motion has no side. */
+    /* Below its button whenever it fits there, never past the screen (12
+       px clear of its edge); a long list with less than 16 rem below
+       opens above instead. Its motion has no side. */
+    margin-bottom: 12px;
+    max-block-size: max(min(440px, calc(100% - 18px)), 16rem);
     position-try-order: normal;
+    position-try-fallbacks: flip-block;
     opacity: 0;
     scale: .98;
     transform-origin: center;
@@ -1875,6 +1887,7 @@ meter, progress { width: 100%; height: 8px; border-radius: 999px; accent-color: 
   select option:is(:hover, :focus-visible) { background: rgb(var(--accent-rgb) / .12); outline: none }
   select option:checked { font-weight: 600 }
   select option::checkmark { color: var(--accent) }
+  @media (pointer: coarse) { select option { min-height: 44px } }
 }
 
 /* Pages: the bar, the menu and the title stay put while the content
