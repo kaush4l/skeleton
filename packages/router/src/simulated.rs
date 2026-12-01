@@ -145,6 +145,11 @@ const STARTING_FILES: &[(&str, &str)] = &[
     ("/proc/uptime", include_str!("../fixtures/board/proc-uptime.txt")),
     ("/proc/loadavg", include_str!("../fixtures/board/proc-loadavg.txt")),
     ("/proc/meminfo", include_str!("../fixtures/board/proc-meminfo.txt")),
+    ("/proc/net/nf_conntrack", include_str!("../fixtures/board/proc-net-nf-conntrack.txt")),
+    // Synthetic: the connection table's fill and limit, matching the list
+    // above (fixtures/README.md).
+    ("/proc/sys/net/netfilter/nf_conntrack_count", "4\n"),
+    ("/proc/sys/net/netfilter/nf_conntrack_max", "262144\n"),
 ];
 
 /// The showcase's extra files: a fixed address for the printer (from the

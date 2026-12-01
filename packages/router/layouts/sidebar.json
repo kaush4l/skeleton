@@ -158,7 +158,8 @@
         },
         {
           "label": "Realtime Graphs › Connections",
-          "not_planned": "In LuCI this is the live list of tracked connections (conntrack): not built. The Usage page counts traffic per network and per device, and the Gatekeeper page shows its rules as they run."
+          "job": "usage",
+          "section": "conntrack"
         },
         {
           "label": "Realtime Graphs › Rate",

@@ -550,7 +550,14 @@
         {
           "label": "Router",
           "job": "system",
-          "section": "status"
+          "section": "status",
+          "also": [
+            {
+              "job": "usage",
+              "label": "IP Connections",
+              "section": "conntrack"
+            }
+          ]
         },
         {
           "label": "WAN",

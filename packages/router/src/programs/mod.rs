@@ -7,6 +7,8 @@
 //!
 //! - [`apt`]: Ubuntu's package tool: waiting updates, automatic updates,
 //!   package servers. Text.
+//! - [`conntrack`]: the kernel's connection tracking table: how full it is,
+//!   and the conversations in it (`/proc`). Text.
 //! - [`ip`]: iproute2 (`ip -j ...`): addresses, routes, neighbours. JSON.
 //! - [`iw`]: the Wi-Fi tool: radios and the devices joined to them. Text.
 //! - [`nmcli`]: NetworkManager's command line: connection profiles. Text.
@@ -45,6 +47,7 @@
 //! skipped, a whole answer they cannot read is an error sentence.
 
 pub mod apt;
+pub mod conntrack;
 pub mod curl;
 pub mod date;
 pub mod dnsmasq;

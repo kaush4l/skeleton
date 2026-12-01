@@ -31,12 +31,12 @@ use std::collections::BTreeMap;
 
 use wick_core::{Allow, Answers, Change, Look, Need, Plan, Problem, Thing, Way, WayAbout};
 
-use super::link_counters::{home_networks, see_links};
+use super::link_counters::{home_networks, see_links, SNAPSHOT_CHANGES};
 use super::{DeviceUse, Seen, Settings, Usage, MOST_DEVICES};
 use crate::firewall::nft_names;
 use crate::net::{mac_text, parse_mac};
-use crate::programs::ip;
 use crate::programs::nft::{self, NewChain, OwnTable, Ruleset, TableState};
+use crate::programs::{conntrack, ip};
 
 pub const TABLE: OwnTable =
     OwnTable { name: "wick_usage", file: "/etc/wick/nftables/wick_usage.nft", check_file: "/etc/wick/nftables/wick_usage.check" };
@@ -61,7 +61,17 @@ pub const WAY: WayAbout = WayAbout {
     id: "nft-counters",
     title: "Per-device counters (nftables)",
     trade_off: "Counts each device as well as each connection, with nothing new to install; the counts live only in memory, start again at every load or restart, and are personal data.",
-    reads: &[nft::READ_RULESET, nft::READ_BOOT_FILE, ip::READ_LINK_STATS, ip::READ_ROUTES_V4, ip::READ_ROUTES_V6, ip::READ_NEIGHBOURS],
+    reads: &[
+        nft::READ_RULESET,
+        nft::READ_BOOT_FILE,
+        ip::READ_LINK_STATS,
+        ip::READ_ROUTES_V4,
+        ip::READ_ROUTES_V6,
+        ip::READ_NEIGHBOURS,
+        conntrack::READ_COUNT,
+        conntrack::READ_MAX,
+        conntrack::READ_LIST,
+    ],
     changes: &[
         Change::low(Allow::File { path: TABLE.check_file }, "writes the counting table to a scratch copy that nothing loads"),
         Change::low(Allow::Program { program: "nft", args: &["-c", "-f", TABLE.check_file] }, "checks the scratch copy without loading it; changes nothing"),
@@ -74,6 +84,8 @@ pub const WAY: WayAbout = WayAbout {
             Allow::Program { program: "nft", args: &["destroy", "table", "inet", TABLE.name] },
             "stops counting devices and forgets every count",
         ),
+        SNAPSHOT_CHANGES[0],
+        SNAPSHOT_CHANGES[1],
     ],
     needs: &[Need { thing: Thing::Program("nft"), why: "loads the counting table and reads its counters", install: "apt install nftables" }],
     source: file!(),
@@ -92,15 +104,20 @@ impl Way<Usage> for NftCounters {
         WAY
     }
 
-    fn looks(&self, _settings: &Settings, _own: &(), _seen: &Seen, _facts: &Facts) -> Vec<Look> {
+    fn looks(&self, settings: &Settings, _own: &(), _seen: &Seen, _facts: &Facts) -> Vec<Look> {
         let mut looks = nft::table_looks(&TABLE);
         looks.extend([ip::link_stats(), ip::routes_v4(), ip::routes_v6(), ip::neighbours()]);
+        looks.extend(super::more_looks(settings));
         looks
     }
 
-    fn see(&self, _settings: &Settings, _own: &(), answers: &Answers) -> (Seen, Facts) {
+    fn see(&self, settings: &Settings, _own: &(), answers: &Answers) -> (Seen, Facts) {
         let facts = nft::see_table(&TABLE, answers);
-        let mut seen = see_links(answers, "ip -j -s link, ip -j route, ip -j neigh, and the counting table (nft -j list ruleset)");
+        let mut seen = see_links(
+            answers,
+            "ip -j -s link, ip -j route, ip -j neigh, the counting table (nft -j list ruleset), the connection table and the history",
+        );
+        super::see_more(&mut seen, settings, answers);
         seen.notes.extend(facts.notes.clone());
         seen.counting = facts.running();
         seen.drift = facts.drift.clone();
@@ -124,17 +141,20 @@ impl Way<Usage> for NftCounters {
     }
 
     fn plan(&self, _old: &Settings, new: &Settings, _own: &(), _seen: &Seen, facts: &Facts) -> Plan {
-        if !new.count_devices {
-            return nft::plan_unload(
+        let mut plan = if new.count_devices {
+            let text = nft::table_text(&TABLE, "Usage", &body(new));
+            let notice = "Every device's count starts again from zero. Nobody's connection changes: this table only counts.";
+            nft::plan_load(&TABLE, facts, &text, "Load the counting table (one step)", notice)
+        } else {
+            nft::plan_unload(
                 &TABLE,
                 facts,
                 "Stop counting devices: remove the counting table and its file",
                 "Every device's count is forgotten.",
-            );
-        }
-        let text = nft::table_text(&TABLE, "Usage", &body(new));
-        let notice = "Every device's count starts again from zero. Nobody's connection changes: this table only counts.";
-        nft::plan_load(&TABLE, facts, &text, "Load the counting table (one step)", notice)
+            )
+        };
+        plan.steps.extend(super::snapshot_step(new));
+        plan
     }
 }
 

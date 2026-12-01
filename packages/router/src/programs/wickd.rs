@@ -270,9 +270,10 @@ mod tests {
 
     #[test]
     fn the_link_counters_read_bytes_received_and_sent_and_skip_loopback() {
-        let text = "Inter-|   Receive                                                |  Transmit\n face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed\n    lo: 100 1 0 0 0 0 0 0 100 1 0 0 0 0 0 0\nbr-wick: 5000 40 0 0 0 0 0 3 9000 50 0 0 0 0 0 0\n";
-        let samples = parse_link_counters(text, CLOCK_SET_AFTER);
-        assert_eq!(samples, vec![Sample { at: CLOCK_SET_AFTER, interface: "br-wick".into(), received: 5000, sent: 9000 }]);
+        let samples = parse_link_counters(&crate::programs::fixture("proc-net-dev.txt"), CLOCK_SET_AFTER);
+        assert!(samples.iter().all(|s| s.interface != "lo"));
+        let radio = samples.iter().find(|s| s.interface == "wlp3s0");
+        assert_eq!(radio.map(|s| (s.received, s.sent)), Some((318_849_442_341, 9_898_208_362)));
     }
 
     #[test]
