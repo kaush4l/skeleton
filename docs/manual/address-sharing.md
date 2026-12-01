@@ -77,9 +77,17 @@ would share it).
 - Writes: `/etc/wick/nftables/wick_nat.check` and
   `/etc/wick/nftables/wick_nat.nft`.
 
-Switching from one way to the other needs a handover plan (A67: the home
-network out of shared mode first, then this table), which this job's ways
-do not write yet.
+The two ways hand the job to each other (A67). Choose "nftables: wick's
+own table" under **Way** (Advanced details), with the networks and the
+packet-size fix, and one plan loads wick's table while NetworkManager keeps
+sharing as it does: the plan's first step says so and runs nothing. For a
+while both share the same network; that does no harm (the first rule that
+matches a new conversation decides). This is the second of the steps that
+take the home network out of NetworkManager's shared mode, which doors, the
+DMZ, one-to-one addresses and the packet-size fix need: the Home network
+page leads through them in order. Handing back unloads wick's table; it is
+refused while NetworkManager shares nothing, so the home never loses the
+internet that way.
 
 ## What this page shows
 
@@ -119,6 +127,13 @@ On: the router tells each new TCP connection through the uplink the largest
 segment the route carries. Expert: TCP MSS clamping,
 `tcp option maxseg size set rt mtu`. Only the wick-table way can do it.
 
+### Way
+
+Which way shares the address: NetworkManager's shared mode, or wick's own
+table. Choosing the other makes one handover plan (see "The ways"). Always
+high impact. Expert note: a handover plan between two ways of one job
+(architecture A67).
+
 ### Rewriting rules
 
 For owners whose provider gave more than one outside address. One rule per
@@ -140,9 +155,18 @@ assignment): `dnat ip to <device>` for the outside address coming in,
 `snat ip to <outside>` for the device going out. **Every door of that
 device answers the internet on that address**: the gatekeeper lets through
 what is rewritten to a home device (`ct status dnat`), as DD-WRT's IP
-Forwarding does. Give the device a fixed address first. The device must be
-in a home network, and the outside address must not be a home one. At
-most 32.
+Forwarding does. The device must be in a home network and must have a
+**fixed address** in the address pool (read from the pool's files: an
+address it only borrows could go to another device, which would then answer
+the internet). The outside address must not be a home one, must not be the
+router's own address on the uplink (every knock on the router, its admin
+doors and Tailscale's and WireGuard's ports included, would go to the
+device), and must not carry doors door forwarding already forwards on every
+outside address (two tables would disagree where a knock goes): those are
+refused. It must reach the router: wick never puts it on the uplink and does
+not answer for it on the uplink's network (no proxy ARP), so it works when
+your provider routes it to the router (a routed block); the page and the
+plan say so when the uplink does not hold it. At most 32.
 
 ## Exactly what Apply does on the board
 

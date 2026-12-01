@@ -60,9 +60,11 @@ pub fn concept() -> crate::concept::Concept {
 
 Ways are listed best first. On first start, every available way looks, and the one that says it
 is running (`Way::in_use`, section 8) is adopted. If several say so, the first listed is used and
-the page says so; if none does, the first available one is adopted with whatever it saw (section
-15.10). After that the job keeps that one way, until the owner hands it to another way that can
-take it over (section 15.9).
+the page says so; if none does, the first available one that can do the job here
+(`Way::runs_here`: a kernel module, a program's version, judged from what it saw) is adopted with
+whatever it saw (section 15.10). After that the job keeps that one way, until the owner hands it
+to another way (section 15.9): every job with two ways or more should let the owner move between
+them.
 **A new way is a new file and one more `.way(...)` here.** The job's types never name a way: if
 your way needs something the job's `Settings` or `Seen` do not hold, it goes in the way's own
 types (section 6).
@@ -785,14 +787,17 @@ meanwhile.
 9. **Switching ways: handover plans** (architecture O6). One way does a job at a time: the one
    adopted at first start (section 2). Moving the job to another way is a **handover**: one
    plan in which the old way's work comes off and the new way's goes on. A job offers it only
-   between two ways that both take part. The interface is three items on `Way`
-   (`core/src/job.rs`), and the concept does the rest:
+   between two ways that both take part, and every job with two ways or more should: a way
+   chosen only at first start is a dead end for the owner (round-3 judging, CD3-01). Where a
+   switch truly cannot be safe, say why in `const WHY_NO_HANDOVER: &str` (the page shows it
+   under "Ways not offered here"). The interface is three items on `Way` (`core/src/job.rs`),
+   and the concept does the rest:
 
    | You write | When | What it is |
    |---|---|---|
    | `const HANDOVER: bool = true;` | the way takes part | declared as data; most ways keep the default `false` |
    | `fn stop(&self, settings, own, seen, facts) -> Vec<Step>` | the way is the old one | the steps that take this way's own work off the machine (its own files removed, the programs that read them restarted), built from what it saw, so undo puts back exactly what was there; work both ways share (a file both write) is left to the new way; empty when nothing of its own is there |
-   | `fn start(&self, old, new, own, seen, facts) -> Result<Plan, Vec<Problem>>` | the way is the new one | optional: by default `Ok` of its usual `plan`, which compares the wanted settings with what is on the machine and so starts it from whatever the old way left; override only when it must plan as if the old way had already stopped, and return the reasons when what it saw cannot carry the job across (the address pool: leases it could not read). Never an empty plan for a move that cannot be made: an empty plan would only rename the way in the settings file |
+   | `fn start(&self, old, new, own, seen, facts) -> Result<Plan, Vec<Problem>>` | the way is the new one | optional: by default `Ok` of its usual `plan`, which compares the wanted settings with what is on the machine and so starts it from whatever the old way left; override only when it must plan as if the old way had already stopped (traffic shaping's `start_steps`, the pool's NetworkManager way planning its bridge restart without the other dnsmasq), or must refuse a move that would leave the job undone (the tunnel's WireGuard way refuses a tunnel left off; address sharing's NetworkManager way refuses while NetworkManager shares nothing). A handover whose stop and start run no command at all is refused by the concept unless the new way already does the job: it would only rename the way in the settings file |
 
    What the concept does (`packages/router/src/concept.rs`), so you never do it:
 
@@ -800,9 +805,13 @@ meanwhile.
      hand the job to (questions the active way already asked are answered from its answers),
      so a handover can be planned at once.
    - **The form.** It adds a `Way` choice (key `way`, under Advanced details) with the active way
-     and every way it may hand the job to. Give the job's guide a `### Way` heading (section
-     12). Ways that do not both hand over get no choice, and a typed `way` naming one is
-     refused with one sentence (`concept.rs` `NO_SWITCH`).
+     and every way it may hand the job to, then each such way's own fields as it would start
+     (under Advanced details, the help starting "Only for <way>"), so the owner fills them in the
+     same change; without a handover they are ignored, and a field both ways have keeps the new
+     way's value unless the owner changed it. Give the job's guide a `### Way` heading, and a
+     heading for each such field (section 12). Ways that do not both hand over get no choice, a
+     typed `way` naming one is refused with one sentence (`concept.rs` `NO_SWITCH`), and the
+     page names each one that could run here with its reason.
    - **The plan.** For `way=<other>`: the job's changes and checks as for any plan (with what
      the new way saw); the new way's own settings adopted from its look (`Way::adopt`), then the
      owner's changes to its own fields in the same request, then its `Way::check`; then one
@@ -825,14 +834,24 @@ meanwhile.
    Write a test through the concept (section 13): propose `way=<other>` on the board fixtures,
    check the steps (`Step::way` on the old way's), the impact and the settings file, then apply
    and undo the plan on the simulated machine with `applier::apply` and `applier::undo`
-   (`jobs/name_lookup/resolved_dot.rs`, `jobs/tunnel/wireguard_nm.rs`). Built for name lookup
-   (plain DNS and DNS over TLS), the tunnel (WireGuard and Tailscale; Tailscale's stop is
-   empty, because it may carry the owner's own way in, and a test fails if any handover step
-   names `tailscale` or `tailscaled` with a stopping or changing word), and the address pool
-   (NetworkManager's pool and dnsmasq of its own: both stops are empty and each `start` is one
-   step that changes both sides together, run with the joining way's declaration, which names
-   both sides' files; the joining way asks the move's questions in its own look only while it
-   is not the one doing the job, `jobs/address_pool/handover.rs`). A way that makes something new for
+   (`jobs/uplink/handover_tests.rs`, `jobs/address_pool/handover_tests.rs`,
+   `jobs/tunnel/wireguard_nm.rs`). **Each half changes only its own way's things, under its
+   own declaration**: never widen a way's `changes` with the other way's commands so one step
+   can change both sides (round-3 judging, CD3-03). If the move needs both sides at once, it
+   is two steps, the old way's then the new way's, and the gap between them is said in the
+   notice. Patterns in use:
+
+   | Job | Old way's stop | New way's start |
+   |---|---|---|
+   | uplink | a login or a Wi-Fi: its profile kept, `autoconnect no`, taken down (`park_profile`); a cable: its port keeps only the link | its usual plan |
+   | address pool | NetworkManager: its no-pool drop-in, its files off, the bridge up again; dnsmasq: its unit off | dnsmasq: its files, leases carried; NetworkManager: its files back, planned without the other dnsmasq |
+   | address sharing | NetworkManager: one step that runs nothing and says it keeps sharing; wick's table: unloaded | its usual plan; NetworkManager's refuses while it shares nothing |
+   | home network | empty: each way's plan sets the main profile's IPv4 method it runs on | its usual plan; the routed way refuses until the pool's own dnsmasq and a table other than NetworkManager's run (machine facts) |
+   | traffic shaping | its queues off, as if both speeds were 0 | its queues on, as if none were there |
+   | tunnel | Tailscale: one step that runs nothing (it may carry the owner's own way in; a test fails if any handover of any job names `tailscale`, `tailscaled` or `tailscale0` with a stopping or cutting word); WireGuard: its profile parked | WireGuard: must turn the tunnel on |
+   | name lookup | plain DNS: empty (the drop-in both write is rewritten) | its usual plan |
+
+   A way that makes something new for
    the owner's entries from what it read (a new tunnel end's key from fresh random bytes) fills
    it into its own settings in `Way::make`, after `Way::take` and before the checks.
 10. **Nothing running at first start.** `adopt` is then called on the first available way with

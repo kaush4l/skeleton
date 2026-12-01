@@ -50,13 +50,26 @@ One way does the job at a time: the one wickd found running when it first
 started (or, when none was running, the first that can run here). The two
 ways hand the job to each other: choose the other under **Way** (Advanced
 details) and the page makes one plan. On the board, where Tailscale runs,
-that is how a WireGuard tunnel for phones is started: Tailscale has nothing
-to stop and keeps running exactly as it is (it may be the road you use to
-reach these pages), and the WireGuard tunnel comes up with the settings you
-give in the same change. Handing back to Tailscale takes the WireGuard
-tunnel down and keeps its profile (with `autoconnect=false`), so its keys,
-and every phone's, still work when you come back. The plan is high impact,
-and without Keep it is all undone.
+that is how a WireGuard tunnel for phones is started: under Advanced
+details the form also shows WireGuard's own fields (each says "Only for
+WireGuard through NetworkManager"); choose WireGuard under Way, turn
+**Tunnel on**, give the **Tunnel address**, and press Plan. Tailscale has
+nothing to stop and keeps running exactly as it is (it may be the road you
+use to reach these pages): the plan's first step says so and runs nothing.
+Choosing WireGuard with nothing filled in, or with the tunnel off, is
+refused with what to fill in: a plan that would only rename the way is
+never offered. After Keep, add a phone the usual way (`phone new
+10.8.0.2/32` under **Other ends**, with **Reached at**). Handing back to
+Tailscale takes the WireGuard tunnel down and keeps its profile (with
+`autoconnect=false` and a first line saying it is parked), so its keys, and
+every phone's, still work when you come back. The plan is high impact, and
+without Keep it is all undone.
+
+Which way runs the tunnel is read from the machine: WireGuard while its
+profile is up, or while wick's profile file is there and not parked (a
+tunnel you turned off is still WireGuard's); Tailscale while it runs. So a
+Tailscale that keeps running beside a WireGuard tunnel never takes the job
+back by itself.
 
 ### WireGuard through NetworkManager
 
@@ -227,6 +240,21 @@ Endpoint; needed to make one. Behind another router (double NAT, as on the
 board's hotel uplink) nothing outside can reach the port. Expert note: the
 server's public Endpoint for the peers' configs.
 
+### Road map for the tunnel
+
+WireGuard only: which road map the tunnel's routes go in. 0, the main one:
+an end that may use `0.0.0.0/0` then carries all of the router's internet,
+which needs "Allow carrying all internet traffic". A number from 1 to 252
+(not 52, Tailscale's): a road map of the tunnel's own, so only traffic a
+road rule sends there uses it (`10010 from 10.77.0.50/32 use 100 else
+block` sends the TV, and stops it when the tunnel is down), and the tunnel
+never becomes the router's road out by itself, whatever its ends may use.
+For a device with public IPv6 at home, add the same rule for its IPv6
+address (the road rules page refuses an IPv4-only kill switch then).
+Expert note: `ipv4.route-table` (or `ipv6.route-table`) and
+`never-default=true`, and `wireguard.ip4-auto-default-route=false`
+(NetworkManager otherwise adds a default route for a `0.0.0.0/0` end).
+
 ### Way
 
 Which program runs the tunnel: WireGuard through NetworkManager, or
@@ -256,8 +284,10 @@ another program's table closes to new connections from outside is refused,
 with the table's name: on the board, NetworkManager's shared mode keeps
 `table ip nm-shared-br-wick`, which rejects every new connection into
 `br-wick` that did not start there, so other devices would reach the router
-and no home device. Share the home network with wick's own table (Address
-sharing) first. Expert note: `--advertise-routes` (subnet router).
+and no home device. Take the home network out of shared mode first: the
+Home network page leads through the three plans (address pool, address
+sharing, then its routed way). Expert note: `--advertise-routes` (subnet
+router).
 
 ## Exactly what Apply does on the board
 
@@ -281,10 +311,11 @@ pre-shared keys do in the profile). Undo removes it with the end. When you
 show it, wickd removes it through the root helper and writes in the journal
 that it was shown (never what).
 
-A handover to WireGuard is its usual step (Tailscale has nothing to stop). A
-handover to Tailscale first runs, as the WireGuard way, "write the profile
-with `autoconnect=false`, reload, `nmcli connection down wick-wg0`", then
-Tailscale's step if its preferences change.
+A handover to WireGuard is one step that runs nothing ("Tailscale keeps
+running as it is"), then WireGuard's usual step, which must bring the
+tunnel up. A handover to Tailscale first runs, as the WireGuard way, "write
+the profile with `autoconnect=false` (parked), reload, `nmcli connection
+down wick-wg0`", then Tailscale's step if its preferences change.
 
 Tailscale, one step:
 `tailscale set --exit-node <address or ''> --exit-node-allow-lan-access=<true|false> --accept-routes=<true|false> --advertise-routes <ranges or ''>`.
@@ -312,7 +343,8 @@ only when it works.
   doors over WireGuard are off until you turn them on. While the home
   network is in NetworkManager's shared mode, its table refuses new
   connections into `br-wick` from the tunnel whatever the gatekeeper says;
-  the WireGuard plan's notice and this page say so.
+  the WireGuard plan's notice and this page say so, and point at the Home
+  network page, which leads it out of shared mode in three plans.
 - Tailscale's coordination server decides which keys the router trusts.
 
 ## Sources

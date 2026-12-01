@@ -44,9 +44,17 @@
 //! not one of the things it fixes itself.
 //!
 //! **Handed over.** When the pool on the bridge was handed to the dnsmasq
-//! way ([`super::handover`]), the drop-in `wick-no-pool-<bridge>.conf`
-//! makes NetworkManager's dnsmasq ignore DHCP there; this way then says it
-//! does not run the pool (`Way::in_use` is a positive claim, A32).
+//! way, the drop-in `wick-no-pool-<bridge>.conf` makes NetworkManager's
+//! dnsmasq ignore DHCP there; this way then says it does not run the pool
+//! (`Way::in_use` is a positive claim, A32). The move is the concept's
+//! handover (A67, A74), each half with its own way's declaration (round-3
+//! judging, CD3-03): this way's **stop** writes that drop-in, takes its own
+//! fixed-address and options files off (they move into the dnsmasq way's
+//! files) and brings the bridge up again with its access points; then the
+//! dnsmasq way's start runs. Handing back, the dnsmasq way's stop turns its
+//! unit off, then this way's **start** puts its files back, removes the
+//! drop-in and brings the bridge up: NetworkManager lends again. Offered only
+//! for `wick-lan` on `br-wick` (A33).
 //!
 //! What only this way has: its own setting, the profile's name ([`Own`],
 //! `wick-lan` unless the settings file says otherwise), and its own facts
@@ -69,7 +77,6 @@ use std::net::{IpAddr, Ipv4Addr};
 use serde::{Deserialize, Serialize};
 use wick_core::{Allow, Answer, Answers, Change, Command, Look, Need, Plan, Problem, Step, Thing, Way, WayAbout};
 
-use super::handover;
 use super::options::{self, DhcpOption};
 use super::{AddressPool, Fixed, OtherPool, Seen, Settings};
 use crate::net::Cidr;
@@ -138,11 +145,9 @@ pub const WAY: WayAbout = WayAbout {
         dnsmasq::WRITE_OPTIONS_CHECK_COPY,
         dnsmasq::CHECK_OPTIONS,
         dnsmasq::WRITE_OPTIONS,
-        // The handover back from the dnsmasq way (super::handover): put
-        // NetworkManager's pool back on the bridge and stop the other one.
+        // Handing the pool over and back: NetworkManager's dnsmasq stops
+        // or starts lending on the bridge (its own drop-in folder only).
         dnsmasq::WRITE_NO_POOL,
-        dnsmasq::DISABLE_POOL_UNIT,
-        dnsmasq::ENABLE_POOL_UNIT,
     ],
     needs: &[
         Need { thing: Thing::Program("nmcli"), why: "drives NetworkManager, which runs the pool", install: "apt install network-manager" },
@@ -197,9 +202,6 @@ pub struct Facts {
     /// The pool on the main bridge was handed to the dnsmasq way: the
     /// no-pool drop-in for it is there.
     pub handed_over: bool,
-    /// While the pool is handed over: the answers the handover back
-    /// ([`handover::TO_NM_SHARED`]) needs, kept for `start`.
-    pub handover: Answers,
     /// The subnets the router serves the time to (a machine fact,
     /// `programs::chrony::served`): their networks get DHCP option 42.
     pub time_served: Vec<Cidr>,
@@ -271,8 +273,8 @@ pub fn networkmanager_range(home: Cidr) -> Option<(Ipv4Addr, Ipv4Addr)> {
 impl Way<AddressPool> for NmShared {
     type Own = Own;
     type Facts = Facts;
-    /// The pool may be handed to the dnsmasq way and back
-    /// ([`super::handover`]).
+    /// The pool may be handed to the dnsmasq way and back (`stop` and
+    /// `start` below; the dnsmasq way's in `dnsmasq`).
     const HANDOVER: bool = true;
 
     fn about(&self) -> WayAbout {
@@ -297,11 +299,6 @@ impl Way<AddressPool> for NmShared {
         }
         looks.extend(other_profiles(&facts.list, own.profile()).iter().map(|p| nmcli::profile(&p.name)));
         looks.extend(facts.others.iter().map(|o| dnsmasq::leases(&o.bridge)));
-        if facts.handed_over {
-            // The way back asks nothing this way has not asked already, but
-            // asks it its own way (the profile by the bridge it is on).
-            looks.extend((handover::TO_NM_SHARED.looks)("", &facts.handover));
-        }
         looks
     }
 
@@ -364,9 +361,6 @@ impl Way<AddressPool> for NmShared {
         }
         facts.list = answers.text(&nmcli::list()).map(nmcli::parse_list).unwrap_or_default();
         see_others(&mut seen, &mut facts, answers, profile);
-        if facts.handed_over {
-            facts.handover = handover::kept_answers(&handover::TO_NM_SHARED, answers);
-        }
         facts.time_served = chrony::served(answers);
         let automatic = options::time_options(&facts.time_served, &pool_networks(&facts, &seen), &settings.options);
         seen.notes.extend(options::time_note(&automatic, facts.options_file.as_deref()));
@@ -411,11 +405,80 @@ impl Way<AddressPool> for NmShared {
         Vec::new()
     }
 
-    /// The move back from the dnsmasq way, planned from the answers its look
-    /// kept: one step, run with this way's declaration (`stop` on the other
-    /// side is empty, see [`super::handover`]).
+    /// Hand the pool to the dnsmasq way: NetworkManager's dnsmasq stops
+    /// lending on the bridge (the no-pool drop-in), this way's own files go
+    /// (the dnsmasq way's start writes the fixed addresses and options into
+    /// its own), and the bridge comes up again with its access points so
+    /// NetworkManager's dnsmasq reads the drop-in. Only for the bridge wick
+    /// makes (`wick-lan` on `br-wick`, A33). Undo puts the files back and
+    /// brings the bridge up again: NetworkManager lends as before.
+    fn stop(&self, _settings: &Settings, own: &Own, _seen: &Seen, facts: &Facts) -> Vec<Step> {
+        let home = &facts.home;
+        let (false, Some(bridge), true) = (facts.handed_over, home.bridge.clone(), own.profile() == dnsmasq::DEFAULT_PROFILE) else {
+            return Vec::new();
+        };
+        let mut step =
+            Step::new(format!("NetworkManager stops lending addresses on {bridge}; it keeps the bridge, the names and the sharing"))
+                .run(Command::write_file(&dnsmasq::no_pool(&bridge), dnsmasq::no_pool_text(&bridge)));
+        if facts.fixed_file.is_some() {
+            step = step.run(Command::remove_file(FIXED_FILE));
+        }
+        if facts.options_file.is_some() {
+            step = step.run(Command::remove_file(dnsmasq::OPTIONS_DROP_IN));
+        }
+        let restarts = home.restart_commands();
+        for command in &restarts {
+            step = step.run(command.clone());
+        }
+        for command in restarts {
+            step = step.undo(command);
+        }
+        vec![step.notice(
+            "The home network restarts: every device drops for a few seconds, Wi-Fi devices too; the next step starts the new pool from the leases lent now.",
+        )]
+    }
+
+    /// Take the pool back from the dnsmasq way, once its stop has turned
+    /// its unit off: this way's fixed-address and options files back, the
+    /// no-pool drop-in removed, the bridge up again. Planned as if the
+    /// other dnsmasq had already stopped, so bringing the bridge up never
+    /// starts it again. NetworkManager's dnsmasq does not know the leases
+    /// the other one gave, but it pings an address before lending it
+    /// (dnsmasq(8), `--no-ping` is not set) and accepts a device renewing a
+    /// free address in its range, so devices keep theirs.
     fn start(&self, _old: &Settings, new: &Settings, _own: &Own, _seen: &Seen, facts: &Facts) -> Result<Plan, Vec<Problem>> {
-        (handover::TO_NM_SHARED.plan)("", new, &facts.handover)
+        let home = SharedHome { pool_runs: false, ..facts.home.clone() };
+        if let Some(says) = home.problem() {
+            return Err(vec![Problem::general(says)]);
+        }
+        let Some(bridge) = home.bridge.clone() else { return Err(Vec::new()) };
+        let mut step = Step::new(format!("NetworkManager lends addresses on {bridge} again ({})", home.profile));
+        if !home.ready() {
+            for command in dnsmasq::folder_commands() {
+                step = step.run(command);
+            }
+        }
+        if !new.fixed.is_empty() {
+            step = step.run(Command::write_file(FIXED_FILE, fixed_text(&new.fixed)));
+        }
+        if !new.options.is_empty() {
+            let text = options::file_text(&new.options);
+            step = step
+                .run(Command::write_file(dnsmasq::OPTIONS_CHECK_COPY, text.clone()))
+                .run(dnsmasq::check_options())
+                .run(Command::write_file(dnsmasq::OPTIONS_DROP_IN, text));
+        }
+        step = step.run(Command::remove_file(&dnsmasq::no_pool(&bridge)));
+        let restarts = home.restart_commands();
+        for command in &restarts {
+            step = step.run(command.clone());
+        }
+        for command in restarts {
+            step = step.undo(command);
+        }
+        Ok(Plan::new(vec![step.notice(
+            "The home network restarts: every device drops for a few seconds, Wi-Fi devices too. Then NetworkManager lends the addresses again, in its own range for an hour; devices keep their addresses (it pings an address before lending it).",
+        )]))
     }
 
     fn plan(&self, _old: &Settings, new: &Settings, own: &Own, seen: &Seen, facts: &Facts) -> Plan {

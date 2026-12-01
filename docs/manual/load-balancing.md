@@ -57,6 +57,19 @@ Never packet by packet: that would scramble every conversation.
   plan; the page shows each road back with its address. These per-uplink
   tables also let the gatekeeper and address sharing find every uplink as a
   machine fact, so failover is guarded and shared.
+- **Replies to a forwarded door go back the way the knock came.** A
+  device's reply to a door forwarded on the spare uplink carries the
+  device's own address while the router routes it (address sharing puts
+  the uplink's address back only as it leaves), so the source rule above
+  never matches it. So this job also keeps a table of its own,
+  `table inet wick_balance`: each new conversation that arrives through a
+  listed uplink is marked with that uplink's number in the connection
+  (`ct mark`, in the bits `0xf0000000`, clear of wick's road and door marks
+  and of Tailscale's), and every packet of it coming from inside carries the
+  number as its own mark; a road rule per uplink (`fwmark 0x20000000/0xf0000000
+  lookup 202`, rule 9009, 9010...) sends it out that uplink, as mwan3 does
+  with its connection marks. The marking chain runs at `mangle - 5`, before
+  the gatekeeper's road marks, which keep these bits.
 
 ## The ways
 
@@ -203,10 +216,18 @@ puts the road back exactly as it was read.
 With two or more uplinks listed, one step for the roads back, when they
 differ: for each uplink, `ip route replace default via <gw> dev <if> table
 <n> proto static` and `ip rule add priority <n> from <its address> lookup
-<n>`; a road back no longer wanted is removed with `ip rule del priority <n>`
-and `ip route del default table <n>`. Undo does the opposite, newest first,
-so the rules and tables are exactly as they were read. If `ip -j rule`
-cannot be read, nothing is planned for two or more uplinks.
+<n>` and `ip rule add priority <n+8> fwmark <mark>/0xf0000000 lookup <n>`; a
+road back no longer wanted is removed with `ip rule del priority <n>` (and
+its mark rule) and `ip route del default table <n>`. Undo does the opposite,
+newest first, so the rules and tables are exactly as they were read. If
+`ip -j rule` cannot be read, nothing is planned for two or more uplinks.
+Then the arrival marks: `table inet wick_balance` written to a scratch copy,
+checked with `nft -c -f`, written and loaded with `nft -f` (one transaction
+that replaces only that table); with fewer than two uplinks it is removed
+(`nft destroy table inet wick_balance`). If the running rules cannot be
+read, the table is left as it is. To verify on the board: that the marks
+survive Docker's and Tailscale's tables and that a reply to a door on the
+spare uplink leaves through it (`conntrack -L` shows the mark).
 
 What you notice: an uplink's connections may pause for a moment while its
 routes are made again; conversations moved to another uplink start again

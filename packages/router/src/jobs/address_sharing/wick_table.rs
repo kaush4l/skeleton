@@ -30,14 +30,26 @@
 //! with `nft -c -f`, load the file with `nft -f` (one transaction, only this
 //! table). Sharing off: the table and its file are removed, which cuts the
 //! whole home off the internet. Every step is high impact.
+//!
+//! **Handing over** ([`Way::HANDOVER`], round-3 judging CD3-01, NW3-01):
+//! from NetworkManager's shared mode, this way's start is its usual plan,
+//! loading its table beside NetworkManager's; back, its stop unloads its
+//! table (NetworkManager keeps sharing what it shares).
+//!
+//! A one-to-one address's outside address must reach the router: either the
+//! provider routes it here (a routed block), or the uplink holds it too.
+//! This way never puts it on the uplink and answers no ARP for it (no proxy
+//! ARP), so an address on the uplink's own network that the uplink does not
+//! hold is never reached; the page and the plan say so (round-3 judging,
+//! NW3-21).
 
-use wick_core::{Allow, Answers, Change, Look, Need, Plan, Problem, Thing, Way, WayAbout};
+use wick_core::{Allow, Answers, Change, Look, Need, Plan, Problem, Step, Thing, Way, WayAbout};
 
 use super::{machine_looks, see_machine, AddressSharing, Seen, Settings, TCP_ESTABLISHED_FILE, UDP_FILE, UDP_STREAM_FILE};
 use crate::firewall::{nft_names, nft_strings};
 use crate::net::IfName;
-use crate::programs::ip;
 use crate::programs::nft::{self, NewChain, OwnTable, TableState};
+use crate::programs::{dnsmasq, ip};
 
 pub const TABLE: OwnTable =
     OwnTable { name: "wick_nat", file: "/etc/wick/nftables/wick_nat.nft", check_file: "/etc/wick/nftables/wick_nat.check" };
@@ -56,6 +68,9 @@ pub const WAY: WayAbout = WayAbout {
         Allow::File { path: TCP_ESTABLISHED_FILE },
         Allow::File { path: UDP_FILE },
         Allow::File { path: UDP_STREAM_FILE },
+        dnsmasq::READ_FIXED_ADDRESSES,
+        dnsmasq::READ_OLD_FIXED_ADDRESSES,
+        dnsmasq::READ_OWN_FIXED_ADDRESSES,
     ],
     changes: &[
         Change::low(Allow::File { path: TABLE.check_file }, "writes the new sharing rules to a scratch copy that nothing loads"),
@@ -82,13 +97,14 @@ pub type Facts = TableState;
 impl Way<AddressSharing> for WickTable {
     type Own = ();
     type Facts = Facts;
+    const HANDOVER: bool = true;
 
     fn about(&self) -> WayAbout {
         WAY
     }
 
-    fn looks(&self, _settings: &Settings, _own: &(), _seen: &Seen, _facts: &Facts) -> Vec<Look> {
-        let mut looks = machine_looks();
+    fn looks(&self, _settings: &Settings, _own: &(), seen: &Seen, _facts: &Facts) -> Vec<Look> {
+        let mut looks = machine_looks(seen);
         looks.extend(nft::table_looks(&TABLE).into_iter().skip(1));
         looks
     }
@@ -129,6 +145,21 @@ impl Way<AddressSharing> for WickTable {
         problems
     }
 
+    /// Hand the job back to NetworkManager's shared mode: unload this
+    /// table and its file; NetworkManager keeps sharing what it shares.
+    fn stop(&self, _settings: &Settings, _own: &(), _seen: &Seen, facts: &Facts) -> Vec<Step> {
+        if !facts.running() {
+            return Vec::new();
+        }
+        nft::plan_unload(
+            &TABLE,
+            facts,
+            "Remove wick's sharing table and its file",
+            "NetworkManager's shared mode keeps sharing its networks; rewriting rules, one-to-one addresses and the packet-size fix stop.",
+        )
+        .steps
+    }
+
     fn plan(&self, _old: &Settings, new: &Settings, _own: &(), seen: &Seen, facts: &Facts) -> Plan {
         if !new.share {
             return nft::plan_unload(
@@ -146,6 +177,12 @@ impl Way<AddressSharing> for WickTable {
                 " {} is {} on the internet: every door of that device answers there (the gatekeeper lets through what is rewritten to a home device).",
                 one.inside, one.outside
             ));
+            if !seen.uplink_addresses.contains(&one.outside) {
+                notice.push_str(&format!(
+                    " {} is not an address of the uplink: it is reached only if your provider routes it to this router (a routed block); wick does not add it to the uplink or answer for it on the uplink's network.",
+                    one.outside
+                ));
+            }
         }
         let both: Vec<&str> = seen
             .sharing
@@ -228,7 +265,133 @@ mod tests {
                 r#"{"nftables": [{"metainfo": {"version": "1.0.9", "release_name": "synthetic", "json_schema_version": 1}}]}"#.into(),
             );
         }
+        if look == &Look::file(dnsmasq::FIXED_ADDRESSES) {
+            return Answer::Text("02:00:00:00:00:0e,10.77.0.40,nas\n".into());
+        }
         Simulated::new().look(way, look)
+    }
+
+    /// The same machine with door forwarding's table running one door on
+    /// every outside address.
+    fn with_a_door(way: &WayAbout, look: &Look) -> Answer {
+        if look == &nft::ruleset() {
+            return Answer::Text(
+                r#"{"nftables": [{"metainfo": {"version": "1.0.9", "release_name": "synthetic", "json_schema_version": 1}},
+                {"table": {"family": "inet", "name": "wick_doors", "handle": 1}},
+                {"chain": {"family": "inet", "table": "wick_doors", "name": "dstnat", "handle": 1, "type": "nat", "hook": "prerouting", "prio": -100, "policy": "accept"}},
+                {"rule": {"family": "inet", "table": "wick_doors", "chain": "dstnat", "handle": 2, "comment": "door console",
+                  "expr": [{"match": {"op": "==", "left": {"meta": {"key": "iifname"}}, "right": "wlx020000000a90"}},
+                           {"match": {"op": "==", "left": {"payload": {"protocol": "tcp", "field": "dport"}}, "right": 8080}},
+                           {"dnat": {"family": "ip", "addr": "10.77.0.50", "port": 80}}]}}]}"#
+                    .into(),
+            );
+        }
+        board(way, look)
+    }
+
+    #[test]
+    fn a_one_to_one_address_never_takes_the_routers_own_uplink_address_a_lent_address_or_forwarded_doors() {
+        let says = |concept: &Concept, line: &str| {
+            let proposal = propose(concept, &[("share", "on"), ("one_to_one", line)]);
+            proposal.problems().iter().map(|p| p.says.clone()).collect::<Vec<_>>().join(" | ")
+        };
+        let concept = concept();
+        let uplink = crate::programs::ip::parse_interfaces(&crate::programs::fixture("ip-addr.json"))
+            .unwrap_or_default()
+            .into_iter()
+            .find(|i| i.ifname == "wlx020000000a90")
+            .and_then(|i| i.addr_info.into_iter().find(|a| a.family == "inet"))
+            .map(|a| a.local)
+            .unwrap_or_default();
+        let own = says(&concept, &format!("nas 10.77.0.40 {uplink}"));
+        assert!(own.contains("the router's own address on the uplink"), "{own}");
+        let lent = says(&concept, "tv 10.77.0.41 203.0.113.9");
+        assert!(lent.contains("10.77.0.41 is not a fixed address"), "{lent}");
+        let mut doors = super::super::concept();
+        doors.probe(&|thing| thing != &Thing::Program("nmcli"));
+        doors.adopt(&mut with_a_door);
+        doors.look(&mut with_a_door);
+        let clash = says(&doors, "nas 10.77.0.40 203.0.113.8");
+        assert!(clash.contains("door forwarding forwards 1 door(s) on every outside address"), "{clash}");
+        assert!(says(&concept, "nas 10.77.0.40 203.0.113.8").is_empty(), "a fixed device on an address of its own is fine");
+    }
+
+    #[test]
+    fn an_outside_address_the_uplink_does_not_hold_is_said_to_need_a_routed_block() {
+        let proposal = propose(&concept(), &[("share", "on"), ("one_to_one", "nas 10.77.0.40 203.0.113.8")]);
+        let notice = proposal.plan().steps.iter().filter_map(|s| s.notice.clone()).collect::<Vec<_>>().join(" ");
+        assert!(notice.contains("203.0.113.8 is not an address of the uplink: it is reached only if your provider routes it"), "{notice}");
+    }
+
+    /// The recorded board, where NetworkManager's shared mode shares br-wick.
+    fn on_the_board() -> Concept {
+        let board = Simulated::new();
+        let mut concept = super::super::concept();
+        concept.probe(&|thing| board.has(thing));
+        concept.adopt(&mut |way, look| board.look(way, look));
+        concept.look(&mut |way, look| board.look(way, look));
+        concept
+    }
+
+    #[test]
+    fn on_the_board_sharing_moves_to_wicks_table_in_one_plan_while_networkmanager_keeps_sharing() {
+        let concept = on_the_board();
+        assert_eq!(concept.way().map(|w| w.id), Some("nm-shared"));
+        let proposal = propose(&concept, &[("way", "wick-table"), ("share", "on"), ("networks", "br-wick"), ("fix_packet_size", "on")]);
+        assert!(proposal.is_ready(), "{:?}", proposal.problems());
+        assert_eq!(proposal.way().map(|w| w.id), Some("wick-table"));
+        let first = &proposal.plan().steps[0];
+        assert_eq!(first.way().map(|w| w.id), Some("nm-shared"));
+        assert!(first.commands.is_empty() && first.says.contains("keeps sharing br-wick"), "{}", first.says);
+        let shown: Vec<String> = proposal.plan().steps.iter().flat_map(|s| s.commands.iter().map(Command::short)).collect();
+        assert!(shown.contains(&"nft -f /etc/wick/nftables/wick_nat.nft".to_string()), "{shown:?}");
+        assert_eq!(proposal.impact(), Impact::High);
+    }
+
+    /// wick's table running beside NetworkManager's, or alone.
+    fn wick_shares(nm_too: bool) -> impl FnMut(&WayAbout, &Look) -> Answer {
+        move |way, look| {
+            let board = Simulated::new();
+            if look == &nft::ruleset() {
+                let recorded = crate::programs::fixture("nft-ruleset.json");
+                let ours = r#"{"table": {"family": "inet", "name": "wick_nat", "handle": 90}},
+                    {"chain": {"family": "inet", "table": "wick_nat", "name": "srcnat", "handle": 1, "type": "nat", "hook": "postrouting", "prio": 100, "policy": "accept"}},
+                    {"rule": {"family": "inet", "table": "wick_nat", "chain": "srcnat", "handle": 2, "comment": "home devices share the uplink's address", "expr": [{"masquerade": null}]}},"#;
+                let text = if nm_too {
+                    recorded.replacen("[", &format!("[{ours}"), 1)
+                } else {
+                    format!(
+                        r#"{{"nftables": [{}{{"metainfo": {{"version": "1.0.9", "release_name": "synthetic", "json_schema_version": 1}}}}]}}"#,
+                        ours
+                    )
+                };
+                return Answer::Text(text);
+            }
+            board.look(way, look)
+        }
+    }
+
+    fn handed(nm_too: bool) -> Concept {
+        let board = Simulated::new();
+        let mut concept = super::super::concept();
+        concept.probe(&|thing| board.has(thing));
+        let mut answer = wick_shares(nm_too);
+        concept.adopt(&mut answer);
+        let text = concept.settings().replace("\"way\": \"nm-shared\"", "\"way\": \"wick-table\"");
+        let mut fresh = super::super::concept();
+        fresh.probe(&|thing| board.has(thing));
+        assert!(fresh.load(&text).is_ok());
+        fresh.look(&mut answer);
+        fresh
+    }
+
+    #[test]
+    fn handing_back_unloads_wicks_table_but_never_while_networkmanager_shares_nothing() {
+        let back = propose(&handed(true), &[("way", "nm-shared"), ("snat", ""), ("one_to_one", ""), ("fix_packet_size", "off")]);
+        assert!(back.is_ready(), "{:?}", back.problems());
+        assert_eq!(back.plan().steps[0].way().map(|w| w.id), Some("wick-table"), "the table comes off as wick's way");
+        let refused = propose(&handed(false), &[("way", "nm-shared"), ("fix_packet_size", "off")]);
+        assert!(refused.problems().iter().any(|p| p.says.contains("NetworkManager shares no network now")), "{:?}", refused.problems());
     }
 
     fn concept() -> Concept {

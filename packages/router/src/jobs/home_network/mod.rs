@@ -18,10 +18,24 @@
 //!
 //! This file is the **job**: settings (the main network's address and
 //! spanning tree; the other networks; the VLAN ports), the form, the checks
-//! and the page. One way does it, [`nm_bridge`]: NetworkManager bridge
-//! profiles in shared mode (`wick-lan` with bridge `br-wick`, and
-//! `wick-net-<name>` with `br-<name>` for each other network) and
-//! NetworkManager VLAN profiles (`wick-vlan-<id>`).
+//! and the page. Two ways do it, over the same NetworkManager profiles
+//! (`wick-lan` with bridge `br-wick`, `wick-net-<name>` with `br-<name>` for
+//! each other network, VLAN profiles `wick-vlan-<id>`):
+//!
+//! - [`nm_bridge`]: the main network in NetworkManager's shared mode, which
+//!   lends its addresses, answers names, shares the uplink and turns away
+//!   every new connection into the bridge (the board's way);
+//! - [`routed`]: the main network as a plain routed bridge
+//!   (`ipv4.method manual`), once the address pool lends with dnsmasq of
+//!   its own and address sharing runs on wick's own table: the way out of
+//!   shared mode, so doors, the DMZ, one-to-one addresses and tunnels to
+//!   home devices work (round-3 judging, NW3-01).
+//!
+//! Leaving shared mode is three handovers, each its own job's plan, each
+//! checked by machine facts (jobs never read each other's settings): the
+//! address pool to dnsmasq of its own, address sharing to wick's table,
+//! then this job to the routed way, which is refused until the other two
+//! run. The page leads through them in order ([`leaving_card`]).
 //!
 //! Expert terms: the LAN, Linux bridges (IEEE 802.1D/802.1Q learning
 //! bridges) with the router's address on each bridge device, private IPv4
@@ -44,6 +58,7 @@
 //! back what was read. Always high impact.
 
 pub mod nm_bridge;
+pub mod routed;
 
 use std::fmt;
 use std::net::{IpAddr, Ipv4Addr};
@@ -123,10 +138,10 @@ pub struct HomeNetwork;
 /// [`NETWORK_NAME_MOST`] long; `home` is the main network's word and is
 /// refused. A checked type: a hand-edited file with a bad one does not load.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub struct NetworkName(String);
+pub struct HomeNetworkName(String);
 
-impl NetworkName {
-    pub fn parse(text: &str) -> Result<NetworkName, String> {
+impl HomeNetworkName {
+    pub fn parse(text: &str) -> Result<HomeNetworkName, String> {
         let shown: String = text.chars().filter(|c| !c.is_control()).take(40).collect();
         let fits = (1..=NETWORK_NAME_MOST).contains(&text.len())
             && text.starts_with(|c: char| c.is_ascii_lowercase())
@@ -140,7 +155,7 @@ impl NetworkName {
         if text == MAIN {
             return Err(format!("\"{MAIN}\" is the main home network's word; give this network another name."));
         }
-        Ok(NetworkName(text.to_string()))
+        Ok(HomeNetworkName(text.to_string()))
     }
 
     pub fn as_str(&self) -> &str {
@@ -158,7 +173,7 @@ impl NetworkName {
     }
 }
 
-impl fmt::Display for NetworkName {
+impl fmt::Display for HomeNetworkName {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.0)
     }
@@ -170,7 +185,7 @@ impl fmt::Display for NetworkName {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct Network {
-    pub name: NetworkName,
+    pub name: HomeNetworkName,
     pub address: Prefix,
 }
 
@@ -198,7 +213,7 @@ impl From<Network> for String {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Joins {
     Main,
-    Other(NetworkName),
+    Other(HomeNetworkName),
 }
 
 impl Joins {
@@ -206,7 +221,7 @@ impl Joins {
         if text == MAIN {
             Ok(Joins::Main)
         } else {
-            NetworkName::parse(text).map(Joins::Other)
+            HomeNetworkName::parse(text).map(Joins::Other)
         }
     }
 }
@@ -381,6 +396,17 @@ pub struct Seen {
     pub cable_ports: Vec<CablePort>,
     /// The interface the road to the internet leaves by.
     pub uplink: Option<String>,
+    /// Every interface an uplink rides on: those a road to the internet
+    /// leaves by in any routing table, and the ports under a PPPoE login or
+    /// a provider's VLAN. No home VLAN may ride on one.
+    pub uplink_ports: Vec<String>,
+    /// The address pool's own dnsmasq lends on the main bridge (a machine
+    /// fact: its unit runs there).
+    pub own_pool_runs: Option<bool>,
+    /// A table other than NetworkManager's shares the main network's
+    /// addresses (wick's own, from address sharing); `None` when the
+    /// running rules could not be read.
+    pub shared_elsewhere: Option<bool>,
     /// Every interface's name (to tell a bridge that exists already).
     pub interfaces: Vec<String>,
     /// Every other address block on the machine.
@@ -486,7 +512,7 @@ fn parse_network(line: &str) -> Result<Network, String> {
     let [name, address] = words.as_slice() else {
         return Err("write a name and the router's address with its size, like guest 10.78.0.1/24.".into());
     };
-    Ok(Network { name: NetworkName::parse(name)?, address: Prefix::parse(address)? })
+    Ok(Network { name: HomeNetworkName::parse(name)?, address: Prefix::parse(address)? })
 }
 
 /// `20 end0 cameras`: a VLAN id, a cable port and a network.
@@ -644,8 +670,8 @@ fn check_vlans(s: &Settings, seen: &Seen) -> Vec<Problem> {
 fn port_problems(vlan: &Vlan, seen: &Seen, main_bridge: &str) -> Vec<Problem> {
     let port = vlan.port.as_str();
     let says = |text: String| vec![Problem::about("vlans", text)];
-    if seen.uplink.as_deref() == Some(port) {
-        return says(format!("{port} is the uplink: a VLAN from the internet provider belongs on the Uplink page, not in a home network."));
+    if seen.uplink.as_deref() == Some(port) || seen.uplink_ports.iter().any(|u| u == port) {
+        return says(format!("{port} carries an uplink (a road to the internet leaves by it, or a login or the provider's VLAN rides on it): home frames would leave tagged on the provider's wire. A VLAN from the internet provider belongs on the Uplink page, not in a home network."));
     }
     let Some(cable) = seen.cable_ports.iter().find(|c| c.interface == port) else {
         let ports: Vec<&str> = seen.cable_ports.iter().map(|c| c.interface.as_str()).collect();
@@ -697,6 +723,7 @@ fn table_of(rows: Vec<(&str, &str, String)>) -> Node<Action> {
 fn method_words(method: Option<&str>) -> String {
     match method {
         Some("shared") => "shared: NetworkManager hands out addresses and names, and shares the uplink".to_string(),
+        Some("manual") => "routed: a plain bridge with its address; the address pool and address sharing are wick's".to_string(),
         Some(other) => other.to_string(),
         None => "unknown".to_string(),
     }
@@ -864,9 +891,54 @@ fn others_card(seen: &Seen) -> Node<Action> {
     Node::card(others)
 }
 
+/// Leaving NetworkManager's shared mode, step by step, each step's state
+/// read from the machine: what doors, the DMZ, one-to-one addresses and
+/// tunnels to home devices need (round-3 judging, NW3-01).
+fn leaving_card(seen: &Seen) -> Node<Action> {
+    let state = |done: Option<bool>| match done {
+        Some(true) => Node::badge("done", Status::Ok),
+        Some(false) => Node::badge("to do", Status::Neutral),
+        None => Node::badge("not known", Status::Warning),
+    };
+    let bridge = seen.bridge.clone().unwrap_or_else(|| nmcli::HOME_BRIDGE.to_string());
+    let routed = seen.method.as_deref() == Some(routed::MANUAL);
+    let mut card = vec![Node::anchor("leave-shared-mode"), Node::heading("Out of NetworkManager's shared mode")];
+    if routed {
+        card.push(Node::body(format!(
+            "{bridge} is a plain routed bridge: wick's dnsmasq lends its addresses and answers its names (passing them to the router's own resolver), and wick's own table shares the uplink. Doors, the DMZ, one-to-one addresses and tunnels to home devices can work. Name lookup's own settings (servers, DNSSEC, rebinding protection, wildcard lists) apply only to NetworkManager's dnsmasq and not on this bridge, until Name lookup has a way for a routed bridge."
+        )));
+        card.push(Node::muted("To go back, choose \"NetworkManager bridges, shared mode\" under Way (Advanced details), then hand address sharing and the address pool back to NetworkManager."));
+        return Node::card(card);
+    }
+    card.push(Node::body(format!(
+        "In shared mode NetworkManager turns away every new connection into {bridge}, so doors, the DMZ, one-to-one addresses and tunnels to home devices cannot work. Three plans take it out, in this order; each is high impact, each has the keep window, and each can be undone by handing back."
+    )));
+    let steps = [
+        (seen.own_pool_runs, "1. Address pool: choose \"dnsmasq of its own\" under Way, with a range. It lends the addresses; the leases and fixed addresses are carried across.", "address-pool"),
+        (seen.shared_elsewhere, "2. Address sharing: choose \"nftables: wick's own table\" under Way. It shares the uplink beside NetworkManager for a while.", "address-sharing"),
+    ];
+    for (done, says, job) in steps {
+        card.push(Node::row(vec![state(done), Node::body(says), Node::link("open", Action::open(job))]));
+    }
+    let ready = seen.own_pool_runs == Some(true) && seen.shared_elsewhere == Some(true);
+    card.push(Node::row(vec![
+        state(Some(false)),
+        Node::body(format!(
+            "3. This page: choose \"{}\" under Way (Advanced details).{}",
+            routed::WAY.title,
+            if ready { " Steps 1 and 2 run: it can be planned now." } else { " It is refused until steps 1 and 2 run." }
+        )),
+    ]));
+    card.push(Node::muted(
+        "4. Afterwards, plan the address pool once more: its dnsmasq then answers names on the bridge too (NetworkManager's stops with shared mode, so names wait until then).",
+    ));
+    Node::card(card)
+}
+
 fn page(s: &Settings, seen: &Seen) -> Node<Action> {
     Node::column(vec![
         now_card(s, seen),
+        leaving_card(seen),
         members_card(seen),
         networks_card(s, seen),
         vlans_card(seen),
@@ -889,9 +961,9 @@ fn page(s: &Settings, seen: &Seen) -> Node<Action> {
     ])
 }
 
-/// The concept: this job with its ways.
+/// The concept: this job with its ways, best first.
 pub fn concept() -> crate::concept::Concept {
-    crate::concept::Concept::new(HomeNetwork).way(nm_bridge::NmBridge).build()
+    crate::concept::Concept::new(HomeNetwork).way(nm_bridge::NmBridge).way(routed::Routed).build()
 }
 
 #[cfg(test)]
@@ -1006,9 +1078,15 @@ mod tests {
         assert!(says_for(&s).contains("br-wick already exists"), "the main bridge's name is taken");
         s.networks.clear();
         assert!(
-            NetworkName::parse("home").is_err() && NetworkName::parse("Guest").is_err() && NetworkName::parse("abcdefghijklm").is_err()
+            HomeNetworkName::parse("home").is_err()
+                && HomeNetworkName::parse("Guest").is_err()
+                && HomeNetworkName::parse("abcdefghijklm").is_err()
         );
-        assert!(NetworkName::parse("abcdefghijkl").is_ok() && NetworkName::parse("iot-2").is_ok() && NetworkName::parse("2iot").is_err());
+        assert!(
+            HomeNetworkName::parse("abcdefghijkl").is_ok()
+                && HomeNetworkName::parse("iot-2").is_ok()
+                && HomeNetworkName::parse("2iot").is_err()
+        );
     }
 
     #[test]
@@ -1025,7 +1103,7 @@ mod tests {
         assert_eq!(says_for(&with("10.77.0.1/24", &["cameras 10.79.0.1/24"], &["20 end0 cameras", "30 end0 home"])), "");
         assert!(says_for(&with("10.77.0.1/24", &[], &["20 end0 cameras"])).contains("joins cameras, which is not in Other networks"));
         assert!(says_for(&with("10.77.0.1/24", &[], &["20 wlp3s0 home"])).contains("wlp3s0 is not a cable port"));
-        assert!(says_for(&with("10.77.0.1/24", &[], &["20 wlx020000000a90 home"])).contains("is the uplink"));
+        assert!(says_for(&with("10.77.0.1/24", &[], &["20 wlx020000000a90 home"])).contains("carries an uplink"));
         assert!(says_for(&with("10.77.0.1/24", &[], &["20 end0 home", "20 enx020000000e70 home"])).contains("listed twice"));
         let mut seen = seen();
         seen.cable_ports[0].bridge = Some("br-wick".into());

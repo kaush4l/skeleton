@@ -49,17 +49,26 @@
 //! Undo puts back what was read: the old fields, a deleted profile made
 //! again from its fields as read, a new profile deleted. Every step is high
 //! impact; the main network's step can cut this page off.
+//!
+//! **Handing over** ([`Way::HANDOVER`], round-3 judging NW3-01): this way
+//! and the routed way ([`super::routed`]) drive the same profiles; each says
+//! it runs the job only from the main profile's IPv4 method (`shared` here,
+//! `manual` there), and each one's plan first sets the method it runs on
+//! (`nmcli connection modify wick-lan ipv4.method shared`, the bridge
+//! brought up again with its access points and the pool's own dnsmasq).
+//! So handing back from the routed way is this way's usual plan, and this
+//! way's stop is empty: the routed way's start sets its own method.
 
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 use wick_core::{Answer, Answers, Change, Command, Look, Need, Plan, Problem, Step, Thing, Way, WayAbout};
 
-use super::{CablePort, HomeNetwork, Joins, Member, Network, NetworkName, NetworkSeen, Seen, Settings, Vlan, VlanId, VlanSeen};
+use super::{CablePort, HomeNetwork, HomeNetworkName, Joins, Member, Network, NetworkSeen, Seen, Settings, Vlan, VlanId, VlanSeen};
 use crate::address_plan::{self, Prefix};
 use crate::net::IfName;
 use crate::programs::nmcli::Profile;
-use crate::programs::{dnsmasq, hostapd, ip, iw, nmcli, systemctl};
+use crate::programs::{dnsmasq, hostapd, ip, iw, nft, nmcli, systemctl};
 
 /// The profile the board's home network uses, when the settings name none.
 const DEFAULT_PROFILE: &str = nmcli::HOME_PROFILE;
@@ -77,6 +86,7 @@ pub const WAY: WayAbout = WayAbout {
         nmcli::READ_HOME,
         nmcli::READ_LIST,
         nmcli::READ_VLAN,
+        nmcli::READ_PARENT,
         nmcli::READ_DEVICE_LIST,
         ip::READ_ADDRESSES,
         ip::READ_ROUTES_V4,
@@ -85,8 +95,10 @@ pub const WAY: WayAbout = WayAbout {
         dnsmasq::READ_OLD_FIXED_ADDRESSES,
         dnsmasq::READ_OWN_FIXED_ADDRESSES,
         dnsmasq::READ_POOL_UNIT,
+        nft::READ_RULESET,
     ],
     changes: &[
+        nmcli::SET_HOME_METHOD,
         Change::high(
             wick_core::Allow::Program {
                 program: "nmcli",
@@ -118,7 +130,7 @@ pub struct Own {
 }
 
 impl Own {
-    fn profile(&self) -> &str {
+    pub(super) fn profile(&self) -> &str {
         if self.profile.is_empty() {
             DEFAULT_PROFILE
         } else {
@@ -203,6 +215,7 @@ fn bridges(seen: &Seen, facts: &Facts) -> Vec<String> {
 impl Way<HomeNetwork> for NmBridge {
     type Own = Own;
     type Facts = Facts;
+    const HANDOVER: bool = true;
 
     fn about(&self) -> WayAbout {
         WAY
@@ -224,6 +237,8 @@ impl Way<HomeNetwork> for NmBridge {
         looks.extend(bridges.iter().filter(|b| crate::net::is_interface_name(b)).map(|b| dnsmasq::pool_unit_state(b)));
         looks.extend(nmcli::network_profiles(&facts.list).iter().map(|p| nmcli::show(nmcli::HOME_FIELDS, &p.name)));
         looks.extend(nmcli::vlan_profiles(&facts.list).iter().map(|p| nmcli::show(nmcli::VLAN_FIELDS, &p.name)));
+        looks.extend(uplink_profiles(&facts.list).iter().map(|p| nmcli::parent(&p.name)));
+        looks.push(nft::ruleset());
         looks
     }
 
@@ -242,6 +257,7 @@ impl Way<HomeNetwork> for NmBridge {
         let devices = answers.text(&nmcli::device_list()).map(nmcli::parse_device_list).unwrap_or_default();
         let routes = answers.text(&ip::routes_v4()).and_then(|t| ip::parse_routes(t, false).ok()).unwrap_or_default();
         seen.uplink = routes.iter().find(|r| r.is_internet_road()).and_then(|r| r.dev.clone());
+        seen.uplink_ports = uplink_ports(&routes, &facts.list, answers);
         seen.interfaces = interfaces.iter().map(|i| i.ifname.clone()).collect();
         let members = |bridge: &str| -> Vec<Member> {
             interfaces
@@ -270,16 +286,27 @@ impl Way<HomeNetwork> for NmBridge {
         }
         facts.pool_units =
             bridges.into_iter().filter(|b| systemctl::running(answers.get(&dnsmasq::pool_unit_state(b))) == Some(true)).collect();
+        seen.own_pool_runs = seen.bridge.as_ref().map(|b| facts.pool_runs_on(b));
+        seen.shared_elsewhere = match (answers.get(&nft::ruleset()), seen.address) {
+            (Some(Answer::Text(text)), Some(address)) => {
+                nft::parse_ruleset(text).ok().map(|r| shared_by_another_table(&r, seen.bridge.as_deref().unwrap_or_default(), address))
+            }
+            _ => None,
+        };
         (seen, facts)
     }
 
+    /// A positive claim from the main profile (A32): it is in shared mode.
     fn in_use(&self, seen: &Seen, _facts: &Facts) -> bool {
-        seen.bridge.is_some() && seen.address.is_some()
+        seen.bridge.is_some() && seen.address.is_some() && seen.method.as_deref() == Some(SHARED)
     }
 
     fn adopt(&self, seen: &Seen, _facts: &Facts) -> (Settings, Own) {
-        let networks: Vec<Network> =
-            seen.networks.iter().filter_map(|n| Some(Network { name: NetworkName::parse(&n.name).ok()?, address: n.address? })).collect();
+        let networks: Vec<Network> = seen
+            .networks
+            .iter()
+            .filter_map(|n| Some(Network { name: HomeNetworkName::parse(&n.name).ok()?, address: n.address? }))
+            .collect();
         let joins = |bridge: &str| -> Option<Joins> {
             if seen.bridge.as_deref() == Some(bridge) {
                 return Some(Joins::Main);
@@ -302,62 +329,157 @@ impl Way<HomeNetwork> for NmBridge {
     }
 
     fn check(&self, _old: &Settings, new: &Settings, own: &Own, seen: &Seen, facts: &Facts) -> Vec<Problem> {
-        if !crate::net::is_interface_name(own.profile()) {
-            return vec![Problem::general("The profile name in home-network.json (way_settings) must be a plain name like wick-lan.")];
-        }
-        if seen.bridge.is_none() {
-            return vec![Problem::general(format!(
-                "The home profile {} or its bridge could not be read, so nothing can be planned.",
-                own.profile()
-            ))];
-        }
-        let mut problems = Vec::new();
-        if seen.method.as_deref() != Some("shared") {
-            problems.push(Problem::general(format!(
-                "The profile {} is not in shared mode ({}); this way changes only a home network that NetworkManager shares.",
-                own.profile(),
-                seen.method.clone().unwrap_or_else(|| "unknown".into())
-            )));
-        }
-        if facts.now().is_none() {
-            problems.push(Problem::general(
-                "The profile's address or spanning-tree field could not be read, so a change could not be undone exactly.",
-            ));
-        }
-        for network in &seen.networks {
-            let wanted = new.networks.iter().find(|n| n.name.as_str() == network.name);
-            let touched = wanted.is_none_or(|w| Some(w.address) != network.address);
-            if touched && facts.network(&network.name).is_none() {
-                problems.push(Problem::about(
-                    "networks",
-                    format!(
-                        "The profile {}'s fields could not be read, so changing or removing it could not be undone exactly.",
-                        network.profile
-                    ),
-                ));
-            }
-        }
-        problems
+        bridge_problems(new, own, seen, facts)
     }
 
     fn plan(&self, _old: &Settings, new: &Settings, own: &Own, seen: &Seen, facts: &Facts) -> Plan {
-        let Some(main_bridge) = seen.bridge.clone() else { return Plan::empty() };
-        let mut steps = Vec::new();
-        steps.extend(vlans_going(new, seen, &main_bridge).into_iter().map(remove_vlan_step));
-        for network in seen.networks.iter().filter(|n| !new.networks.iter().any(|w| w.name.as_str() == n.name)) {
-            steps.extend(remove_network_step(network, facts));
-        }
-        steps.extend(main_step(new, own, seen, facts));
-        for network in &new.networks {
-            match seen.networks.iter().find(|n| n.name == network.name.as_str()) {
-                Some(now) if now.address != Some(network.address) => steps.extend(move_network_step(network, now, facts)),
-                Some(_) => {}
-                None => steps.push(add_network_step(network)),
-            }
-        }
-        steps.extend(vlans_coming(new, seen, &main_bridge).into_iter().map(|v| add_vlan_step(v, &main_bridge)));
+        let mut steps: Vec<Step> = method_step(SHARED, own, seen, facts).into_iter().collect();
+        steps.extend(steps_for(new, own, seen, facts));
         Plan::new(steps)
     }
+}
+
+/// NetworkManager's IPv4 method for a home network it shares.
+pub(super) const SHARED: &str = "shared";
+
+/// The step that puts the main profile in `method` (`shared` or `manual`)
+/// when it is not, and brings the bridge up again with what is bound to it;
+/// undo puts the old method back the same way. `None` when it is already.
+pub(super) fn method_step(method: &str, own: &Own, seen: &Seen, facts: &Facts) -> Option<Step> {
+    let (Some(bridge), Some(before)) = (seen.bridge.as_deref(), seen.method.as_deref()) else { return None };
+    if before == method || own.profile() != nmcli::HOME_PROFILE {
+        return None;
+    }
+    let set = |method: &str| {
+        let args = ["connection", "modify", nmcli::HOME_PROFILE, "ipv4.method", method];
+        Command::program_with("nmcli", args.map(String::from).to_vec())
+    };
+    let restarts = restarts(own.profile(), bridge, &facts.access_points, facts);
+    let says = if method == SHARED {
+        format!("Put the home network ({bridge}) back in NetworkManager's shared mode and restart it")
+    } else {
+        format!("Take the home network ({bridge}) out of NetworkManager's shared mode: a plain routed bridge, and restart it")
+    };
+    let mut step = Step::new(says).run(set(method));
+    for command in &restarts {
+        step = step.run(command.clone());
+    }
+    step = step.undo(set(before));
+    for command in restarts {
+        step = step.undo(command);
+    }
+    Some(step)
+}
+
+/// What every plan of the home networks checks, whichever method the main
+/// profile runs: its name, that it and its fields can be read (so undo is
+/// exact), and each other network's fields before it is changed. The main
+/// profile must be shared or a plain routed bridge.
+pub(super) fn bridge_problems(new: &Settings, own: &Own, seen: &Seen, facts: &Facts) -> Vec<Problem> {
+    if !crate::net::is_interface_name(own.profile()) {
+        return vec![Problem::general("The profile name in home-network.json (way_settings) must be a plain name like wick-lan.")];
+    }
+    if seen.bridge.is_none() {
+        return vec![Problem::general(format!(
+            "The home profile {} or its bridge could not be read, so nothing can be planned.",
+            own.profile()
+        ))];
+    }
+    let mut problems = Vec::new();
+    if !matches!(seen.method.as_deref(), Some(SHARED) | Some(super::routed::MANUAL)) {
+        problems.push(Problem::general(format!(
+                "The profile {} runs IPv4 as {}; the home network's ways run only a bridge NetworkManager shares (shared) or a plain routed bridge (manual).",
+                own.profile(),
+                seen.method.clone().unwrap_or_else(|| "unknown".into())
+            )));
+    }
+    if facts.now().is_none() {
+        problems.push(Problem::general(
+            "The profile's address or spanning-tree field could not be read, so a change could not be undone exactly.",
+        ));
+    }
+    for network in &seen.networks {
+        let wanted = new.networks.iter().find(|n| n.name.as_str() == network.name);
+        let touched = wanted.is_none_or(|w| Some(w.address) != network.address);
+        if touched && facts.network(&network.name).is_none() {
+            problems.push(Problem::about(
+                "networks",
+                format!(
+                    "The profile {}'s fields could not be read, so changing or removing it could not be undone exactly.",
+                    network.profile
+                ),
+            ));
+        }
+    }
+    problems
+}
+
+/// Every step but the method's: VLAN ports and networks going, the main
+/// network, networks moving or coming, VLAN ports coming. Shared by both
+/// ways: the other networks are made in shared mode whatever the main one
+/// runs as.
+pub(super) fn steps_for(new: &Settings, own: &Own, seen: &Seen, facts: &Facts) -> Vec<Step> {
+    let Some(main_bridge) = seen.bridge.clone() else { return Vec::new() };
+    let mut steps = Vec::new();
+    steps.extend(vlans_going(new, seen, &main_bridge).into_iter().map(remove_vlan_step));
+    for network in seen.networks.iter().filter(|n| !new.networks.iter().any(|w| w.name.as_str() == n.name)) {
+        steps.extend(remove_network_step(network, facts));
+    }
+    steps.extend(main_step(new, own, seen, facts));
+    for network in &new.networks {
+        match seen.networks.iter().find(|n| n.name == network.name.as_str()) {
+            Some(now) if now.address != Some(network.address) => steps.extend(move_network_step(network, now, facts)),
+            Some(_) => {}
+            None => steps.push(add_network_step(network)),
+        }
+    }
+    steps.extend(vlans_coming(new, seen, &main_bridge).into_iter().map(|v| add_vlan_step(v, &main_bridge)));
+    steps
+}
+
+/// Does a table other than NetworkManager's shared one share the
+/// addresses of this home network (a masquerade from its network, or one
+/// that names its bridge)? Read from the running rules (A42's way: the
+/// machine, never another job's settings).
+pub(super) fn shared_by_another_table(ruleset: &nft::Ruleset, bridge: &str, address: Prefix) -> bool {
+    let network = address.network().to_string();
+    let names_bridge = |rule: &str| rule.split(|c: char| c.is_whitespace() || "\"{},".contains(c)).any(|word| word == bridge);
+    ruleset
+        .masquerades()
+        .into_iter()
+        .filter(|m| !m.table.starts_with("nm-shared-"))
+        .any(|m| m.source.as_deref() == Some(network.as_str()) || (!bridge.is_empty() && names_bridge(&m.rule)))
+}
+
+/// Profiles that carry an uplink on top of a port: PPPoE logins and VLANs
+/// other than the home's own VLAN ports.
+fn uplink_profiles(list: &[Profile]) -> Vec<&Profile> {
+    list.iter()
+        .filter(|p| p.active && (p.kind == "pppoe" || (p.kind == "vlan" && !p.name.starts_with(nmcli::VLAN_PROFILE_PREFIX))))
+        .collect()
+}
+
+/// Every interface an uplink rides on: those a road to the internet leaves
+/// by in any routing table, and the ports under a PPPoE login or a
+/// provider's VLAN, followed down (`ppp0` on `end0.7` on `end0`). A home
+/// VLAN may ride on none of them (round-3 judging, NW3-12).
+fn uplink_ports(routes: &[ip::Route], list: &[Profile], answers: &Answers) -> Vec<String> {
+    let mut ports = crate::firewall::roads_out(routes);
+    let parents: Vec<(String, String)> = uplink_profiles(list)
+        .into_iter()
+        .filter_map(|p| Some((p.device.clone()?, nmcli::parse_parent(answers.text(&nmcli::parent(&p.name))?)?)))
+        .collect();
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for (device, parent) in &parents {
+            if ports.contains(device) && !ports.contains(parent) {
+                ports.push(parent.clone());
+                changed = true;
+            }
+        }
+    }
+    ports
 }
 
 /// The main profile's fields, and what the job sees of the main network.
@@ -629,6 +751,40 @@ mod tests {
 
     fn propose(concept: &Concept, typed: &[(&str, &str)]) -> Proposal {
         concept.propose(&typed.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect::<Vec<_>>())
+    }
+
+    /// The board logged in over PPPoE (`dsl` on `ppp0`, on `end0`), with a
+    /// spare uplink waiting on `enx020000000e70` in a table of its own.
+    fn on_a_login(way: &WayAbout, look: &Look) -> Answer {
+        let board = Simulated::new();
+        if look == &nmcli::list() {
+            let list = board.look(way, look);
+            let Answer::Text(text) = list else { return list };
+            return Answer::Text(format!(
+                "{text}dsl:00000000-0000-4000-8000-00000000000e:pppoe:ppp0:yes:/etc/NetworkManager/system-connections/dsl.nmconnection\n"
+            ));
+        }
+        if look == &nmcli::parent("dsl") {
+            return Answer::Text("connection.id:dsl\nconnection.type:pppoe\npppoe.parent:end0\n".into());
+        }
+        if look == &ip::routes_v4() {
+            return Answer::Text(r#"[{"dst":"default","dev":"ppp0","protocol":"static","metric":50,"flags":[]},{"dst":"default","dev":"enx020000000e70","table":"201","protocol":"static","flags":[]},{"dst":"10.77.0.0/24","dev":"br-wick","protocol":"kernel","scope":"link","flags":[]}]"#.into());
+        }
+        board.look(way, look)
+    }
+
+    #[test]
+    fn a_home_vlan_on_the_port_under_a_login_or_a_spare_uplink_is_refused() {
+        let board = Simulated::new();
+        let mut concept = super::super::concept();
+        concept.probe(&|thing| board.has(thing));
+        concept.adopt(&mut on_a_login);
+        concept.look(&mut on_a_login);
+        for port in ["end0", "enx020000000e70"] {
+            let line = format!("20 {port} home");
+            let says: Vec<String> = propose(&concept, &[("vlans", &line)]).problems().iter().map(|p| p.says.clone()).collect();
+            assert!(says.iter().any(|s| s.contains(&format!("{port} carries an uplink"))), "{port}: {says:?}");
+        }
     }
 
     fn shown(proposal: &Proposal) -> Vec<Vec<String>> {

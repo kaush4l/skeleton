@@ -26,12 +26,16 @@
 //! - [`dnsmasq`]: a standalone dnsmasq that wickd configures, for machines
 //!   without NetworkManager's shared mode, or to choose the range.
 //!
-//! Moving from one way to the other is a **handover** ([`handover`]): the
-//! plans that stop NetworkManager's pool on the bridge and start the
-//! dnsmasq way's unit with the fixed addresses and leases carried across,
-//! and back (architecture A67, which closed O6 for this job). The concept's
-//! handover seam calls them through each way's `start`; the owner chooses
-//! the other way under Advanced details › Way.
+//! Moving from one way to the other is a **handover** through the concept's
+//! one seam (architecture A67, A74): the old way's `stop` (NetworkManager's
+//! dnsmasq stops lending on the bridge; or the dnsmasq way's unit turned
+//! off), then the new way's `start` (the dnsmasq way's files, with the
+//! fixed addresses and leases carried across, and its unit; or
+//! NetworkManager's files back). Each half runs, is undone and is recovered
+//! with its own way's declaration, so neither way may run the other's
+//! commands in its everyday plans (round-3 judging, CD3-03). The owner
+//! chooses the other way under Advanced details › Way; the tests are in
+//! `handover_tests.rs`.
 //!
 //! Expert terms: a DHCP server (DHCPv4, RFC 2131) with a dynamic range,
 //! leases with a lifetime, static leases (reservations) by MAC address, and
@@ -46,7 +50,8 @@
 //! another device holds right now (that would cut it off).
 
 pub mod dnsmasq;
-pub mod handover;
+#[cfg(test)]
+mod handover_tests;
 pub mod nm_shared;
 pub mod options;
 

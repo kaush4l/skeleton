@@ -275,16 +275,21 @@ impl Way<RoadRules> for Iproute2Rules {
                 }
             }
         }
-        seen.interfaces = answers
-            .text(&ip::addresses())
-            .and_then(|t| ip::parse_interfaces(t).ok())
-            .unwrap_or_default()
-            .into_iter()
-            .map(|i| i.ifname)
-            .collect();
+        let interfaces = answers.text(&ip::addresses()).and_then(|t| ip::parse_interfaces(t).ok()).unwrap_or_default();
+        seen.interfaces = interfaces.iter().map(|i| i.ifname.clone()).collect();
         seen.reverse_path_filter = answers.text(&Look::file(RP_FILTER)).and_then(|t| t.trim().parse().ok());
         let routes = answers.text(&ip::routes_v4()).and_then(|t| ip::parse_routes(t, false).ok()).unwrap_or_default();
         seen.uplinks = ip::uplinks(&routes);
+        let public = |a: &ip::Address| {
+            a.family == "inet6" && a.local.parse::<std::net::Ipv6Addr>().is_ok_and(|v6| v6.segments()[0] & 0xe000 == 0x2000)
+        };
+        seen.public_ipv6_at_home = interfaces
+            .iter()
+            .filter(|i| {
+                !seen.uplinks.contains(&i.ifname) && !crate::firewall::is_tunnel_interface(&i.ifname) && i.addr_info.iter().any(public)
+            })
+            .map(|i| i.ifname.clone())
+            .collect();
         for interface in seen.checked_interfaces() {
             let own: Option<u8> = rp_filter_of(&interface).and_then(|l| answers.text(&l)).and_then(|t| t.trim().parse().ok());
             // The kernel uses the larger of `all` and the interface's own.

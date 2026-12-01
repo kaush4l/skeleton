@@ -217,6 +217,9 @@ already going on keep their old way until they end.
   that turns away every new connection into `br-wick` that did not start
   there. wick never changes another program's table, so while the home
   network is in shared mode, a door into it is refused with that reason.
+  The way out is three plans the Home network page leads through (the
+  address pool to dnsmasq of its own, address sharing to wick's own table,
+  then the home network's routed way); then doors and the DMZ can open.
 - Double NAT is said plainly on the page and in the plan (it stops IPv4
   doors only; IPv6 has no address sharing).
 - An IPv6 door only marks; it accepts nothing. If the gatekeeper is not
