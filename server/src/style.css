@@ -1395,14 +1395,16 @@ thead th { text-wrap: balance }
     color: var(--muted);
   }
   table.records .num { text-align: start }
-  table.records > tbody > tr > td:has(> p:not(.nowrap):not(.muted)) { grid-column: span 2 }
+  table.records > tbody > tr > td:is(:has(> p:not(.nowrap):not(.muted)), :has(> .column > p:not(.nowrap):not(.muted))) { grid-column: span 2 }
+  table.records > tbody > tr > :is(th, td) > .column { gap: 2px }
   /* A record's actions: their own row on a phone; beside its name where
      two columns are free for them. */
-  table.records > tbody > tr > td:has(> .row > :is(button, .button, form.inline)) { grid-column: 1 / -1; order: 1 }
+  /* (Its quiet buttons reach 8 px past their words; the wrap would clip that.) */
+  table.records > tbody > tr > td:has(> .row > :is(button, .button, form.inline)) { grid-column: 1 / -1; order: 1; padding-inline: 8px }
   table.records > tbody > tr > td:has(> .row > :is(button, .button, form.inline))::before { content: none }
   @container (min-width: 520px) {
     table.records > tbody > tr:has(> td > .row > :is(button, .button, form.inline)) > th { grid-column: 1 / -3 }
-    table.records > tbody > tr > td:has(> .row > :is(button, .button, form.inline)) { grid-column: -3 / -1; grid-row: 1; order: 0; justify-self: end; align-self: center }
+    table.records > tbody > tr > td:has(> .row > :is(button, .button, form.inline)) { grid-column: -3 / -1; grid-row: 1; order: 0; justify-self: end; align-self: center; width: max-content; max-width: 100%; padding-inline-end: 8px }
   }
   table.records > tbody > tr > th > p { overflow: hidden; text-overflow: ellipsis }
 }
@@ -1487,6 +1489,8 @@ aside.banners .badge { background: var(--lens) }
 .row:has(> a ~ a ~ a) > a:not(.button):active { transform: scale(.97) }
 /* A row's own buttons (Wake, Pause) stay on one line in a table. */
 td .row:has(> :is(button, .button, form.inline)) { flex-wrap: nowrap; gap: 12px }
+/* Three of them are not a strip of chips: no fade, nothing scrolls (UX-27). */
+td .row:has(> .button ~ .button ~ .button) { overflow: visible; mask: none }
 .row:has(> a ~ a ~ a) > .muted:first-child { margin-right: 2px; align-self: center; scroll-snap-align: start }
 
 /* The guide: a reading view. */
@@ -1622,6 +1626,7 @@ meter, progress { width: 100%; height: 8px; border-radius: 999px; accent-color: 
      name, flush left, the whole width (UX-27). */
   .card table:not(.rows, .diff):has(> thead > tr > th:nth-child(3):last-child) > tbody > tr > :nth-child(3):has(p:not(.nowrap)) { grid-row: 3; grid-column: 1 / -1; margin-top: 4px; text-align: start }
   .card table:not(.rows, .diff):has(> thead > tr > th:nth-child(3):last-child) > tbody > tr > :nth-child(3):has(p:not(.nowrap)) .row { justify-content: flex-start }
+  .card table:not(.rows, .diff):has(> thead > tr > th:nth-child(3):last-child) > tbody > tr:has(> :nth-child(3) p:not(.nowrap)) > :first-child { grid-column: 1 / -1 }
 }
 
 /* ---------- Wider screens ---------- */

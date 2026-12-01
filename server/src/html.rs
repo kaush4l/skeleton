@@ -2575,6 +2575,37 @@ mod tests {
         assert!(rules_for(".nowrap").contains("white-space: nowrap"));
     }
 
+    /// UX-27, K-15: a table of records (devices, every option) is a list of
+    /// records where its card is narrow, each cell naming its column, its
+    /// actions never out of sight; a table of numbers keeps its columns,
+    /// and where it must scroll it fades on the side where it goes on. In
+    /// the skins, an address or a moment is never set on two lines.
+    #[test]
+    fn a_wide_table_fits_its_card_or_shows_that_it_goes_on() {
+        let names = ["name", "address", "how", "signal", "hardware address", "until", "on other pages"];
+        let columns: Vec<ColumnName> = names.iter().map(|n| ColumnName::new(n, n)).collect();
+        let row: Vec<Node<Action>> = names.iter().map(|n| Node::body(*n)).collect();
+        let out = draw(&Node::Table { columns, rows: vec![row] });
+        assert!(out.contains("<table class=\"records\">"), "{out}");
+        assert!(out.contains("<td data-label=\"hardware address\"><p class=\"nowrap\">hardware address</p></td>"), "{out}");
+        let numbers: Vec<ColumnName> = names.iter().map(|n| ColumnName::new(n, n)).collect();
+        let figures: Vec<Node<Action>> = (0..names.len()).map(|n| Node::body(&format!("{n} ms"))).collect();
+        assert!(!draw(&Node::Table { columns: numbers, rows: vec![figures] }).contains("records"), "numbers keep their columns");
+        assert!(minify(STYLE).contains("@container (max-width: 1099px){table.records,table.records>tbody{display: block"));
+        assert!(rules_for(".table-wrap:has(> table.records)").contains("container-type: inline-size"));
+        assert!(
+            minify(STYLE).contains("table.records>tbody>tr>td::before{content: attr(data-label) / \"\";"),
+            "each cell names its column"
+        );
+        assert!(rules_for(".table-wrap").contains("animation-timeline: scroll(self inline)"), "a table that scrolls fades on its cut side");
+        assert!(rules_for("td .row:has(> .button ~ .button ~ .button)").contains("mask: none"), "a row's actions are not a strip of chips");
+        assert!(
+            !rules_for(":is(td.num, th.num, td.time), :is(td.num, td.time) > *").contains("nowrap"),
+            "a column's name may take two lines"
+        );
+        assert!(minify(BASE).contains(".nowrap,td.time>*,:is(td,th) :is(pre,code){white-space:nowrap"), "the skins keep an address whole");
+    }
+
     /// UX-4: a help note folds in place: its words always take the row
     /// under the field (shut or open), so neither opening nor closing moves
     /// the label, the control or the "?"; the space above the words folds
