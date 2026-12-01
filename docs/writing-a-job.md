@@ -956,7 +956,7 @@ scripts/check.sh
 3. **Tests**: `cargo test --workspace --locked`.
 4. **The board binary**: `cargo build --release --locked -p wickd --target
    aarch64-unknown-linux-musl` (still pure Rust, still builds), then its size against the budget
-   (`BOARD_BINARY_MOST`, 8,000,000 bytes since batch 5; the release profile is `opt-level = "z"`) and a check that no simulated-machine fixture is inside
+   (`BOARD_BINARY_MOST`, 12,000,000 bytes since A153, with a note above `BOARD_BINARY_AIM`, 10,000,000; the release profile is `opt-level = "z"`) and a check that no simulated-machine fixture is inside
    it. A job that pushes the binary over the budget is a decision: say why, with the size, and
    raise the budget in the same commit, or make the job smaller.
 5. **Supply chain**: `cargo deny check` and `cargo audit`, when they are installed; the script

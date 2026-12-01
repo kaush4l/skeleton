@@ -28,7 +28,16 @@ cd "$(dirname "$0")/.."
 # (Cargo.toml says why). The board has gigabytes of storage; the budget
 # that matters there is memory (idle RSS, 20 MB). The limit still makes a
 # large growth a decision someone writes down.
-BOARD_BINARY_MOST=8000000
+# Raised from 8,000,000 to 12,000,000 on 2026-12-01 by the owner ("the
+# binary can be 10 - 12 MB", A153): the swarm's lanes brought it to about
+# 7.7 MB, and what is planned next (more networks, Tailscale, relays,
+# observability) needs room. 12,000,000 is the limit. Above
+# BOARD_BINARY_AIM the gate still passes and says so, so the last 2 MB are
+# spent on purpose. Inside a firmware image the binary is compressed: xz
+# takes it to about 39 % (6,949,808 bytes became 2.69 MB,
+# docs/dropin/dd-wrt.md), so 12 MB is under 5 MB of flash.
+BOARD_BINARY_MOST=12000000
+BOARD_BINARY_AIM=10000000
 BOARD_TARGET=aarch64-unknown-linux-musl
 
 # The compiler the gates last passed with. Move it on purpose, with the
@@ -64,10 +73,13 @@ fi
 cargo build --release --locked -p wickd --target "$BOARD_TARGET"
 binary="target/$BOARD_TARGET/release/wickd"
 size=$(wc -c < "$binary" | tr -d ' ')
-echo "$binary: $size bytes (budget $BOARD_BINARY_MOST)"
+echo "$binary: $size bytes (budget $BOARD_BINARY_MOST, aim $BOARD_BINARY_AIM)"
 if [ "$size" -gt "$BOARD_BINARY_MOST" ]; then
     echo "The board binary is larger than its budget."
     exit 1
+fi
+if [ "$size" -gt "$BOARD_BINARY_AIM" ]; then
+    echo "NOTE: the board binary is above its aim of $BOARD_BINARY_AIM bytes. It passes; what is left of the budget is for what is already planned."
 fi
 if strings "$binary" 2>/dev/null | grep -q "example-passphrase"; then
     echo "The board binary holds the simulated machine's fixtures; it must not (WB2-16)."

@@ -18,7 +18,7 @@ Last update: 2026-12-01, `dev/firmware` after the monitor merge (1,712 tests, bo
 - **Sequential** when one piece changes what another builds on: merges, anything that renames
   across the code, and anything that needs the board or the owner.
 - **Every merge** runs `scripts/check.sh` (format, lints as errors, every test, the board build
-  under its 8,000,000-byte budget) before the next one starts.
+  under its 12,000,000-byte budget) before the next one starts.
 
 ## Wave A: running now (parallel)
 

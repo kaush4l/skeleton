@@ -89,8 +89,9 @@ static, stripped binary for it, linked with `rust-lld` (see `.cargo/config.toml`
 was 6,647,752 bytes when last measured (2026-12-01, the batch-5 integration: all 28
 jobs, TLS and the root helper included, `opt-level = "z"`; the simulated machine and
 `--dev` are left out of this build). The binary has a **budget**: `scripts/check.sh`
-refuses one larger than 8,000,000 bytes (`BOARD_BINARY_MOST`), so growing it is a
-decision someone writes down, not an accident:
+refuses one larger than 12,000,000 bytes (`BOARD_BINARY_MOST`; it says so above
+10,000,000, `BOARD_BINARY_AIM`; A153), so growing it is a decision someone writes
+down, not an accident:
 
 ```sh
 rustup target add aarch64-unknown-linux-musl
@@ -403,7 +404,7 @@ scripts/check.sh
    `unsafe` code and denies `unwrap` and `expect`)
 3. `cargo test --workspace --locked`
 4. `cargo build --release --locked -p wickd --target aarch64-unknown-linux-musl`, its
-   size against the budget (8,000,000 bytes), and no simulated-machine fixture inside it
+   size against the budget (12,000,000 bytes), and no simulated-machine fixture inside it
 5. `cargo deny check` (`deny.toml`: advisories, licences, no C or OpenSSL crates,
    crates.io only) and `cargo audit`, when they are installed; the script says plainly
    "NOT CHECKED" when they are not (CI installs them and requires them)
@@ -480,7 +481,7 @@ and their cross items were joined (`docs/judging/batch5-integration.md`):
 - Formatting and `clippy -D warnings`: clean.
 - The board binary: static and stripped, 6,647,752 bytes at `opt-level = "z"` (the six
   branches joined measured 7,714,168 at "s"; 6,734,376 before batch 5), within its
-  8,000,000-byte budget, with no simulated-machine fixture inside. Crates (`cargo tree -e
+  budget (8,000,000 bytes then, 12,000,000 since A153), with no simulated-machine fixture inside. Crates (`cargo tree -e
   normal`): wickd 135 on the board's target (batch 5 added `qrcode`), all pure Rust.
 - Running with the simulated machine (release build, a fresh settings folder, port
   8260): all 28 job pages, the status page, the guide, the glossary, the lifecycle page,
