@@ -709,7 +709,8 @@ dl.metrics dd {
 }
 dl.metrics .ok dd { color: var(--ok) }
 dl.metrics .problem dd { color: var(--problem) }
-dl.metrics .warning dd { color: var(--warning); font-size: var(--small); font-weight: 500; letter-spacing: 0; line-height: 1.35 }
+/* A number nobody could read yet: quiet words, an amber edge. */
+dl.metrics .warning dd { color: var(--muted); font-size: var(--small); font-weight: 500; letter-spacing: 0; line-height: 1.35 }
 dl.metrics .metric:is(.ok, .problem, .warning) { box-shadow: inset 0 0 0 1px var(--hairline), inset 3px 0 0 var(--m) }
 dl.metrics .ok { --m: var(--ok) }
 dl.metrics .problem { --m: var(--problem) }
@@ -1043,7 +1044,9 @@ table.rows td:last-child { width: 1%; text-align: center }
 
 .table-wrap {
   overflow-x: auto;
-  max-width: 100%;
+  /* On a phone the table bleeds to the card's edges, so it scrolls edge
+     to edge; the margins widen it past its parent on purpose. */
+  max-width: none;
   margin-inline: calc(-1 * var(--card-pad));
   padding-inline: var(--card-pad);
   scrollbar-width: thin;
@@ -1232,7 +1235,7 @@ meter, progress { width: 100%; height: 8px; border-radius: 999px; accent-color: 
   nav.tools a { min-height: 36px }
   .frame { padding-top: 18px }
   form.settings > button[type=submit] { align-self: flex-start; min-height: var(--btn-height) }
-  .table-wrap { margin-inline: 0; padding-inline: 0 }
+  .table-wrap { margin-inline: 0; padding-inline: 0; max-width: 100% }
 }
 
 @media (min-width: 960px) {
