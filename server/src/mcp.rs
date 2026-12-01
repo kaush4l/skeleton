@@ -406,11 +406,11 @@ async fn call(
     let named = what_it_names(params);
     let note = |outcome: &str| format!("agent (token {token}, {source}) called {name} ({named}): {outcome}");
     let Some(needed) = scope_needed(&name) else {
-        wick.note(&note("refused: there is no such tool"));
+        crate::note_off(wick, note("refused: there is no such tool")).await;
         return Err((-32602, format!("There is no tool called \"{name}\".")));
     };
     if scope < needed {
-        wick.note(&note("refused: the token's scope does not allow it"));
+        crate::note_off(wick, note("refused: the token's scope does not allow it")).await;
         return Ok(refused("This MCP token's scope does not allow that tool (the owner sets it on the Admin access page)."));
     }
     let agent = Actor::Agent(scope, TokenName::new(token));
@@ -446,7 +446,7 @@ async fn call(
     let value = match result {
         Ok(value) => value,
         Err((code, says, detail)) => {
-            wick.note(&note(&format!("refused: {detail}")));
+            crate::note_off(wick, note(&format!("refused: {detail}"))).await;
             return Err((code, says));
         }
     };
@@ -455,7 +455,7 @@ async fn call(
     } else {
         "done".to_string()
     };
-    wick.note(&note(&outcome));
+    crate::note_off(wick, note(&outcome)).await;
     Ok(value)
 }
 

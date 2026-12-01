@@ -30,6 +30,8 @@ pem = { workspace = true }
 actix-tls = { workspace = true }
 # O_NOFOLLOW and O_NONBLOCK for the root helper's file opens (constants only).
 libc = { workspace = true }
+# Gzip for the stylesheet and script (steady.rs), pure Rust deflate.
+miniz_oxide = { workspace = true }
 
 [features]
 # The simulated machine (fixtures recorded on the board) and --dev, which

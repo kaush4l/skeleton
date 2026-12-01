@@ -966,15 +966,16 @@ pub fn page(title: &str, frame: &Frame, body: &Node<Action>) -> String {
     let skin = Skin::of(frame.layout);
     let skin_attributes = skin.map(|s| format!(" class=\"{}\" data-skin=\"{}\"", s.class(), s.name())).unwrap_or_default();
     out.push_str(&format!(
-        "<!doctype html><html lang=\"en\"{skin_attributes} data-layout=\"{}\"{theme}><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1, viewport-fit=cover\"><title>{} · wick-router</title><link rel=\"stylesheet\" href=\"/style.css\">",
+        "<!doctype html><html lang=\"en\"{skin_attributes} data-layout=\"{}\"{theme}><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1, viewport-fit=cover\"><title>{} · wick-router</title><link rel=\"stylesheet\" href=\"{}\">",
         shape_class(frame.layout.frame),
-        escape(title)
+        escape(title),
+        crate::steady::asset_url("/style.css")
     ));
     if let Some(skin) = skin {
-        out.push_str(&format!("<link rel=\"stylesheet\" href=\"{}\">", skin.href()));
+        out.push_str(&format!("<link rel=\"stylesheet\" href=\"{}\">", crate::steady::asset_url(&skin.href())));
     }
     if frame.countdown {
-        out.push_str("<script src=\"/keep.js\" defer></script>");
+        out.push_str(&format!("<script src=\"{}\" defer></script>", crate::steady::asset_url("/keep.js")));
     }
     out.push_str("</head><body><a class=\"skip\" href=\"#main\">Skip to the page</a>");
     header(frame, &mut out);
@@ -1032,8 +1033,9 @@ pub fn bare_page_start(title: &str, theme: Option<&str>, extra_head: &str) -> St
         _ => String::new(),
     };
     format!(
-        "<!doctype html><html lang=\"en\" data-layout=\"simple\"{theme}><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1, viewport-fit=cover\">{extra_head}<title>{} · wick-router</title><link rel=\"stylesheet\" href=\"/style.css\"></head><body>",
-        escape(title)
+        "<!doctype html><html lang=\"en\" data-layout=\"simple\"{theme}><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1, viewport-fit=cover\">{extra_head}<title>{} · wick-router</title><link rel=\"stylesheet\" href=\"{}\"></head><body>",
+        escape(title),
+        crate::steady::asset_url("/style.css")
     )
 }
 

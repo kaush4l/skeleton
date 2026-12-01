@@ -40,7 +40,7 @@ const REQUEST_LIMIT: usize = 64 * 1024;
 
 /// A wickd on the simulated machine, in its own folder, with one agent
 /// token (scope read).
-fn wick(name: &str) -> (web::Data<Wick>, PathBuf) {
+pub(crate) fn wick(name: &str) -> (web::Data<Wick>, PathBuf) {
     wick_in(name, true)
 }
 
@@ -86,6 +86,7 @@ fn wick_in(name: &str, without_wicks_firewall: bool) -> (web::Data<Wick>, PathBu
     };
     let listen: Vec<SocketAddr> = HOST.parse().into_iter().collect();
     let journal = life.journal();
+    let machine = life.machine();
     let (layouts, pages) = (life.layouts().to_vec(), life.concepts().iter().map(|c| c.about()).collect());
     let guard = Guard::new(&listen, &[], secrets::hash("copper kettle river lamp").ok(), vec![token], false, limits)
         .unwrap_or_else(|why| panic!("{why}"))
@@ -110,12 +111,15 @@ fn wick_in(name: &str, without_wicks_firewall: bool) -> (web::Data<Wick>, PathBu
         wrong_passwords: Mutex::new(Default::default()),
         layout_warnings: Vec::new(),
         graphs: Mutex::new(Default::default()),
+        machine,
+        steady: std::sync::Arc::new(crate::steady::Steady::new(&wick_core::Tuning::default())),
+        chain_checked: Mutex::new(Default::default()),
     };
     (web::Data::new(wick), folder)
 }
 
 /// A logged-in owner: the session cookie, and the CSRF token its forms carry.
-fn owner(wick: &Wick) -> (String, String) {
+pub(crate) fn owner(wick: &Wick) -> (String, String) {
     let session = wick.guard.start_session([127, 0, 0, 1].into()).unwrap_or_default();
     let csrf = wick.guard.csrf_of(&session).unwrap_or_default();
     (format!("{SESSION_COOKIE}={session}"), csrf)
@@ -494,7 +498,8 @@ fn each_layout_draws_its_skin_and_the_frame_pieces_it_needs() {
         }
         let (tabs, side, simple) = (&pages[0], &pages[1], &pages[2]);
         assert!(tabs.starts_with("<!doctype html><html lang=\"en\" class=\"skin-blue-tabs\""), "{tabs}");
-        assert!(tabs.contains("<link rel=\"stylesheet\" href=\"/skins/blue-tabs.css\">"));
+        // Linked by the static files' version, so a browser keeps it (steady.rs).
+        assert!(tabs.contains(&format!("<link rel=\"stylesheet\" href=\"/skins/blue-tabs.css?v={}\">", crate::steady::asset_version())));
         assert!(tabs.contains("<dl class=\"glance\" aria-label=\"This router now\">") && tabs.contains("<dt>Router name</dt>"));
         assert!(!tabs.contains("<dd>unknown</dd>"), "the simulated board answers every line of the glance");
         assert!(tabs.contains("<aside class=\"help-column\" aria-label=\"Help\">"), "the help column beside the form");

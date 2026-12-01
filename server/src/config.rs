@@ -265,6 +265,71 @@ pub const LOOK_CACHE: Parameter = Parameter {
     max: 60,
 };
 
+/// The web server's stability limits (A147, `steady.rs`): each one keeps
+/// wickd answering when a request is too big, too slow, or one of too many.
+/// The web server's own hard ceilings (actix-http: 96 header lines, a
+/// 128 KiB request head) are above every maximum here.
+pub const MOST_HEADERS: Parameter = Parameter {
+    key: "most_headers",
+    label: "Most header lines in a request",
+    help: "A request with more header lines than this is refused (431) before any page runs. A browser sends about 10 to 20.",
+    unit: "lines",
+    default: 48,
+    min: 16,
+    max: 96,
+};
+
+pub const HEADER_LIMIT: Parameter = Parameter {
+    key: "header_limit_kib",
+    label: "Largest request head",
+    help:
+        "The most a request's first line and headers may be together (cookies count); a larger one is refused (431) before any page runs.",
+    unit: "KiB",
+    default: 16,
+    min: 4,
+    max: 64,
+};
+
+pub const ANSWER_TIME: Parameter = Parameter {
+    key: "answer_time_seconds",
+    label: "Longest time for one answer",
+    help: "An answer not ready this long after its request arrived is cut with 503 (try again). Work already started, such as a change being applied, goes on, and the journal says how it ended. Keep it above 4 times the longest a program may run, so a look at a job is never cut.",
+    unit: "seconds",
+    default: 120,
+    min: 30,
+    max: 900,
+};
+
+pub const STOP_WAIT: Parameter = Parameter {
+    key: "stop_wait_seconds",
+    label: "Time to finish answers when stopping",
+    help: "When wickd is asked to stop (systemctl stop or restart, an update), it takes no new connections and gives the answers already started this long to finish; then it stops anyway.",
+    unit: "seconds",
+    default: 10,
+    min: 1,
+    max: 60,
+};
+
+pub const BLOCKING_THREADS: Parameter = Parameter {
+    key: "blocking_threads",
+    label: "Threads for slow work",
+    help: "How many threads may do a page's slow work (reading the machine, hashing a password) at once, per worker. More wait their turn, so a crowd of requests cannot start a crowd of threads that only wait for each other.",
+    unit: "threads",
+    default: 8,
+    min: 2,
+    max: 64,
+};
+
+pub const ANSWER_TIMES_KEPT: Parameter = Parameter {
+    key: "answer_times_kept",
+    label: "Answer times kept per kind",
+    help: "How many of the newest answer times wickd keeps for each kind of answer (pages, API, MCP, files, logging in), to show the usual and the slowest on the Status page. Each costs 24 bytes: 1000 is 24 KB per kind.",
+    unit: "answers",
+    default: 1_000,
+    min: 100,
+    max: 10_000,
+};
+
 /// Every server parameter.
 pub const PARAMETERS: &[Parameter] = &[
     KEEP_WINDOW,
@@ -298,6 +363,12 @@ pub const PARAMETERS: &[Parameter] = &[
     MOST_TOKENS,
     LOGINS_SHOWN,
     crate::graphs::RELOAD,
+    MOST_HEADERS,
+    HEADER_LIMIT,
+    ANSWER_TIME,
+    STOP_WAIT,
+    BLOCKING_THREADS,
+    ANSWER_TIMES_KEPT,
 ];
 
 /// Observe (look and plan only) or apply (plans may run).

@@ -123,12 +123,18 @@ pub struct Glance {
     pub uplink: Option<String>,
 }
 
-/// Read the glance now. Each read is made as the first job's active way
-/// that declared it; with no such way (or no answer) that line says
-/// "unknown". Nothing is changed, and no job's look is started.
-pub fn glance(life: &Lifecycle) -> Glance {
-    let ways: Vec<wick_core::WayAbout> = life.concepts().iter().filter_map(|c| c.way()).collect();
-    let machine = life.machine();
+/// The active ways the glance reads as (taken under the lifecycle, cheaply).
+pub fn glance_ways(life: &Lifecycle) -> Vec<wick_core::WayAbout> {
+    life.concepts().iter().filter_map(|c| c.way()).collect()
+}
+
+/// Read the glance now, as `ways` on `machine`. Each read is made as the
+/// first job's active way that declared it; with no such way (or no answer)
+/// that line says "unknown". Nothing is changed, and no job's look is
+/// started. Four reads of the machine: the page calls it after the
+/// lifecycle is let go, so other pages do not wait for them (research
+/// RQ-H2).
+pub fn glance_with(ways: &[wick_core::WayAbout], machine: &dyn wick_router::machine::Machine) -> Glance {
     let read = |allow: &Allow, look: &Look| -> Option<String> {
         let way = ways.iter().find(|way| way.reads.contains(allow))?;
         match machine.look(way, look) {

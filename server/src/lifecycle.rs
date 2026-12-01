@@ -536,12 +536,6 @@ impl Lifecycle {
         self.schedule_note = None;
     }
 
-    /// Check the journal's chain over every file kept (docs/standard.md
-    /// E-10), and say what was found. `None` for a journal in memory.
-    pub fn journal_chain(&self) -> Option<(wick_router::journal::Verified, usize)> {
-        self.journal.check()
-    }
-
     /// A handle to the journal, for lines written without holding the
     /// lifecycle (the guard's and the agent endpoint's notes).
     pub fn journal(&self) -> Journal {
@@ -808,18 +802,27 @@ impl Lifecycle {
         if self.rules.mode != Mode::Apply || self.rules.without_wicks_firewall {
             return None;
         }
+        match self.guard_runs(now) {
+            Ok(true) => None,
+            Ok(false) => Some(
+                "wick has no firewall of its own yet: the gatekeeper's table is not running, so every other high-impact change waits. Turn the gatekeeper on first, or set \"without_wicks_firewall\": true in wickd.json if another firewall guards this router."
+                    .into(),
+            ),
+            Err(why) => Some(format!("Whether wick's gatekeeper runs could not be told ({why}), so every other high-impact change waits.")),
+        }
+    }
+
+    /// Whether the guard's table runs on the machine: read at most once
+    /// per [`GUARD_FACT_REUSE`] and kept until a change (the banner's fact,
+    /// shared with the "does nothing yet" cards, so a job's page does not
+    /// read the firewall again while it holds the lifecycle: research
+    /// RQ-H2).
+    pub fn guard_runs(&mut self, now: Duration) -> Result<bool, String> {
         let fresh = self.guard_seen.as_ref().is_some_and(|(when, _)| now.saturating_sub(*when) < GUARD_FACT_REUSE);
         if !fresh {
             self.guard_seen = Some((now, crate::boot::guard_on_machine(self)));
         }
-        match self.guard_seen.as_ref().map(|(_, seen)| seen) {
-            Some(Ok(true)) | None => None,
-            Some(Ok(false)) => Some(
-                "wick has no firewall of its own yet: the gatekeeper's table is not running, so every other high-impact change waits. Turn the gatekeeper on first, or set \"without_wicks_firewall\": true in wickd.json if another firewall guards this router."
-                    .into(),
-            ),
-            Some(Err(why)) => Some(format!("Whether wick's gatekeeper runs could not be told ({why}), so every other high-impact change waits.")),
-        }
+        self.guard_seen.as_ref().map_or(Ok(true), |(_, seen)| seen.clone())
     }
 
     /// Forget every look (and whether the guard runs): after a change, the

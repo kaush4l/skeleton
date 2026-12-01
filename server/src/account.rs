@@ -225,7 +225,7 @@ async fn sign_out_everywhere(req: HttpRequest, wick: web::Data<Wick>, form: Form
         return refused(&wick, &req).await;
     }
     let ended = wick.guard.end_all_sessions();
-    wick.note(&format!("the owner signed out everywhere from {} ({ended} login(s) ended)", source(&req)));
+    crate::note_off(&wick, format!("the owner signed out everywhere from {} ({ended} login(s) ended)", source(&req))).await;
     HttpResponse::SeeOther()
         .insert_header((header::LOCATION, "/login"))
         .append_header((header::SET_COOKIE, clear_cookie(SESSION_COOKIE, "/")))

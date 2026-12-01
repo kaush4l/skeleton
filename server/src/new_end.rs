@@ -117,7 +117,7 @@ async fn show_once(req: HttpRequest, wick: web::Data<Wick>, form: Form) -> HttpR
         let problem = match tried {
             Login::Right => None,
             Login::Wrong => {
-                wick.wrong_password(source, " (asked again before a new tunnel end's config was shown)");
+                crate::wrong_password_off(&wick, source, " (asked again before a new tunnel end's config was shown)").await;
                 Some("That password is not right.".to_string())
             }
             Login::Paused { seconds, .. } | Login::Busy { seconds, .. } => {

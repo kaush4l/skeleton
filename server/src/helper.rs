@@ -244,25 +244,90 @@ pub fn serve(options: &Options) -> Result<(), String> {
     let listener = bind(&options.socket, &options.group)?;
     let wait = Duration::from_secs(get(&REQUEST_TIMEOUT).unsigned_abs());
     let most = usize::try_from(get(&AT_ONCE)).unwrap_or(1);
-    let busy = Arc::new(AtomicUsize::new(0));
     let ways: Arc<Vec<WayAbout>> = Arc::new(known_ways());
     journal.note(CHANGE, &format!("the root helper started on {} ({} ways known)", options.socket.display(), ways.len()))?;
     eprintln!("wickd helper: listening on {} for the group {}", options.socket.display(), options.group);
+    crate::steady::watch_panics(None);
     tell_systemd_ready();
-    for connection in listener.incoming() {
-        let Ok(stream) = connection else { continue };
+    let served = Served { machine, journal, ways, line_limit, wait, most, busy: Arc::new(AtomicUsize::new(0)) };
+    serve_on(listener.incoming(), &served);
+    Ok(())
+}
+
+/// What every connection's thread shares.
+#[derive(Clone)]
+struct Served {
+    machine: Arc<dyn Machine>,
+    journal: Journal,
+    ways: Arc<Vec<WayAbout>>,
+    line_limit: usize,
+    wait: Duration,
+    /// Requests served at once, at most.
+    most: usize,
+    /// Requests being served now.
+    busy: Arc<AtomicUsize>,
+}
+
+/// One request's place among the few served at once; given back when
+/// dropped, also when its thread panics (A147: a bug in one request never
+/// leaves the helper "busy" for good).
+struct Turn(Arc<AtomicUsize>);
+
+impl Turn {
+    fn take(busy: &Arc<AtomicUsize>, most: usize) -> Option<Turn> {
         if busy.fetch_add(1, Ordering::SeqCst) >= most {
             busy.fetch_sub(1, Ordering::SeqCst);
-            reply(stream, &HelperAnswer::Failed("The root helper is busy; try again.".into()), wait);
-            continue;
+            return None;
         }
-        let (machine, journal, ways, busy) = (Arc::clone(&machine), journal.clone(), Arc::clone(&ways), Arc::clone(&busy));
-        std::thread::spawn(move || {
-            serve_one(stream, &ways, machine.as_ref(), &journal, line_limit, wait);
-            busy.fetch_sub(1, Ordering::SeqCst);
-        });
+        Some(Turn(Arc::clone(busy)))
     }
-    Ok(())
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// The socket loop: each connection on its own thread, a few at once; more
+/// are told the helper is busy. A thread that cannot be started is
+/// journaled and its connection closed; the loop goes on.
+fn serve_on(connections: impl Iterator<Item = std::io::Result<UnixStream>>, served: &Served) {
+    for connection in connections {
+        let Ok(stream) = connection else { continue };
+        let Some(turn) = Turn::take(&served.busy, served.most) else {
+            reply(stream, &HelperAnswer::Failed("The root helper is busy; try again.".into()), served.wait);
+            continue;
+        };
+        let mine = served.clone();
+        let started = std::thread::Builder::new().name("wick-helper-request".into()).spawn(move || {
+            let _turn = turn;
+            serve_one_caught(stream, &mine);
+        });
+        if let Err(e) = started {
+            let _ = served
+                .journal
+                .note("-", &format!("the root helper could not start a thread for a request ({e}); it was closed unanswered"));
+        }
+    }
+}
+
+/// [`serve_one`], with a panic caught: the asker is told the helper hit a
+/// bug, the place (file and line, never the panic's message, which could
+/// hold a secret) is journaled, and the helper goes on.
+fn serve_one_caught(stream: UnixStream, served: &Served) {
+    let spare = stream.try_clone().ok();
+    let caught =
+        crate::steady::catch(|| serve_one(stream, &served.ways, served.machine.as_ref(), &served.journal, served.line_limit, served.wait));
+    if let Err(place) = caught {
+        let _ = served.journal.note(
+            "-",
+            &format!("the root helper hit a bug (a panic at {place}) answering a request; it answered that it failed and goes on"),
+        );
+        if let Some(spare) = spare {
+            reply(spare, &HelperAnswer::Failed("The root helper hit a bug answering this; its journal says where.".into()), served.wait);
+        }
+    }
 }
 
 /// One connection: one request line, one answer line.
@@ -369,6 +434,71 @@ mod tests {
 
     fn refused(said: &HelperAnswer) -> bool {
         matches!(said, HelperAnswer::Failed(why) if why.starts_with("Refused"))
+    }
+
+    /// A machine whose every change panics: a bug in a way's code.
+    struct Panics;
+
+    const SECRET: &str = "pebble-secret-in-a-helper-panic";
+
+    impl Machine for Panics {
+        fn name(&self) -> &'static str {
+            "panics"
+        }
+        fn look(&self, _: &WayAbout, _: &wick_core::Look) -> Answer {
+            Answer::Failed("not here".into())
+        }
+        fn run(&self, _: &WayAbout, _: &Command) -> Result<String, String> {
+            panic!("a bug in a way, holding {SECRET}");
+        }
+        fn has(&self, _: &wick_core::Thing) -> bool {
+            true
+        }
+    }
+
+    /// A147 for the root helper: a panic answering one request is caught,
+    /// answered, journaled without its message, and gives its place back,
+    /// so with room for one request at a time the next is still served.
+    #[test]
+    fn a_panic_answering_one_request_never_leaves_the_helper_busy_or_stopped() {
+        crate::steady::watch_panics(None);
+        let journal = Journal::in_memory();
+        let served = Served {
+            machine: Arc::new(Panics),
+            journal: journal.clone(),
+            ways: Arc::new(known_ways()),
+            line_limit: 1 << 20,
+            wait: Duration::from_secs(5),
+            most: 1,
+            busy: Arc::new(AtomicUsize::new(0)),
+        };
+        let write = ask(
+            hostapd::WAY.job,
+            hostapd::WAY.id,
+            HelperAsk::WriteFile { path: "/etc/hostapd/wlp3s0.conf".into(), content: "ssid=Home\n".into(), secrets: vec![] },
+        );
+        let line = serde_json::to_string(&write).unwrap_or_default() + "\n";
+        for round in 0..3 {
+            let (theirs, mut ours) = UnixStream::pair().unwrap_or_else(|e| panic!("{e}"));
+            let _ = ours.set_read_timeout(Some(Duration::from_secs(5)));
+            assert!(ours.write_all(line.as_bytes()).is_ok());
+            serve_on(std::iter::once(Ok(theirs)), &served);
+            let said = read_line(&mut ours, 1 << 20).and_then(|l| serde_json::from_str::<HelperAnswer>(&l).map_err(|e| e.to_string()));
+            assert!(
+                matches!(&said, Ok(HelperAnswer::Failed(why)) if why.contains("hit a bug")),
+                "round {round}: the asker is told, not left waiting or told it is busy: {said:?}"
+            );
+            let waited = std::time::Instant::now();
+            while served.busy.load(Ordering::SeqCst) != 0 && waited.elapsed() < Duration::from_secs(5) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert_eq!(served.busy.load(Ordering::SeqCst), 0, "round {round}: its place was given back");
+        }
+        let lines = journal.recent(50);
+        let bugs: Vec<&String> = lines.iter().filter(|l| l.contains("hit a bug")).collect();
+        assert_eq!(bugs.len(), 3, "each panic journaled once: {lines:?}");
+        assert!(bugs[0].contains("helper.rs"), "the place, by file and line: {}", bugs[0]);
+        assert!(!lines.join("\n").contains(SECRET), "never the panic's message");
     }
 
     #[test]
