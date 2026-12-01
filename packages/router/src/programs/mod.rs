@@ -90,6 +90,9 @@ pub mod timedatectl;
 pub mod wickd;
 pub mod wpa;
 
+use wick_core::state;
+use wick_core::{Allow, Look};
+
 /// One way's allowances (what it reads, or what it changes) made of parts
 /// another way shares, in order: two ways that read or change the same
 /// things name the shared part once (ARCH-18). `N` is the whole length; a
@@ -113,6 +116,117 @@ pub const fn join<T: Copy, const N: usize>(parts: &[&[T]]) -> [T; N] {
     }
     assert!(at == N, "the parts are not N items long");
     joined
+}
+
+// ------------------------------------------- the state view's machine tables
+
+/// One table the machine holds, that wick reads (the state view's third
+/// group, ST-2): its declaration, the read a way must declare for wick to
+/// ask it, the question, and its rows read from the answer. The question
+/// and the parser are the ones the ways already use, in the same file.
+pub struct MachineTable {
+    pub table: &'static state::Table,
+    /// The allowance: the state view asks as an active way that holds it
+    /// in its `reads`, and asks nothing when no active way does.
+    pub read: Allow,
+    pub question: Question,
+    /// The rows, read from the answer's text; a sentence when it cannot be read.
+    pub rows: fn(&str) -> Result<Vec<state::Row>, String>,
+}
+
+/// What a machine table asks the machine.
+#[derive(Clone, Copy)]
+pub enum Question {
+    /// One question, the same every time: `ip -j addr`.
+    Once(fn() -> Look),
+    /// One question for each Wi-Fi access point the radios table names:
+    /// `iw dev <interface> station dump`.
+    EachAccessPoint(fn(&str) -> Look),
+}
+
+/// Every machine table, in the order the state view draws them: the twelve
+/// questions the ways ask most (ST-2), with the IPv6 road map and road
+/// rules beside their IPv4 twins, because each table asks one question.
+pub static TABLES: &[MachineTable] = &[
+    MachineTable { table: &ip::ADDRESSES, read: ip::READ_ADDRESSES, question: Question::Once(ip::addresses), rows: ip::addresses_rows },
+    MachineTable { table: &ip::ROADS, read: ip::READ_ROUTES_V4, question: Question::Once(ip::routes_v4), rows: ip::roads_rows },
+    MachineTable { table: &ip::ROADS_V6, read: ip::READ_ROUTES_V6, question: Question::Once(ip::routes_v6), rows: ip::roads_v6_rows },
+    MachineTable { table: &ip::ROAD_RULES, read: ip::READ_RULES_V4, question: Question::Once(ip::rules_v4), rows: ip::road_rules_rows },
+    MachineTable {
+        table: &ip::ROAD_RULES_V6,
+        read: ip::READ_RULES_V6,
+        question: Question::Once(ip::rules_v6),
+        rows: ip::road_rules_v6_rows,
+    },
+    MachineTable { table: &ip::NEIGHBOURS, read: ip::READ_NEIGHBOURS, question: Question::Once(ip::neighbours), rows: ip::neighbours_rows },
+    MachineTable { table: &nft::FIREWALL, read: nft::READ_RULESET, question: Question::Once(nft::ruleset), rows: nft::firewall_rows },
+    MachineTable { table: &nmcli::PROFILES, read: nmcli::READ_LIST, question: Question::Once(nmcli::list), rows: nmcli::profiles_rows },
+    MachineTable {
+        table: &nmcli::NM_DEVICES,
+        read: nmcli::READ_DEVICE_LIST,
+        question: Question::Once(nmcli::device_list),
+        rows: nmcli::nm_devices_rows,
+    },
+    MachineTable { table: &iw::RADIOS, read: iw::READ_DEVICES, question: Question::Once(iw::devices), rows: iw::radios_rows },
+    MachineTable {
+        table: &iw::STATIONS,
+        read: iw::READ_STATIONS,
+        question: Question::EachAccessPoint(iw::stations),
+        rows: iw::stations_rows,
+    },
+    MachineTable { table: &ss::DOORS, read: ss::READ_SOCKETS, question: Question::Once(ss::sockets), rows: ss::doors_rows },
+    MachineTable {
+        table: &resolvectl::NAME_SERVERS,
+        read: resolvectl::READ_STATUS,
+        question: Question::Once(resolvectl::status),
+        rows: resolvectl::name_servers_rows,
+    },
+    MachineTable { table: &tc::QUEUES, read: tc::READ_QDISCS, question: Question::Once(tc::qdiscs), rows: tc::queues_rows },
+];
+
+/// The questions the ways ask that are no table, and why (ST-2's rule:
+/// every program a way reads belongs to a table or is named here), each
+/// by the start of the read as the way declares it.
+pub const NOT_A_TABLE: &[(&str, &str)] = &[
+    ("dnsmasq --version", "a program's version: one fact about the program"),
+    ("nmcli --version", "a program's version: one fact about the program"),
+    ("hostapd -v", "a program's version: one fact about the program"),
+    ("hostapd_cli -v", "a program's version: one fact about the program"),
+    ("od ", "random bytes for a new key: never kept, never shown"),
+    ("modinfo ", "whether a kernel module is built: one fact about the kernel"),
+    ("ping ", "a test sent through the network now, not something the machine keeps"),
+    ("tracepath ", "a test sent through the network now, not something the machine keeps"),
+    ("curl ", "the internet check: a test sent through one uplink now"),
+    ("resolvectl query ", "one name asked of the resolver, not a table"),
+    ("nmcli -t networking connectivity", "one word: whether NetworkManager reaches the internet"),
+    ("dpkg-query ", "whether one package is installed: one fact"),
+    ("stat ", "when one file last changed: one fact about a file"),
+    ("timedatectl list-timezones", "the zones the system knows: fixed with the system, not state"),
+    ("/usr/local/bin/wickd blocklist-summary", "wickd's own count of a list it downloaded: the blocklist job's number"),
+];
+
+/// A machine table's declaration: every one is held by the machine and
+/// bounded by it, and is read at look by the question and the parser its
+/// `steps` name.
+pub const fn machine_table(
+    words: [&'static str; 4],
+    columns: &'static [state::Column],
+    steps: &'static [state::Touch],
+    source: &'static str,
+) -> state::Table {
+    let [id, plain, expert, row] = words;
+    state::Table { id, plain, expert, row, columns, held: state::Held::Machine, cap: state::Cap::Machine, steps, source }
+}
+
+/// A look by `question`, then a read by `parser`: a machine table's steps.
+pub const fn read_at_look(question: &'static str, parser: &'static str) -> [state::Touch; 2] {
+    let look = wick_core::state::At::Stage(wick_core::Stage::Look);
+    [state::Touch { at: look, writes: false, function: question }, state::Touch { at: look, writes: false, function: parser }]
+}
+
+/// A value a row may lack, as a cell: the value, or "-".
+pub fn or_dash(value: Option<impl ToString>) -> String {
+    value.map_or_else(|| "-".to_string(), |v| v.to_string())
 }
 
 /// The text of a fixture recorded on the board, for parser tests.
@@ -266,5 +380,127 @@ mod private_values {
         assert_eq!(hostname.as_deref(), Some(HOST_STAND_IN));
         let status = fixtures.iter().find(|(name, _)| name == "tailscale-status.json").map(|(_, text)| text.clone()).unwrap_or_default();
         assert!(status.contains(&format!("\"HostName\": \"{HOST_STAND_IN}\"")));
+    }
+}
+
+/// ST-2: the machine tables, held to the reads the ways declare.
+#[cfg(test)]
+mod tables {
+    use std::collections::BTreeSet;
+
+    use super::*;
+
+    /// The reads the other twelve machine tables will hold (ST-3, not
+    /// built yet), each by the start of the read as a way declares it.
+    const LATER: &[(&str, &str)] = &[
+        ("ip -j link", "links"),
+        ("ip -j -s link", "links"),
+        ("ethtool ", "links"),
+        ("iw phy", "radios: what each radio can do"),
+        ("iw reg get", "radios: the country's rules"),
+        ("iw dev * link", "radios: the uplink's Wi-Fi link"),
+        ("hostapd_cli -i * status", "radios: hostapd's own view"),
+        ("hostapd_cli -i * all_sta", "stations: hostapd's own view"),
+        ("iw dev * scan dump", "air"),
+        ("iw dev * survey dump", "air"),
+        ("nmcli -t -f ", "profiles: one question per profile or device"),
+        ("sysctl ", "kernel-settings"),
+        ("systemctl ", "services"),
+        ("date ", "clock"),
+        ("timedatectl show", "clock"),
+        ("chronyc ", "clock"),
+        ("journalctl ", "system-log"),
+        ("apt ", "software"),
+        ("ls -1 -- /etc/apt/", "software"),
+        ("ls -1 -- /sys/", "board-files"),
+        ("ls -1 -- /var/lib/wick/backups", "backups, a disk table"),
+        ("tailscale ", "tailnet"),
+    ];
+
+    #[test]
+    fn every_program_a_way_reads_is_a_table_or_says_why_not() {
+        let tables: BTreeSet<String> = TABLES.iter().map(|t| t.read.shown()).collect();
+        let mut left = BTreeSet::new();
+        for concept in crate::registry::built() {
+            for way in concept.ways() {
+                for read in way.about.reads.iter().filter(|r| matches!(r, Allow::Program { .. })) {
+                    let shown = read.shown();
+                    let named = |list: &[(&str, &str)]| list.iter().any(|(start, _)| shown.starts_with(start));
+                    if !tables.contains(&shown) && !named(NOT_A_TABLE) && !named(LATER) {
+                        left.insert(shown);
+                    }
+                }
+            }
+        }
+        assert!(left.is_empty(), "reads that are no table and not named:\n{}", left.into_iter().collect::<Vec<_>>().join("\n"));
+    }
+    /// Each table's question, as the board answered it.
+    const RECORDED: &[(&str, &str)] = &[
+        ("addresses", "ip-addr.json"),
+        ("roads", "ip4-route-all.json"),
+        ("roads-v6", "ip6-route-all.json"),
+        ("road-rules", "ip-rule.json"),
+        ("road-rules-v6", "ip-6-rule.json"),
+        ("neighbours", "ip-neigh.json"),
+        ("firewall", "nft-ruleset.json"),
+        ("profiles", "nmcli-connections-files.txt"),
+        ("nm-devices", "nmcli-devices.txt"),
+        ("radios", "iw-dev.txt"),
+        ("stations", "iw-wlp3s0-station-dump.txt"),
+        ("doors", "ss-tuanp.txt"),
+        ("name-servers", "resolvectl.txt"),
+        ("queues", "tc-qdisc.json"),
+    ];
+
+    /// A row's cells, as (key, value), read through its JSON (a row keeps
+    /// its cells to itself).
+    fn cells(row: &state::Row) -> Vec<(String, String)> {
+        let json = serde_json::to_value(row).unwrap_or_default();
+        let pairs = json.get("cells").and_then(|c| c.as_array()).cloned().unwrap_or_default();
+        pairs.iter().filter_map(|p| Some((p.get(0)?.as_str()?.to_string(), p.get(1)?.as_str()?.to_string()))).collect()
+    }
+
+    /// ST-2: each rows function reads the board's recorded answer into
+    /// rows, each cell under a column its table declares; each table's id
+    /// is its own and its steps are in its file.
+    #[test]
+    fn each_table_reads_the_boards_answer_into_declared_columns() {
+        let mut ids = BTreeSet::new();
+        for machine in TABLES {
+            let table = machine.table;
+            assert!(ids.insert(table.id), "{} is declared twice", table.id);
+            let Some((_, file)) = RECORDED.iter().find(|(id, _)| *id == table.id) else {
+                panic!("{} has no recorded answer here", table.id)
+            };
+            let rows = (machine.rows)(&fixture(file)).unwrap_or_else(|why| panic!("{}: {why}", table.id));
+            assert!(!rows.is_empty(), "{} read no row from {file}", table.id);
+            for row in &rows {
+                for (key, _) in cells(row) {
+                    assert!(table.columns.iter().any(|c| c.key == key), "{}: the cell {key} has no column", table.id);
+                }
+            }
+            let text = std::fs::read_to_string(format!("{}/../../{}", env!("CARGO_MANIFEST_DIR"), table.source));
+            let missing = table.functions_not_in(&text.unwrap_or_default());
+            assert!(missing.is_empty(), "{} names {missing:?}, not in {}", table.id, table.source);
+        }
+    }
+
+    #[test]
+    fn the_rows_say_what_the_board_holds() {
+        let rows = |id: &str, file: &str| {
+            let machine = TABLES.iter().find(|t| t.table.id == id);
+            machine.map(|m| (m.rows)(&fixture(file)).unwrap_or_default()).unwrap_or_default().iter().map(cells).collect::<Vec<_>>()
+        };
+        let has =
+            |rows: &[Vec<(String, String)>], key: &str, value: &str| rows.iter().any(|r| r.iter().any(|(k, v)| k == key && v == value));
+        assert!(has(&rows("addresses", "ip-addr.json"), "addresses", "10.77.0.1/24"));
+        assert!(has(&rows("roads", "ip4-route-all.json"), "via", "192.168.8.1"));
+        assert!(has(&rows("road-rules", "ip-rule.json"), "mark", "0x80000/0xff0000"));
+        assert_eq!(rows("neighbours", "ip-neigh.json").len(), 5);
+        assert!(has(&rows("radios", "iw-dev.txt"), "kind", "AP"));
+        assert!(has(&rows("doors", "ss-tuanp.txt"), "door", "22"));
+        assert!(has(&rows("name-servers", "resolvectl.txt"), "link", "Global"));
+        let doors = rows("doors", "ss-tuanp.txt");
+        assert!(doors.iter().all(|r| !r.iter().any(|(k, _)| k == "peer")), "who talks to a door is never copied out");
     }
 }

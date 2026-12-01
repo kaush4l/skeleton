@@ -19,6 +19,7 @@
 //! and fails when the kernel has no such module, without loading anything.
 
 use serde::Deserialize;
+use wick_core::state::{Column, Row, Shown, Table};
 use wick_core::{Allow, Look};
 
 pub const READ_QDISCS: Allow = Allow::Program { program: "tc", args: &["-j", "qdisc", "show"] };
@@ -93,6 +94,42 @@ pub fn has_module(answer: Option<&wick_core::Answer>) -> Option<bool> {
         wick_core::Answer::Failed(why) if why.contains("not found") => Some(false),
         _ => None,
     }
+}
+
+// ------------------------------------------------ the state view (ST-2)
+
+/// `tc -j qdisc show`: the queues in front of each interface.
+pub static QUEUES: Table = super::machine_table(
+    [
+        "queues",
+        "The queues",
+        "tc -j qdisc show",
+        "one queue on an interface: its kind, its handle, where it hangs and whether wick set it up",
+    ],
+    &[
+        Column { key: "interface", plain: "Interface", expert: "dev", shown: Shown::Open },
+        Column { key: "kind", plain: "Kind", expert: "kind", shown: Shown::Open },
+        Column { key: "handle", plain: "Handle", expert: "handle", shown: Shown::Open },
+        Column { key: "under", plain: "Hangs under", expert: "root or parent", shown: Shown::Open },
+        Column { key: "wicks", plain: "Set up by wick", expert: "root handle 77:", shown: Shown::Open },
+    ],
+    &super::read_at_look("qdiscs", "parse_qdiscs"),
+    file!(),
+);
+
+/// The rows of [`QUEUES`].
+pub fn queues_rows(text: &str) -> Result<Vec<Row>, String> {
+    let row = |q: Qdisc| {
+        let wicks = if q.is_ours() { "yes" } else { "no" };
+        let under = if q.root { "root".to_string() } else { super::or_dash(q.parent.clone()) };
+        Row::new()
+            .cell("interface", q.dev.clone())
+            .cell("kind", q.kind.clone())
+            .cell("handle", q.handle.clone())
+            .cell("under", under)
+            .cell("wicks", wicks)
+    };
+    Ok(parse_qdiscs(text)?.into_iter().map(row).collect())
 }
 
 #[cfg(test)]

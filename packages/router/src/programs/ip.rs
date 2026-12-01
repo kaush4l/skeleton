@@ -18,7 +18,10 @@
 //! families, so asking it and `-6` listed every IPv6 route twice.
 
 use serde::Deserialize;
+use wick_core::state::{Column, Row, Shown, Table};
 use wick_core::{Allow, Look};
+
+use super::{machine_table, or_dash, read_at_look};
 
 pub const READ_ADDRESSES: Allow = Allow::Program { program: "ip", args: &["-j", "addr"] };
 pub const READ_ROUTES_V4: Allow = Allow::Program { program: "ip", args: &["-j", "-4", "route", "show", "table", "all"] };
@@ -353,6 +356,167 @@ impl LinkInfo {
 /// A sentence naming the command when the text is not its JSON.
 pub fn parse_links(text: &str) -> Result<Vec<LinkInfo>, String> {
     serde_json::from_str(text).map_err(|e| format!("Could not read the output of `ip -j link`: {e}."))
+}
+
+// ------------------------------------------------ the state view (ST-2)
+
+/// `ip -j addr`: the router's interfaces and the addresses on each.
+pub static ADDRESSES: Table = machine_table(
+    ["addresses", "Interfaces and their addresses", "ip -j addr", "one network interface and the addresses on it"],
+    &[
+        Column { key: "interface", plain: "Interface", expert: "ifname", shown: Shown::Open },
+        Column { key: "state", plain: "Up or down", expert: "operstate", shown: Shown::Open },
+        Column { key: "bridge", plain: "Port of", expert: "master", shown: Shown::Open },
+        Column { key: "addresses", plain: "Addresses", expert: "addr_info: local/prefixlen", shown: Shown::Open },
+    ],
+    &read_at_look("addresses", "parse_interfaces"),
+    file!(),
+);
+
+/// The rows of [`ADDRESSES`], from `ip -j addr`'s answer.
+pub fn addresses_rows(text: &str) -> Result<Vec<Row>, String> {
+    let row = |i: Interface| {
+        let addresses: Vec<String> = i.addr_info.iter().map(|a| format!("{}/{}", a.local, a.prefixlen)).collect();
+        Row::new()
+            .cell("interface", i.ifname)
+            .cell("state", or_dash(i.operstate))
+            .cell("bridge", or_dash(i.master))
+            .cell("addresses", addresses.join(" "))
+    };
+    Ok(parse_interfaces(text)?.into_iter().map(row).collect())
+}
+
+/// A road's columns, the same for both families.
+const ROAD_COLUMNS: &[Column] = &[
+    Column { key: "to", plain: "Where to", expert: "dst", shown: Shown::Open },
+    Column { key: "via", plain: "Next router", expert: "gateway", shown: Shown::Open },
+    Column { key: "interface", plain: "Leaves by", expert: "dev", shown: Shown::Open },
+    Column { key: "metric", plain: "Cost", expert: "metric", shown: Shown::Open },
+    Column { key: "table", plain: "Table", expert: "table", shown: Shown::Open },
+    Column { key: "kind", plain: "Kind", expert: "type", shown: Shown::Open },
+    Column { key: "by", plain: "Made by", expert: "protocol", shown: Shown::Open },
+];
+
+/// `ip -j -4 route show table all`: the IPv4 road map, every table.
+pub static ROADS: Table = machine_table(
+    ["roads", "The road map (IPv4)", "ip -j -4 route show table all", "one road: where to, and through which router and interface"],
+    ROAD_COLUMNS,
+    &read_at_look("routes_v4", "parse_routes"),
+    file!(),
+);
+
+/// `ip -j -6 route show table all`: the IPv6 road map, every table.
+pub static ROADS_V6: Table = machine_table(
+    ["roads-v6", "The road map (IPv6)", "ip -j -6 route show table all", "one road: where to, and through which router and interface"],
+    ROAD_COLUMNS,
+    &read_at_look("routes_v6", "parse_routes"),
+    file!(),
+);
+
+/// The rows of [`ROADS`].
+pub fn roads_rows(text: &str) -> Result<Vec<Row>, String> {
+    road_rows(text, false)
+}
+
+/// The rows of [`ROADS_V6`].
+pub fn roads_v6_rows(text: &str) -> Result<Vec<Row>, String> {
+    road_rows(text, true)
+}
+
+fn road_rows(text: &str, ipv6: bool) -> Result<Vec<Row>, String> {
+    let row = |r: Route| {
+        let via = r.gateway.clone().or_else(|| (!r.nexthops.is_empty()).then(|| format!("{} next routers", r.nexthops.len())));
+        Row::new()
+            .cell("to", r.dst.clone())
+            .cell("via", or_dash(via))
+            .cell("interface", or_dash(r.dev.clone()))
+            .cell("metric", or_dash(r.metric))
+            .cell("table", r.table())
+            .cell("kind", r.kind())
+            .cell("by", or_dash(r.protocol))
+    };
+    Ok(parse_routes(text, ipv6)?.into_iter().map(row).collect())
+}
+
+/// A road rule's columns, the same for both families.
+const RULE_COLUMNS: &[Column] = &[
+    Column { key: "order", plain: "Order", expert: "priority", shown: Shown::Open },
+    Column { key: "from", plain: "From", expert: "src/srclen", shown: Shown::Open },
+    Column { key: "to", plain: "To", expert: "dst/dstlen", shown: Shown::Open },
+    Column { key: "mark", plain: "Mark", expert: "fwmark/fwmask", shown: Shown::Open },
+    Column { key: "then", plain: "Then", expert: "table or action", shown: Shown::Open },
+];
+
+/// `ip -j rule`: the IPv4 road rules (the routing policy).
+pub static ROAD_RULES: Table = machine_table(
+    ["road-rules", "The road rules (IPv4)", "ip -j rule", "one rule: its place in the order, what it matches, and the table it sends to"],
+    RULE_COLUMNS,
+    &read_at_look("rules_v4", "parse_rules"),
+    file!(),
+);
+
+/// `ip -j -6 rule`: the IPv6 road rules.
+pub static ROAD_RULES_V6: Table = machine_table(
+    [
+        "road-rules-v6",
+        "The road rules (IPv6)",
+        "ip -j -6 rule",
+        "one rule: its place in the order, what it matches, and the table it sends to",
+    ],
+    RULE_COLUMNS,
+    &read_at_look("rules_v6", "parse_rules"),
+    file!(),
+);
+
+/// The rows of [`ROAD_RULES`].
+pub fn road_rules_rows(text: &str) -> Result<Vec<Row>, String> {
+    rule_rows(text, false)
+}
+
+/// The rows of [`ROAD_RULES_V6`].
+pub fn road_rules_v6_rows(text: &str) -> Result<Vec<Row>, String> {
+    rule_rows(text, true)
+}
+
+fn rule_rows(text: &str, ipv6: bool) -> Result<Vec<Row>, String> {
+    let row = |r: Rule| {
+        let mark = r.fwmark.as_ref().map(|m| format!("{m}/{}", r.fwmask.as_deref().unwrap_or("-")));
+        let then = r.table.clone().map(|t| format!("table {t}")).or_else(|| r.action.clone());
+        Row::new()
+            .cell("order", r.priority.to_string())
+            .cell("from", or_dash(r.from()))
+            .cell("to", or_dash(r.to()))
+            .cell("mark", or_dash(mark))
+            .cell("then", or_dash(then))
+    };
+    Ok(parse_rules(text, ipv6)?.into_iter().map(row).collect())
+}
+
+/// `ip -j neigh`: the devices the router saw nearby. Each row says which
+/// address a device has, so its address columns are personal.
+pub static NEIGHBOURS: Table = machine_table(
+    [
+        "neighbours",
+        "Devices seen nearby",
+        "ip -j neigh (ARP and NDP)",
+        "one device the router heard: its address, its hardware address, and how sure the kernel is",
+    ],
+    &[
+        Column { key: "address", plain: "Address", expert: "dst", shown: Shown::Personal },
+        Column { key: "hardware", plain: "Hardware address", expert: "lladdr", shown: Shown::Personal },
+        Column { key: "interface", plain: "On", expert: "dev", shown: Shown::Open },
+        Column { key: "state", plain: "How sure", expert: "state", shown: Shown::Open },
+    ],
+    &read_at_look("neighbours", "parse_neighbours"),
+    file!(),
+);
+
+/// The rows of [`NEIGHBOURS`].
+pub fn neighbours_rows(text: &str) -> Result<Vec<Row>, String> {
+    let row = |n: Neighbour| {
+        Row::new().cell("address", n.dst).cell("hardware", or_dash(n.lladdr)).cell("interface", n.dev).cell("state", n.state.join(" "))
+    };
+    Ok(parse_neighbours(text)?.into_iter().map(row).collect())
 }
 
 #[cfg(test)]

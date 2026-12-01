@@ -29,6 +29,7 @@
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
+use wick_core::state::{Column, Row, Shown, Table};
 use wick_core::{Allow, Look};
 
 use crate::net::is_interface_name;
@@ -194,6 +195,41 @@ pub fn on_every_address(socket: &Socket) -> bool {
 /// interface, so it does not.
 pub fn everywhere(socket: &Socket) -> bool {
     on_every_address(socket) && socket.interface.is_none()
+}
+
+// ------------------------------------------------ the state view (ST-2)
+
+/// `ss -H -t -u -a -n -p`: the doors open on the router. Only the doors
+/// that listen are rows; who talks to them is never copied out.
+pub static DOORS: Table = super::machine_table(
+    [
+        "doors",
+        "Doors that are open on the router",
+        "ss -H -t -u -a -n -p",
+        "one listening door: the protocol, the address and number, and the program behind it",
+    ],
+    &[
+        Column { key: "protocol", plain: "Protocol", expert: "Netid", shown: Shown::Open },
+        Column { key: "address", plain: "Address", expert: "Local Address", shown: Shown::Open },
+        Column { key: "door", plain: "Door", expert: "port", shown: Shown::Open },
+        Column { key: "interface", plain: "Only on", expert: "%interface", shown: Shown::Open },
+        Column { key: "program", plain: "Program", expert: "users", shown: Shown::Open },
+    ],
+    &super::read_at_look("sockets", "parse_sockets"),
+    file!(),
+);
+
+/// The rows of [`DOORS`]: the listening doors only.
+pub fn doors_rows(text: &str) -> Result<Vec<Row>, String> {
+    let row = |s: Socket| {
+        Row::new()
+            .cell("protocol", s.protocol)
+            .cell("address", s.local.to_string())
+            .cell("door", s.local_port.to_string())
+            .cell("interface", super::or_dash(s.interface))
+            .cell("program", s.programs.join(", "))
+    };
+    Ok(parse_sockets(text).into_iter().filter(Socket::is_listening).map(row).collect())
 }
 
 #[cfg(test)]
