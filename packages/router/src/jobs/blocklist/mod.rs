@@ -428,6 +428,7 @@ fn draw_page(s: &Settings, seen: &Seen) -> Node<Action> {
         None => Node::badge("off: no list is in use", Status::Neutral),
     };
     let mut now = vec![
+        Node::anchor("report"),
         Node::heading("Blocking now"),
         Node::row(vec![Node::body("The home network's name server"), blocking]),
         Node::muted(format!("Read from: {}.", seen.source)),
@@ -457,7 +458,7 @@ fn draw_page(s: &Settings, seen: &Seen) -> Node<Action> {
         ColumnName::new("downloaded", "entries"),
         ColumnName::new("licence", "terms"),
     ];
-    let mut lists = vec![Node::heading("Lists"), Node::Table { columns, rows }];
+    let mut lists = vec![Node::anchor("lists"), Node::heading("Lists"), Node::Table { columns, rows }];
     lists.push(Node::row(vec![
         Node::badge("needs schedules", Status::Neutral),
         Node::body("Fetching the lists again on a timer needs the schedules job, which is not built yet. Until then, tick \"Fetch the chosen lists again now\" and apply."),
@@ -465,8 +466,14 @@ fn draw_page(s: &Settings, seen: &Seen) -> Node<Action> {
     if !seen.kept.is_empty() {
         lists.push(Node::muted(format!("Kept reachable because the router needs them: {}.", seen.kept.join(", "))));
     }
-    lists.push(Node::muted(format!("Your own lists: {} allowed, {} blocked.", s.allow.len(), s.block.len())));
-    Node::column(vec![Node::card(now), Node::card(lists)])
+    lists.push(Node::anchor("allow"));
+    lists.push(Node::anchor("block"));
+    lists.push(Node::muted(format!("Your own lists: {} allowed, {} blocked (the settings below).", s.allow.len(), s.block.len())));
+    let not_here = Node::not_here(&[(
+        "ip-sets",
+        "Blocking whole addresses instead of names (banIP's IP lists): the gatekeeper's work, not built as a list there yet. This page blocks names only; a device that uses an address directly is not stopped.",
+    )]);
+    Node::column(vec![Node::card(now), Node::card(lists), not_here])
 }
 
 /// The concept: this job with its way.

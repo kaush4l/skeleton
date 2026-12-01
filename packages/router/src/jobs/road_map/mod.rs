@@ -486,7 +486,7 @@ fn page(s: &Settings, seen: &Seen) -> Node<Action> {
         "local" => 2,
         _ => 1,
     });
-    let mut children = Vec::new();
+    let mut children = vec![Node::anchor("table")];
     for table in tables {
         let routes: Vec<&Route> = seen.routes.iter().filter(|r| r.table() == table).collect();
         let mut card = vec![Node::heading(format!("Table {table}")), Node::muted(table_says(table))];
@@ -508,11 +508,18 @@ fn page(s: &Settings, seen: &Seen) -> Node<Action> {
         }
         children.push(Node::card(card));
     }
-    let mut footer = vec![Node::muted(format!("Read from: {}.", seen.source))];
+    let mut footer = vec![
+        Node::anchor("routes"),
+        Node::body(
+            "The roads you add are the \"Roads you added\" setting below; in the tables above they are the ones made by \"static\".",
+        ),
+        Node::muted(format!("Read from: {}.", seen.source)),
+    ];
     for note in &seen.notes {
         footer.push(Node::row(vec![Node::badge("could not read", Status::Warning), Node::body(note.clone())]));
     }
-    footer.push(Node::muted("Which table a packet uses is decided by the road rules (policy routing), which are not built yet."));
+    footer.push(Node::muted("Which table a packet uses is decided by the road rules (policy routing)."));
+    footer.push(Node::link("The road rules", Action::open("road-rules")));
     children.push(Node::card(footer));
     Node::column(children)
 }

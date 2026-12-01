@@ -364,7 +364,7 @@ fn page(s: &Settings, seen: &Seen) -> Node<Action> {
     } else {
         reach.push(Node::badge("yes: the uplink has a public address", Status::Neutral));
     }
-    let mut doors = vec![Node::heading("Doors")];
+    let mut doors = vec![Node::anchor("forwards"), Node::anchor("dmz"), Node::heading("Doors")];
     if s.doors.is_empty() {
         doors.push(Node::muted("No doors: nobody outside can reach a home device. That is the safe default."));
     } else {
@@ -424,6 +424,7 @@ fn page(s: &Settings, seen: &Seen) -> Node<Action> {
     }
     let not_planned = vec![
         Node::heading("Not here"),
+        Node::anchor("auto"),
         Node::body(
             "Apps opening doors by themselves (UPnP IGD, NAT-PMP, PCP): not planned. Anything on the home network, malware included, could open a door to itself, with no password and nobody asked.",
         ),

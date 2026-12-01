@@ -173,6 +173,18 @@ impl<M> Node<M> {
         Node::Row { gap: Gap::Sm, children }
     }
 
+    /// A card for parts of the job that the old menus have and this page
+    /// does not do, each with its anchor, so a menu link to it lands on an
+    /// honest sentence instead of nowhere: `[("roaming", "Roaming: ...")]`.
+    pub fn not_here(parts: &[(&str, &str)]) -> Self {
+        let mut children = vec![Node::heading("Not here")];
+        for (anchor, says) in parts {
+            children.push(Node::anchor(anchor));
+            children.push(Node::body(*says));
+        }
+        Node::card(children)
+    }
+
     /// A place a menu item can link to: `Node::anchor("logs")`.
     pub fn anchor(id: &str) -> Self {
         Node::Anchor { id: id.to_string() }
@@ -213,6 +225,19 @@ impl<M> Node<M> {
             }
             Node::Form { fields, submit, .. } => fields.iter().map(|f| f.label.as_str()).chain([submit.as_str()]).collect(),
             Node::Anchor { .. } => Vec::new(),
+        }
+    }
+
+    /// Every anchor id the tree draws, depth first: the places a menu
+    /// item can link to (`#section-<id>`).
+    pub fn anchors(&self) -> Vec<&str> {
+        match self {
+            Node::Column { children, .. } | Node::Row { children, .. } | Node::Card { children } => {
+                children.iter().flat_map(Node::anchors).collect()
+            }
+            Node::Table { rows, .. } => rows.iter().flatten().flat_map(Node::anchors).collect(),
+            Node::Anchor { id } => vec![id.as_str()],
+            _ => Vec::new(),
         }
     }
 }

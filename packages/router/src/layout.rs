@@ -164,6 +164,7 @@ pub fn elsewhere(layouts: &[Layout], job: &str) -> Vec<(String, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::machine::Machine;
     use crate::registry::all_ids;
 
     #[test]
@@ -194,6 +195,42 @@ mod tests {
         let layouts = built_in(&all_ids()).unwrap_or_default();
         let superchannel = layouts[0].items().find(|(_, _, p)| p.label == "SuperChannel");
         assert!(superchannel.is_some_and(|(_, _, p)| p.not_planned.as_deref().is_some_and(|why| !why.is_empty())));
+    }
+
+    /// Every menu item that names a section links to `/c/<job>#section-<id>`:
+    /// the job must be built, and its page, as the simulated board shows
+    /// it, must draw that anchor (`Node::Anchor`), or the link lands
+    /// nowhere.
+    #[test]
+    fn every_section_a_layout_links_to_is_an_anchor_its_job_page_draws() {
+        let board = crate::simulated::Simulated::new();
+        let mut concepts = crate::registry::built();
+        for concept in &mut concepts {
+            concept.probe(&|thing| board.has(thing));
+            concept.adopt(&mut |way, look| board.look(way, look));
+            concept.look(&mut |way, look| board.look(way, look));
+        }
+        let mut missing = Vec::new();
+        for layout in built_in(&all_ids()).unwrap_or_default() {
+            for (_, section, page) in layout.items() {
+                let (Some(job), Some(anchor)) = (&page.job, &page.section) else { continue };
+                let Some(concept) = concepts.iter().find(|c| c.about().id == job) else {
+                    missing.push(format!("{} › {} › {}: {job} is not a built job", layout.id, section.label, page.label));
+                    continue;
+                };
+                let mut drawn = concept.page();
+                if job == "admin-access" {
+                    // The server adds the owner's cards (password, tokens,
+                    // logins) to this one page, from facts only it has.
+                    let account = crate::jobs::admin_access::Account::default();
+                    drawn = wick_core::Node::column(vec![drawn, crate::jobs::admin_access::account_page(&account)]);
+                }
+                if !drawn.anchors().contains(&anchor.as_str()) {
+                    missing.push(format!("{} › {} › {}: {job} draws no #section-{anchor}", layout.id, section.label, page.label));
+                }
+            }
+        }
+        assert!(missing.is_empty(), "{} links land nowhere:\n{}", missing.len(), missing.join("\n"));
     }
 
     #[test]

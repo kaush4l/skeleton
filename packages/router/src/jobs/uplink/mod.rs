@@ -457,7 +457,13 @@ fn page(s: &Settings, seen: &Seen) -> Node<Action> {
     }
     let rows = rows.into_iter().map(|(plain, expert, value)| vec![Node::body(plain), Node::muted(expert), Node::body(value)]).collect();
     let columns = vec![ColumnName::new("what", "setting"), ColumnName::new("expert term", "term"), ColumnName::new("now", "value")];
-    let mut now = vec![Node::heading("The road to the internet now"), Node::Table { columns, rows }];
+    let mut now = vec![
+        Node::anchor("status"),
+        Node::anchor("kind"),
+        Node::anchor("wifi"),
+        Node::heading("The road to the internet now"),
+        Node::Table { columns, rows },
+    ];
     now.push(Node::muted(format!("Read from: {}.", seen.source)));
     for note in &seen.notes {
         now.push(Node::row(vec![Node::badge("could not read", Status::Warning), Node::body(note.clone())]));
@@ -513,6 +519,10 @@ fn page(s: &Settings, seen: &Seen) -> Node<Action> {
         Node::link("See the road map (where packets go)", Action::open("road-map")),
         Node::link("See load balancing (more than one uplink)", Action::open("load-balancing")),
     ]));
+    children.push(Node::not_here(&[(
+        "mac-clone",
+        "Giving the uplink another device's hardware address (MAC clone): not built. NetworkManager can (ethernet.cloned-mac-address); a provider that locks service to one device is rare now.",
+    )]));
     Node::column(children)
 }
 

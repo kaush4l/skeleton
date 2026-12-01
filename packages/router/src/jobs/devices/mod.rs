@@ -163,7 +163,8 @@ pub fn safe_name(name: &str) -> String {
 
 fn page(s: &Settings, seen: &Seen) -> Node<Action> {
     let limit = usize::try_from(s.tuning.get(&MOST_DEVICES_SHOWN)).unwrap_or(0);
-    let mut card = vec![Node::heading(format!("Connected devices ({})", seen.devices.len()))];
+    let mut card =
+        vec![Node::anchor("list"), Node::anchor("details"), Node::heading(format!("Connected devices ({})", seen.devices.len()))];
     if seen.devices.is_empty() {
         card.push(Node::muted("No devices seen on the home network."));
     } else {
@@ -194,7 +195,13 @@ fn page(s: &Settings, seen: &Seen) -> Node<Action> {
     for note in &seen.notes {
         card.push(Node::row(vec![Node::badge("could not read", Status::Warning), Node::body(note.clone())]));
     }
-    Node::card(card)
+    Node::column(vec![
+        Node::card(card),
+        Node::not_here(&[(
+            "wake",
+            "Waking a sleeping computer from here (Wake-on-LAN: a \"magic packet\" to its hardware address): later. It needs a small program the board does not have (etherwake or wakeonlan), and a way to send it as a plan step.",
+        )]),
+    ])
 }
 
 fn row(d: &Device, s: &Settings) -> Vec<Node<Action>> {

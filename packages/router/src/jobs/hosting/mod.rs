@@ -392,6 +392,7 @@ fn draw_page(s: &Settings, seen: &Seen) -> Node<Action> {
         (provider, Some(name)) => Node::body(format!("{name}, kept by {} (token hidden). Last answer: {said}.", provider.label())),
     };
     let public = vec![
+        Node::anchor("public-name"),
         Node::heading("Public name"),
         public,
         Node::row(vec![
@@ -436,7 +437,17 @@ fn draw_page(s: &Settings, seen: &Seen) -> Node<Action> {
     for note in &seen.notes {
         facts.push(Node::row(vec![Node::badge("could not read", Status::Warning), Node::body(note.clone())]));
     }
-    Node::column(vec![Node::card(local), Node::card(public), Node::card(outside), Node::card(facts)])
+    let not_here = Node::not_here(&[
+        (
+            "certificates",
+            "Certificates for a service at home (ACME, Let's Encrypt): later. It needs a public name and an open door, or a DNS provider's token; the admin page itself is reached over Tailscale instead.",
+        ),
+        (
+            "reverse-proxy",
+            "One front door that passes web requests to services at home by name (a reverse proxy, caddy or nginx): later; neither program is on the board.",
+        ),
+    ]);
+    Node::column(vec![Node::card(local), Node::card(public), Node::card(outside), Node::card(facts), not_here])
 }
 
 /// The concept: this job with its way.

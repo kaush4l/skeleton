@@ -190,7 +190,7 @@ impl Job for AddressSharing {
 }
 
 fn page(s: &Settings, seen: &Seen) -> Node<Action> {
-    let mut now = vec![Node::heading("Sharing now")];
+    let mut now = vec![Node::anchor("masquerade"), Node::heading("Sharing now")];
     if seen.sharing.is_empty() {
         now.push(Node::row(vec![
             Node::badge("nobody shares", Status::Warning),
@@ -257,15 +257,19 @@ fn page(s: &Settings, seen: &Seen) -> Node<Action> {
         Node::Table { columns, rows },
         Node::muted("Linux's own numbers (read only; wick does not change them). Too short, and calls and games drop while quiet."),
     ];
-    let not_here = vec![
-        Node::heading("Not here"),
-        Node::body(
+    let not_here = Node::not_here(&[
+        (
+            "helpers",
             "VPN passthrough: no helpers are loaded, so IPsec (ESP, IKE) and WireGuard pass as they are. A PPTP helper is not planned: PPTP's encryption is broken.",
         ),
-        Node::body("One-to-one NAT (a whole outside address for one device): later."),
-        Node::body("IPv6 is never shared this way: every IPv6 device has its own address."),
-    ];
-    Node::column(vec![Node::card(now), Node::card(behaviour), Node::card(not_here)])
+        ("one-to-one", "One-to-one NAT (a whole outside address for one device): later."),
+        (
+            "snat",
+            "Hand-written address rewriting rules (LuCI's NAT Rules, SNAT): not offered. Sharing the uplink's address, shown above, is the one rule; a door to a home device is door forwarding's.",
+        ),
+        ("ipv6", "IPv6 is never shared this way: every IPv6 device has its own address."),
+    ]);
+    Node::column(vec![Node::card(now), Node::card(behaviour), not_here])
 }
 
 /// Who shares what, from the running ruleset's masquerade rules.

@@ -645,7 +645,12 @@ fn draw_page(s: &Settings, seen: &Seen) -> Node<Action> {
         vec![Node::body("Downloads"), Node::muted("ingress rate"), Node::body(speed(applied.download))],
     ];
     let columns = vec![ColumnName::new("what", "setting"), ColumnName::new("expert term", "term"), ColumnName::new("now", "value")];
-    let mut now = vec![Node::heading("The line now"), Node::Table { columns, rows }, Node::muted(format!("Read from: {}.", seen.source))];
+    let mut now = vec![
+        Node::anchor("line"),
+        Node::heading("The line now"),
+        Node::Table { columns, rows },
+        Node::muted(format!("Read from: {}.", seen.source)),
+    ];
     for note in &seen.notes {
         now.push(Node::row(vec![Node::badge("could not read", Status::Warning), Node::body(note.clone())]));
     }
@@ -666,7 +671,17 @@ fn draw_page(s: &Settings, seen: &Seen) -> Node<Action> {
         Node::Table { columns: vec![ColumnName::new("module", "kernel module"), ColumnName::new("here", "modinfo")], rows: modules },
         Node::link("Measure the line first: find a problem", Action::open("diagnostics")),
     ];
-    Node::column(vec![Node::card(now), Node::card(kernel)])
+    let not_here = Node::not_here(&[
+        (
+            "per-device",
+            "A speed limit for one device (LuCI's QoS over nftables): not built. CAKE already shares the line fairly between devices (its per-host fairness), which is what most people want from it.",
+        ),
+        (
+            "priorities",
+            "Hand-made priority classes by port or address (the older QoS pages): not built. Smart queueing keeps calls and games smooth without them; a wrong class can starve everything else.",
+        ),
+    ]);
+    Node::column(vec![Node::card(now), Node::card(kernel), not_here])
 }
 
 /// The concept: this job with its ways, best first. CAKE is adopted when

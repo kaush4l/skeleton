@@ -443,6 +443,7 @@ fn page(s: &Settings, seen: &Seen) -> Node<Action> {
         ColumnName::new("whose", "owner"),
     ];
     let mut now = vec![
+        Node::anchor("by-device"),
         Node::heading("Road rules now, in the order they are read"),
         Node::Table { columns, rows },
         Node::muted(format!("wick's rules use numbers {} to {}; every other rule is shown and never changed.", wick.start(), wick.end())),

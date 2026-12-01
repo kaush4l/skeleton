@@ -198,7 +198,7 @@ pub fn links_from(stats: &[LinkStats]) -> Vec<LinkUse> {
 }
 
 fn page(s: &Settings, seen: &Seen) -> Node<Action> {
-    let mut links = vec![Node::heading("Each connection, since it came up")];
+    let mut links = vec![Node::anchor("now"), Node::anchor("connections"), Node::heading("Each connection, since it came up")];
     let rows = seen
         .links
         .iter()
@@ -223,7 +223,7 @@ fn page(s: &Settings, seen: &Seen) -> Node<Action> {
     for note in &seen.notes {
         links.push(Node::row(vec![Node::badge("could not read", Status::Warning), Node::body(note.clone())]));
     }
-    let mut devices = vec![Node::heading("Each device")];
+    let mut devices = vec![Node::anchor("per-device"), Node::heading("Each device")];
     match (s.count_devices, seen.counting) {
         (false, false) => devices
             .push(Node::muted("Not counted. Turn on \"Count each device\" to keep one counter per device, in the router's memory only.")),
@@ -260,7 +260,9 @@ fn page(s: &Settings, seen: &Seen) -> Node<Action> {
     devices.push(Node::link("See every device and its name", Action::open("devices")));
     let later = vec![
         Node::heading("Not yet"),
-        Node::body("History by day and month, and a period that starts on a chosen day: later (it needs schedules, and wick keeps nothing on disk today)."),
+        Node::anchor("history"),
+        Node::anchor("settings"),
+        Node::body("History by day and month, and a period that starts on a chosen day: later (wick keeps nothing on disk for it today; per-device history is personal data)."),
         Node::body("Per-connection-flow counting (the nlbwmon model) and the live rate: later."),
     ];
     Node::column(vec![Node::card(links), Node::card(devices), Node::card(later)])

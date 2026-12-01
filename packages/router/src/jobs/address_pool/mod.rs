@@ -367,7 +367,7 @@ fn draw_page(s: &Settings, seen: &Seen) -> Node<Action> {
         now.push(Node::row(vec![Node::badge("could not read", Status::Warning), Node::body(note.clone())]));
     }
     now.push(Node::link("See every device and its address", Action::open("devices")));
-    let mut fixed = vec![Node::heading("Fixed addresses")];
+    let mut fixed = vec![Node::anchor("fixed"), Node::heading("Fixed addresses")];
     if s.fixed.is_empty() {
         fixed.push(Node::muted("None yet. Every device gets whatever address is free."));
     } else {

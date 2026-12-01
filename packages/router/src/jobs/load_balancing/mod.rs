@@ -361,6 +361,8 @@ fn page(s: &Settings, seen: &Seen) -> Node<Action> {
         ColumnName::new("internet", "probe"),
     ];
     let mut now = vec![
+        Node::anchor("uplinks"),
+        Node::anchor("status"),
         Node::heading("The uplinks"),
         Node::Table { columns, rows },
         Node::body(format!("Carrying the traffic now: {}.", carrying.unwrap_or_else(|| "nothing (no road to the internet)".into()))),
@@ -369,7 +371,7 @@ fn page(s: &Settings, seen: &Seen) -> Node<Action> {
     for note in &seen.notes {
         now.push(Node::row(vec![Node::badge("note", Status::Warning), Node::body(note.clone())]));
     }
-    let mut how = vec![Node::heading("How traffic is spread")];
+    let mut how = vec![Node::anchor("policy"), Node::anchor("rules"), Node::heading("How traffic is spread")];
     match (&seen.shared, s.share) {
         (Some(road), _) => {
             let parts: Vec<String> = road.hops.iter().map(|h| format!("{} via {} (weight {})", h.interface, h.gateway, h.weight)).collect();

@@ -560,7 +560,7 @@ pub fn notice(old: &Settings, new: &Settings) -> String {
 // ---------------------------------------------------------------------------
 
 fn page(s: &Settings, seen: &Seen) -> Node<Action> {
-    let mut card = vec![Node::heading("On the air now")];
+    let mut card = vec![Node::anchor("radio"), Node::heading("On the air now")];
     match &seen.on_air {
         Some(on_air) => {
             card.push(Node::badge("on the air", Status::Ok));
@@ -585,7 +585,7 @@ fn page(s: &Settings, seen: &Seen) -> Node<Action> {
     for note in &seen.notes {
         card.push(Node::row(vec![Node::badge("could not read", Status::Warning), Node::body(note.clone())]));
     }
-    let mut settings_card = vec![Node::heading("Settings")];
+    let mut settings_card = vec![Node::anchor("network"), Node::anchor("advanced"), Node::heading("Settings")];
     settings_card.push(facts_table(&[
         ("Network name", "SSID", s.name.as_str().to_string()),
         ("Password", "passphrase", if s.password.is_empty() { "not known to wickd".into() } else { "set (never shown)".into() }),
@@ -600,7 +600,21 @@ fn page(s: &Settings, seen: &Seen) -> Node<Action> {
             Node::body("This channel is shared with radar: after a restart the radio waits at least a minute before sending."),
         ]));
     }
-    Node::column(vec![Node::card(card), Node::card(settings_card)])
+    let not_here = Node::not_here(&[
+        (
+            "who-may-join",
+            "A list of which devices may join (MAC filter): not offered. A hardware address is sent in the clear and easy to copy, so it keeps nobody out; the password (WPA2/WPA3) is the lock. Access rules can keep one device off the internet.",
+        ),
+        (
+            "roaming",
+            "Handing devices between several access points (802.11r/k/v, usteer, DAWN): not built; the board has one access point.",
+        ),
+        (
+            "scan",
+            "A survey of the other networks around (channel analysis): not built; the radio is busy being the access point.",
+        ),
+    ]);
+    Node::column(vec![Node::card(card), Node::card(settings_card), not_here])
 }
 
 fn facts_table(rows: &[(&str, &str, String)]) -> Node<Action> {

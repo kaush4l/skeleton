@@ -264,7 +264,7 @@ pub fn notices(s: &Settings, seen: &Seen) -> Vec<String> {
 }
 
 fn page(s: &Settings, seen: &Seen) -> Node<Action> {
-    let mut rules = vec![Node::heading("Devices off the internet")];
+    let mut rules = vec![Node::anchor("block-device"), Node::heading("Devices off the internet")];
     if s.rules.is_empty() {
         rules.push(Node::muted("None: every device may use the internet at any time."));
     } else {

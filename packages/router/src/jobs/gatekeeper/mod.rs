@@ -606,11 +606,21 @@ fn page(s: &Settings, seen: &Seen) -> Node<Action> {
     let mut cards = vec![status_card(s, seen), zones_card(s, seen), doors_card(s, seen)];
     cards.push(foreign_card(seen));
     cards.push(live_card(seen));
+    cards.push(Node::not_here(&[
+        (
+            "ip-sets",
+            "Named lists of addresses for rules to use (LuCI's IP Sets): not offered. A rule here names zones and doors; one device is the access rules' work.",
+        ),
+        (
+            "shields",
+            "Dropping packets whose source address cannot be from the network they came in on (BCP 38, RFC 2827): the kernel's reverse-path filter (rp_filter) does this; the road rules page reads it and says when it matters. It is not changed here.",
+        ),
+    ]));
     Node::column(cards)
 }
 
 fn status_card(s: &Settings, seen: &Seen) -> Node<Action> {
-    let mut card = vec![Node::heading("Is the gatekeeper on?")];
+    let mut card = vec![Node::anchor("policy"), Node::heading("Is the gatekeeper on?")];
     let (word, status) = match (s.on, seen.running) {
         (true, true) => ("on, and its rules are loaded", Status::Ok),
         (true, false) => ("on in the settings, but its rules are not loaded", Status::Warning),
@@ -693,7 +703,7 @@ fn zones_card(s: &Settings, seen: &Seen) -> Node<Action> {
         ColumnName::new("may reach the router", "input"),
         ColumnName::new("may go on to", "forward"),
     ];
-    let mut card = vec![Node::heading("Zones"), Node::Table { columns, rows }];
+    let mut card = vec![Node::anchor("zones"), Node::heading("Zones"), Node::Table { columns, rows }];
     let unzoned: Vec<String> = seen
         .interfaces
         .iter()
@@ -720,7 +730,7 @@ fn zones_card(s: &Settings, seen: &Seen) -> Node<Action> {
 }
 
 fn doors_card(s: &Settings, seen: &Seen) -> Node<Action> {
-    let mut card = vec![Node::heading("Doors")];
+    let mut card = vec![Node::anchor("rules"), Node::heading("Doors")];
     let opened =
         if s.open_doors.is_empty() { "none".to_string() } else { s.open_doors.iter().map(OpenDoor::line).collect::<Vec<_>>().join(", ") };
     card.push(Node::body(format!("Open to the internet: {opened}.")));
@@ -790,7 +800,7 @@ fn foreign_card(seen: &Seen) -> Node<Action> {
 }
 
 fn live_card(seen: &Seen) -> Node<Action> {
-    let mut card = vec![Node::heading("The gatekeeper's own rules, as they run")];
+    let mut card = vec![Node::anchor("live"), Node::heading("The gatekeeper's own rules, as they run")];
     let rules: Vec<String> = seen
         .ruleset
         .iter()

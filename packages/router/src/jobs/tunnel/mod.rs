@@ -200,6 +200,7 @@ fn page(seen: &Seen) -> Node<Action> {
     let rows = rows.into_iter().map(|(plain, expert, value)| vec![Node::body(plain), Node::muted(expert), Node::body(value)]).collect();
     let columns = vec![ColumnName::new("what", "setting"), ColumnName::new("expert term", "term"), ColumnName::new("now", "value")];
     let mut now = vec![
+        Node::anchor("status"),
         Node::heading("The tunnel now"),
         Node::row(vec![Node::badge(badge, status), Node::body(seen.kind.clone())]),
         Node::Table { columns, rows },
@@ -212,7 +213,7 @@ fn page(seen: &Seen) -> Node<Action> {
     for note in &seen.notes {
         now.push(Node::row(vec![Node::badge("note", Status::Warning), Node::body(note.clone())]));
     }
-    let mut peers = vec![Node::heading("The other ends")];
+    let mut peers = vec![Node::anchor("wireguard"), Node::heading("The other ends")];
     if seen.peers.is_empty() {
         peers.push(Node::muted("None yet."));
     } else {
@@ -237,13 +238,20 @@ fn page(seen: &Seen) -> Node<Action> {
     }
     carries.extend(seen.carries.iter().map(|c| Node::body(c.clone())));
     carries.push(Node::muted(
-        "Which home devices the other ends may reach, and the tunnel's port on the uplink, are the gatekeeper's to decide (not built yet).",
+        "Which home devices the other ends may reach, and the tunnel's port on the uplink, are the gatekeeper's to decide: it puts wg interfaces in the tunnel zone and opens the listen port it finds.",
     ));
     Node::column(vec![
         Node::card(now),
         Node::card(peers),
         Node::card(carries),
-        Node::card(vec![Node::link("The road rules (send one device through the tunnel)", Action::open("road-rules"))]),
+        Node::card(vec![
+            Node::link("The road rules (send one device through the tunnel)", Action::open("road-rules")),
+            Node::link("The gatekeeper (the tunnel zone and its door)", Action::open("gatekeeper")),
+        ]),
+        Node::not_here(&[(
+            "openvpn",
+            "OpenVPN: not planned as a way. WireGuard and Tailscale do the same job with less code and better defaults; openvpn is not on the board.",
+        )]),
     ])
 }
 

@@ -643,8 +643,12 @@ fn draw_page(s: &Settings, seen: &Seen) -> Node<Action> {
         vec![Node::body("Local domain"), Node::muted("local zone"), Node::body(s.domain().to_string())],
     ];
     let columns = vec![ColumnName::new("what", "setting"), ColumnName::new("expert term", "term"), ColumnName::new("now", "value")];
-    let mut now =
-        vec![Node::heading("Name lookup now"), Node::Table { columns, rows }, Node::muted(format!("Read from: {}.", seen.source))];
+    let mut now = vec![
+        Node::anchor("upstream"),
+        Node::heading("Name lookup now"),
+        Node::Table { columns, rows },
+        Node::muted(format!("Read from: {}.", seen.source)),
+    ];
     for note in &seen.notes {
         now.push(Node::row(vec![Node::badge("could not read", Status::Warning), Node::body(note.clone())]));
     }

@@ -288,12 +288,16 @@ fn draw_page(s: &Settings, seen: &Seen) -> Node<Action> {
         })
         .collect();
     let columns = vec![ColumnName::new("what", "check"), ColumnName::new("found", "status"), ColumnName::new("what it means", "finding")];
-    let mut doctor =
-        vec![Node::heading("Network doctor"), Node::Table { columns, rows }, Node::muted(format!("Read from: {}.", seen.source))];
+    let mut doctor = vec![
+        Node::anchor("doctor"),
+        Node::heading("Network doctor"),
+        Node::Table { columns, rows },
+        Node::muted(format!("Read from: {}.", seen.source)),
+    ];
     for note in &seen.notes {
         doctor.push(Node::row(vec![Node::badge("could not read", Status::Warning), Node::body(note.clone())]));
     }
-    let mut tool = vec![Node::heading("Tool")];
+    let mut tool = vec![Node::anchor("ping"), Node::heading("Tool")];
     match (&seen.ran, s.tool) {
         (_, Tool::None) => tool.push(Node::muted("No tool chosen: only the doctor runs. Choose one below, with a place to test.")),
         (Some(ran), _) => {
@@ -309,7 +313,11 @@ fn draw_page(s: &Settings, seen: &Seen) -> Node<Action> {
         (None, _) => tool.push(Node::muted("The tool has not run yet.")),
     }
     tool.push(Node::link("Name lookup settings", Action::open("name-lookup")));
-    Node::column(vec![Node::card(doctor), Node::card(tool)])
+    let not_here = Node::not_here(&[(
+        "speed",
+        "A speed test: not built. It would send tens of megabytes to a stranger's server, on a metered or hotel line too; the traffic shaping page asks for the line's speed instead.",
+    )]);
+    Node::column(vec![Node::card(doctor), Node::card(tool), not_here])
 }
 
 /// The concept: this job with its way.

@@ -282,6 +282,10 @@ fn page(s: &Settings, seen: &Seen) -> Node<Action> {
             Node::link("Who is connected (devices)", Action::open("devices")),
             Node::link("IPv6 at home (next-generation addresses)", Action::open("ipv6")),
         ]),
+        Node::not_here(&[(
+            "vlans",
+            "Splitting ports into separate networks (VLANs, a switch's port groups): not built. The board has no built-in switch; each network here is its own bridge, and a second one is the guest network.",
+        )]),
     ])
 }
 

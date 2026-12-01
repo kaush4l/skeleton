@@ -362,6 +362,7 @@ fn page(s: &Settings, seen: &Seen) -> Node<Action> {
         )
     };
     let upstream = vec![
+        Node::anchor("uplink-v6"),
         Node::heading("IPv6 from the uplink"),
         Node::row(vec![Node::badge(if seen.has_upstream() { "has IPv6" } else { "no IPv6" }, Status::Neutral), Node::body(uplink_says)]),
     ];
