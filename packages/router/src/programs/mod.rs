@@ -18,6 +18,8 @@
 //!   names). Text.
 //! - [`dnsmasq_build`]: `dnsmasq --version`: its version and what it was
 //!   built with (DNSSEC). Text.
+//! - [`dnsmasq_conf`]: not a reader: the checker the tests run over every
+//!   file wick writes for NetworkManager's dnsmasq, one network at a time.
 //! - [`hostname`]: the router's own name (`/etc/hostname`), which no job
 //!   may give a device.
 //! - [`wpa`]: not a reader: the Wi-Fi password (WPA passphrase) type every
@@ -57,6 +59,7 @@ pub mod curl;
 pub mod date;
 pub mod dnsmasq;
 pub mod dnsmasq_build;
+pub mod dnsmasq_conf;
 pub mod hostapd;
 pub mod hostname;
 pub mod ip;

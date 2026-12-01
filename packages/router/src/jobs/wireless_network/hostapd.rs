@@ -1455,6 +1455,41 @@ mod tests {
         assert!(refused.problems().iter().any(|p| p.says.contains("cannot send a second network name")));
     }
 
+    /// Every hostapd file this way writes is one hostapd takes line for
+    /// line, and reads back into the settings it was written from: home
+    /// password (WPA2/WPA3), WPA3 only with 802.11r, Enterprise with two
+    /// servers and accounting, and a guest network beside the home one.
+    #[test]
+    fn every_hostapd_file_written_is_taken_line_for_line_and_reads_back_into_its_settings() {
+        let enterprise = [
+            ("security", "enterprise"),
+            ("radius_server", "192.168.1.10"),
+            ("radius_secret", "a-long-shared-secret-0123"),
+            ("radius_backup_server", "192.168.1.11"),
+            ("radius_accounting", "on"),
+        ];
+        let cases: Vec<(Concept, Vec<(&str, &str)>)> = vec![
+            (adopted(), vec![("channel", "36")]),
+            (adopted(), vec![("fast_roaming", "on"), ("neighbour_report", "on"), ("transition_help", "on")]),
+            (adopted(), enterprise.to_vec()),
+            (adopted_with(&with_guest_parts()), GUEST_ON.to_vec()),
+        ];
+        for (concept, typed) in cases {
+            let proposal = propose(&concept, &typed);
+            assert!(proposal.is_ready(), "{typed:?}: {:?}", proposal.problems());
+            let file = written_file(&proposal);
+            assert_eq!(crate::programs::hostapd::file_problems(&file), Vec::<String>::new(), "{typed:?}");
+            let (back, _) = from_file(&file, "wlp3s0");
+            let file_json: serde_json::Value = serde_json::from_str(proposal.settings()).unwrap_or_else(|e| panic!("{e}"));
+            let mut wanted: Settings = serde_json::from_value(file_json["settings"].clone()).unwrap_or_else(|e| panic!("{e}"));
+            if wanted.security == Security::Enterprise {
+                // With Enterprise the file holds no home password: the settings keep the old one.
+                wanted.password = back.password.clone();
+            }
+            assert_eq!(back, Settings { survey: false, most_power_dbm: wanted.most_power_dbm, ..wanted }, "{typed:?}");
+        }
+    }
+
     #[test]
     fn a_running_guest_network_is_adopted_and_plans_nothing() {
         let concept = adopted_with(&with_guest_parts());
