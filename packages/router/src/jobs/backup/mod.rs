@@ -500,7 +500,7 @@ impl Job for Backup {
                 "pasted",
                 "Paste a backup",
                 "backup text: ASCII-armoured OpenPGP or plain JSON (not stored)",
-                "To bring back a copy you kept off the router: paste its whole text here, give it a name above, and choose \"Add the backup pasted below\". It is then kept with the others, ready to open.",
+                "To bring back a copy you kept off the router: paste its whole text here, give it a name above, and choose \"Add the backup pasted below\". It is then kept with the others, ready to open. The whole form must fit in the server's request_limit_kib first (64 KiB unless raised in wickd.json); that cuts before the line count or Largest backup does.",
                 FieldKind::Lines { example: "-----BEGIN PGP MESSAGE-----".into(), max_lines: PASTED_LINES_MOST },
                 "",
             ),
@@ -1264,6 +1264,20 @@ mod tests {
         let on_board = crate::simulated::on_the_board(concept());
         assert!(matches!(on_board("copies_kept"), Some(Reading::Count(_))), "{:?}", on_board("copies_kept"));
         assert_eq!(on_board("restores_waiting"), Some(Reading::Count(0)));
+    }
+
+    /// The pages lane's question (b3-pages, need 8): a sealed copy as big as
+    /// "Largest backup" allows is armoured at 64 characters a line, so a
+    /// line limit near the request limit (15,000) would refuse copies this
+    /// job makes. The line count stays wide; the field says what cuts first.
+    #[test]
+    fn the_pasted_field_says_the_request_limit_comes_before_its_line_count() {
+        let largest = usize::try_from(LARGEST_BACKUP.default * 1024).unwrap_or(0);
+        let armoured_lines = largest.div_ceil(3) * 4 / 64;
+        assert!(armoured_lines > 15_000 && PASTED_LINES_MOST > armoured_lines, "{armoured_lines} lines at the default");
+        let fields = Backup.fields(&Settings::default());
+        let pasted = fields.iter().find(|f| f.key == "pasted").map(|f| f.help.clone()).unwrap_or_default();
+        assert!(pasted.contains("request_limit_kib"), "{pasted}");
     }
 
     #[test]

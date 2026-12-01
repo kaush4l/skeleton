@@ -270,7 +270,9 @@ the first and last line of a sealed one; this job's format for a plain
 one) and writes it into the backups folder, where you open it like any
 other. A pasted plain copy is shown on the plan page with every secret as
 `(hidden)`. Its size is limited by "Largest backup" and by the server's
-"Largest request". Expert note: backup text: ASCII-armoured OpenPGP or
+"Largest request" (`request_limit_kib`, 64 KiB unless raised in
+`wickd.json`), which cuts first: a bigger copy needs it raised, for the form
+and for a file alike. Expert note: backup text: ASCII-armoured OpenPGP or
 plain JSON (not stored).
 
 ### Point to this backup
