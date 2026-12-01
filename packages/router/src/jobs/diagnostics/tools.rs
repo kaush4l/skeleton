@@ -61,14 +61,7 @@ impl Way<Diagnostics> for Tools {
     }
 
     fn looks(&self, settings: &Settings, _own: &(), _seen: &Seen, _facts: &()) -> Vec<Look> {
-        let mut looks = vec![
-            iw::devices(),
-            ip::routes_v4(),
-            ip::addresses(),
-            resolvectl::status(),
-            resolvectl::query(DOCTOR_NAME),
-            nmcli::connectivity(),
-        ];
+        let mut looks = doctor_looks();
         looks.extend(tool_look(settings));
         looks
     }
@@ -98,6 +91,13 @@ impl Way<Diagnostics> for Tools {
         // Diagnostics change nothing on the machine; new settings are saved.
         Plan::empty()
     }
+}
+
+/// The network doctor's questions, asked with this way's declaration. The
+/// server's auto check asks the same ones and reads the answers with
+/// [`wifi`], [`road`], [`names`] and [`internet`] (architecture A148).
+pub fn doctor_looks() -> Vec<Look> {
+    vec![iw::devices(), ip::routes_v4(), ip::addresses(), resolvectl::status(), resolvectl::query(DOCTOR_NAME), nmcli::connectivity()]
 }
 
 /// The chosen tool's look, with its bounds from the parameters.
@@ -160,7 +160,7 @@ fn finding(what: &'static str, status: Status, says: impl Into<String>) -> Findi
 /// The most of a network name shown: an SSID is at most 32 bytes.
 const SSID_SHOWN_MOST: usize = 32;
 
-fn wifi(answers: &Answers) -> Finding {
+pub fn wifi(answers: &Answers) -> Finding {
     let Some(text) = answers.text(&iw::devices()) else {
         return finding("The Wi-Fi", Status::Neutral, "iw could not be asked, so the Wi-Fi could not be checked.");
     };
@@ -175,7 +175,7 @@ fn wifi(answers: &Answers) -> Finding {
 }
 
 /// Is there a road out, and is the uplink's address a private one?
-fn road(answers: &Answers) -> Vec<Finding> {
+pub fn road(answers: &Answers) -> Vec<Finding> {
     let routes = answers.text(&ip::routes_v4()).and_then(|t| ip::parse_routes(t, false).ok()).unwrap_or_default();
     let Some(default) = ip::default_route(&routes) else {
         return vec![finding(
@@ -203,7 +203,7 @@ fn road(answers: &Answers) -> Vec<Finding> {
 }
 
 /// Does the router know a name server, and do names answer?
-fn names(answers: &Answers) -> Finding {
+pub fn names(answers: &Answers) -> Finding {
     let servers = answers
         .text(&resolvectl::status())
         .and_then(|t| resolvectl::parse_status(t).ok())
@@ -226,7 +226,7 @@ fn names(answers: &Answers) -> Finding {
 }
 
 /// What NetworkManager's connectivity check last found.
-fn internet(answers: &Answers) -> Finding {
+pub fn internet(answers: &Answers) -> Finding {
     let state = answers.text(&nmcli::connectivity()).map(str::trim).unwrap_or_default();
     match state {
         "full" => finding("The internet", Status::Ok, "NetworkManager reached the internet."),

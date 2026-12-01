@@ -1,8 +1,9 @@
 //! The health tick: wickd's one background job besides the keep tick.
 //!
-//! It sleeps, wakes when the next armed check is due ("Test every" on the
-//! Health checks page, 10 s by default), and then, without holding the
-//! lifecycle (a slow probe must not stall a page):
+//! It sleeps, wakes when the next armed check or the next reading of the
+//! watched numbers is due ("Test every" and "Read the watched numbers
+//! every" on the Health checks page, 10 s and 60 s by default), and then,
+//! without holding the lifecycle (a slow probe must not stall a page):
 //!
 //! 1. reads the armed list (`/var/lib/wick/health/checks.json`) through the
 //!    machine, with the health-checks way's own declaration;
@@ -10,14 +11,25 @@
 //!    itself, `ping`, or `systemctl show -p ActiveState`), each with "Wait for an
 //!    answer" as its time limit;
 //! 3. counts each result with core's up/down rule in the job's
-//!    [`Monitor`], which keeps a small ring of results per check;
-//! 4. writes the latest states to `/var/lib/wick/health/state.json` through
-//!    the machine (what the Health checks page and load balancing read),
-//!    and a journal line whenever a check turns up or down.
+//!    [`Monitor`], which keeps every answer time for the last hour and one
+//!    p99 a minute for the last day;
+//! 4. writes the latest states, with each check's p50, p95 and p99, to
+//!    `/var/lib/wick/health/state.json` through the machine (what the
+//!    Health checks page and load balancing read), and a journal line
+//!    whenever a check turns up or down;
+//! 5. when due, reads the watched numbers ([`drops::WATCHED`]: the uplink's
+//!    Wi-Fi signal and link rate) from the jobs that measure them, by the
+//!    same look their pages use ([`crate::Wick::look_first`], lifecycle not
+//!    held while the machine answers), even when nothing is armed;
+//! 6. writes a journal line for every drop that starts or ends (an outage,
+//!    a slowdown, a speed drop), and, when one starts, has the auto check
+//!    run (`auto_check.rs`), at most once per "Auto check at most once per".
 //!
-//! With nothing armed it reads one small file every "Test every" seconds
-//! and does nothing else (docs/architecture.md A20). The monitor lives in
-//! memory: a restart starts every check afresh at "unknown".
+//! With nothing armed it reads one small file every 10 s, and the watched
+//! numbers once a minute (one look of the uplink job), and does nothing
+//! else. The monitor lives in memory, under its own small lock, never
+//! under the lifecycle: a restart starts every check afresh at "unknown",
+//! and the histories learn again.
 
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
@@ -25,7 +37,9 @@ use std::time::Duration;
 use actix_web::web;
 use wick_core::{Answer, Command, Look};
 use wick_router::jobs::health_checks::{self, native, read_armed, Monitor, ARMED, STATE};
+use wick_router::monitoring::{drops, News};
 
+use crate::auto_check::unix_now;
 use crate::Wick;
 
 /// This file, for the lifecycle view.
@@ -35,45 +49,103 @@ pub const SOURCE: &str = file!();
 /// own default interval, read from its parameter, not typed again here.
 const IDLE_SECONDS: u64 = health_checks::TEST_EVERY.default.unsigned_abs();
 
-/// Sleep, wake when a check is due, test, sleep again: forever.
+/// What one round found: how long to sleep, and why the auto check should
+/// run now, if a drop started.
+pub struct Round {
+    pub sleep: u64,
+    pub auto_check: Option<String>,
+}
+
+/// Sleep, wake when a check or the watched numbers are due, test, sleep
+/// again: forever. When a round asks for the auto check, it runs on the
+/// blocking pool while the tick sleeps on.
 pub async fn health_forever(wick: web::Data<Wick>) {
     let mut wait = IDLE_SECONDS;
     loop {
         actix_web::rt::time::sleep(Duration::from_secs(wait)).await;
         let shared = wick.clone();
-        wait = web::block(move || round(&shared)).await.unwrap_or(IDLE_SECONDS);
+        let round = web::block(move || round(&shared)).await.unwrap_or(Round { sleep: IDLE_SECONDS, auto_check: None });
+        wait = round.sleep;
+        if let Some(why) = round.auto_check {
+            let shared = wick.clone();
+            actix_web::rt::spawn(async move {
+                let _ = web::block(move || crate::auto_check::run_in_server(&shared, &why)).await;
+            });
+        }
     }
 }
 
-/// One round: test what is due, record it, write the states. Returns how
-/// long to sleep until the next check is due.
-pub fn round(wick: &Wick) -> u64 {
+/// One round: test what is due, record it, write the states, read the
+/// watched numbers when due, journal the drops. Returns how long to sleep
+/// until the next thing is due.
+pub fn round(wick: &Wick) -> Round {
     let machine = wick.life().machine();
     let armed = match machine.look(&native::WAY, &Look::file(ARMED)) {
         Answer::Text(text) => read_armed(&text).ok(),
         _ => None,
     };
-    let Some(armed) = armed else { return IDLE_SECONDS };
-    let now = wick.now().as_secs();
-    let due = monitor(wick).due(&armed, now);
-    if due.is_empty() {
-        return monitor(wick).sleep_for(now, armed.every_seconds);
+    let (now, unix) = (wick.now().as_secs(), unix_now());
+    let mut sleep = IDLE_SECONDS;
+    if let Some(armed) = &armed {
+        let due = monitor(wick).due(armed, now, unix);
+        for check in &due {
+            let answer = machine.look(&native::WAY, &native::probe_look(check, armed.wait_seconds));
+            let sample = native::sample(check, &answer, &health_checks::utc_now());
+            let turned = monitor(wick).record(armed, check, sample, unix_now());
+            if let Some(turned) = turned {
+                let word = health_checks::verdict_word(turned.verdict);
+                wick.note(&format!("health check {}: {word} ({})", turned.check, turned.says));
+            }
+        }
+        if !due.is_empty() {
+            let state = monitor(wick).state(armed, &health_checks::utc_now());
+            let text = serde_json::to_string_pretty(&state).unwrap_or_default() + "\n";
+            if let Err(why) = machine.run(&native::WAY, &Command::write_file(STATE, text)) {
+                wick.note(&format!("the health results could not be written: {why}"));
+            }
+        }
+        sleep = monitor(wick).sleep_for(wick.now().as_secs(), armed.every_seconds);
     }
-    for check in &due {
-        let answer = machine.look(&native::WAY, &native::probe_look(check, armed.wait_seconds));
-        let sample = native::sample(check, &answer, &health_checks::utc_now());
-        let turned = monitor(wick).record(&armed, check, sample);
-        if let Some(turned) = turned {
-            let word = health_checks::verdict_word(turned.verdict);
-            wick.note(&format!("health check {}: {word} ({})", turned.check, turned.says));
+    let rules = armed.as_ref().map(health_checks::Armed::rules).unwrap_or_default();
+    if monitor(wick).sample_due(now) {
+        sample(wick, &rules, now, unix);
+    }
+    sleep = sleep.min(monitor(wick).sample_sleep(wick.now().as_secs()));
+    let news = monitor(wick).take_news();
+    let mut why = None;
+    for line in &news {
+        wick.note(&news_line(line));
+        if let (News::Started(event), None) = (line, &why) {
+            why = Some(format!("the monitor saw {} of {}", event.kind.with_article(), event.what));
         }
     }
-    let state = monitor(wick).state(&armed, &health_checks::utc_now());
-    let text = serde_json::to_string_pretty(&state).unwrap_or_default() + "\n";
-    if let Err(why) = machine.run(&native::WAY, &Command::write_file(STATE, text)) {
-        wick.note(&format!("the health results could not be written: {why}"));
+    let auto_check = why.filter(|_| monitor(wick).auto_check_due(now));
+    Round { sleep, auto_check }
+}
+
+/// Read the watched numbers: look at each job that measures one (outside
+/// the lifecycle), take its numbers from that look, and count them.
+fn sample(wick: &Wick, rules: &drops::Rules, now: u64, unix: u64) {
+    for job in drops::watched_jobs() {
+        wick.look_first(job);
+        let metrics = wick.life().concept(job).map(|c| c.metrics()).unwrap_or_default();
+        monitor(wick).record_numbers(rules, now, unix, job, &metrics);
     }
-    monitor(wick).sleep_for(wick.now().as_secs(), armed.every_seconds)
+}
+
+/// The journal's line for a drop that started or ended.
+fn news_line(news: &News) -> String {
+    let time = |at: u64| wick_router::journal::utc_timestamp(std::time::UNIX_EPOCH + Duration::from_secs(at));
+    match news {
+        News::Started(e) => format!("health monitor: {} of {} started at {}: {}", e.kind.word(), e.what, time(e.started), e.says),
+        News::Ended(e) => format!(
+            "health monitor: {} of {} ended at {}, after {}",
+            e.kind.word(),
+            e.what,
+            time(e.ended.unwrap_or(e.started)),
+            drops::duration_words(e.lasted(e.started))
+        ),
+    }
 }
 
 fn monitor(wick: &Wick) -> MutexGuard<'_, Monitor> {
@@ -83,4 +155,44 @@ fn monitor(wick: &Wick) -> MutexGuard<'_, Monitor> {
 /// A fresh monitor for the server to hold.
 pub fn new_monitor() -> Mutex<Monitor> {
     Mutex::new(Monitor::new())
+}
+
+/// `--dev` only, and never in the board's build: a made-up bad stretch, so
+/// the timeline, the pictures and the auto check can be seen on the
+/// simulated machine, whose recordings never change. Two hours of readings
+/// of a made-up check (`simulated-router`) and of the uplink's numbers go
+/// through the monitor's real rules: an outage 40 minutes ago, a slowdown
+/// 25 minutes ago, a signal and link rate drop 15 minutes ago. Every name
+/// and word says "simulated".
+#[cfg(any(feature = "simulated", not(target_env = "musl")))]
+pub fn pretend_bad_stretch(wick: &Wick) {
+    use wick_core::metric::Reading;
+    use wick_core::Metric;
+    let Ok(check) = health_checks::parse_check("simulated-router ping 192.168.8.1") else { return };
+    let settings = health_checks::Settings { checks: vec![check], ..health_checks::Settings::default() };
+    let armed = health_checks::Armed::from_settings(&settings);
+    let rules = armed.rules();
+    let end = unix_now();
+    let start = end - 2 * 3_600;
+    let mut monitor = monitor(wick);
+    for at in (start..end).step_by(10) {
+        let ago = end - at;
+        let ms = match ago {
+            2_400..=2_430 => None,
+            1_140..=1_500 => Some(400 + ago % 7),
+            _ => Some(12 + ago % 5),
+        };
+        for due in monitor.due(&armed, at, at) {
+            let says = ms.map_or("simulated: no answer".to_string(), |ms| format!("simulated: {ms} ms"));
+            monitor.record(&armed, &due, health_checks::Sample { at: String::new(), passed: ms.is_some(), ms, says }, at);
+        }
+        if ago.is_multiple_of(60) {
+            let (dbm, rate) = if (540..=900).contains(&ago) { (-80, 54_000_000) } else { (-63, 270_000_000) };
+            let numbers = [
+                Metric::new("uplink_signal", "Signal from the network (simulated)", "RSSI", Reading::Dbm(dbm)),
+                Metric::new("uplink_rate", "Link rate from the network (simulated)", "rx bitrate", Reading::BitsPerSecond(rate)),
+            ];
+            monitor.record_numbers(&rules, 0, at, drops::WATCHED[0].job, &numbers);
+        }
+    }
 }
