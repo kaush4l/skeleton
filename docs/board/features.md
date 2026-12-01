@@ -7,7 +7,7 @@ This page is the catalogue. One row is one thing a person would look for on a ro
 words, with the name other products give it. It was written by the planner on 2026-12-01 against
 `dev/firmware` at `2ee50c7` (29 jobs, 41 ways), and corrected the same day at `8437f28` with what
 round 4's eight departments found, what the architect designed and what the owner's bar adds.
-It was brought up to date at `2aed58c`, after fifteen lanes of fixes merged: what they built
+It was brought up to date at `16ff8a0`, after sixteen lanes of fixes merged: what they built
 reads "built, in Testing", and every reference on the page was checked again. The same day the
 owner put storage and hosting in scope (decision A164): section 13 grew for it. The board
 ([README.md](README.md)) holds the tickets named here.
@@ -24,7 +24,7 @@ owner put storage and hosting in scope (decision A164): section 13 grew for it. 
 
 | State | Meaning |
 |---|---|
-| **built** | wickd serves it and tests cover it. Checked for this page: the section or field is on the page the running program draws (last on the build that has `wickd install`, `c74dc8f`) |
+| **built** | wickd serves it and tests cover it. Checked for this page: the section or field is on the page the running program draws (last on a build of `16ff8a0`) |
 | **partly** | It is there, but a part a person would count on is missing. The row says which |
 | **missing** | Not built. No decision says it never will be |
 | **not planned** | The project decided against it; the row gives the reason and where it was decided |
@@ -182,7 +182,7 @@ home with its own address range, kept apart from the first.
 | 5.15 | Other kinds of records | CNAME, MX, SRV, TXT | **built** `name-lookup › records` (`records`), in Testing: lines for names in the local domain, 64 at most | T3 | F-18 | a CNAME points only at a local name; the helper's checker knows the four options |
 | 5.16 | A log of the questions asked | query log | **missing** `name-lookup › log`: it is personal data about everyone at home; not decided | T2 | F-33 | |
 | 5.17 | The router finds every answer itself | recursive resolver (Unbound) | **missing** | T3 | F-19 | |
-| 5.18 | A public name that follows my home | dynamic DNS (DDNS) | **built** `hosting › public-name` (`provider`, `update_address`, `ipv6_record`), in Testing: DuckDNS, deSEC, any dyndns2 server, or an update address of the owner's own over HTTPS; an IPv6 record as a second request over IPv6 | T2 | F-20 | Cloudflare is not built (F-93); an address cannot be written into the request yet (K-72); read in the code for this page, because no build with the links lane was at hand |
+| 5.18 | A public name that follows my home | dynamic DNS (DDNS) | **built** `hosting › public-name` (`provider`, `update_server`, `update_address`, `ipv6_record`), in Testing: DuckDNS, deSEC, any dyndns2 server, or an update address of the owner's own over HTTPS; an IPv6 record as a second request over IPv6 | T2 | F-20 | Cloudflare is not built (F-93); an address cannot be written into the request yet (K-72) |
 | 5.19 | The right time on the router | NTP client, time zone | **built** `system › clock` | T1 | | |
 | 5.20 | The router gives the time to the home | NTP server (chrony) | **built** `time-server › server` | T2 | | needs chrony installed |
 | 5.21 | The new long addresses at home | IPv6: SLAAC, DHCPv6, ULA | **built** `ipv6 › settings` (`enabled`, `dhcpv6`, `local_prefix`) | T2 | | on the first home network only (3.17) |
@@ -300,7 +300,7 @@ Pi-hole and AdGuard Home.
 | 8.20 | Ads inside pages and videos removed | HTTPS filtering proxy (Privoxy) | **not planned**: a proxy is blind to HTTPS unless it breaks it | T3 | | |
 | 8.21 | Known-bad addresses turned away, not only names | IP blocklists (banIP, pfBlockerNG) | **built** `gatekeeper › known-lists` | T2 | | |
 | 8.22 | Fixes for the router's own programs | package updates | **built** `software › updates` | T1 | | signatures are always required |
-| 8.23 | Security fixes that install by themselves | unattended upgrades | **built** `software › updates` (`security_by_itself`), in Testing: a switch, adopted from the machine at first start; turning it on without its package says how to install the package | T1 | F-35 | read in the code for this page, because no build with the links lane was at hand |
+| 8.23 | Security fixes that install by themselves | unattended upgrades | **built** `software › updates` (`security_by_itself`), in Testing: a switch, adopted from the machine at first start; turning it on without its package says how to install the package | T1 | F-35 | the switch never runs an upgrade itself: it writes the system's own switch file (decision A172) |
 | 8.24 | Watch for attacks inside the traffic | IDS, IPS (Snort, Suricata) | **missing** | T3 | F-36 | |
 | 8.25 | Be told when a new device joins | new-device alert | **missing** | T2 | F-46 | |
 
@@ -380,7 +380,7 @@ person, or a program, work out why.
 | 11.1 | One page that says how the router is | status page, dashboard | **built** `/` | T1 | | |
 | 11.2 | Numbers now on every page | metrics | **built** `uplink › page-metrics` | T2 | | every job page has the card: 162 numbers over 29 jobs; an unread number says why, never zero |
 | 11.3 | Every job, option and number in one list | — | **built** `/concepts` | T2 | | |
-| 11.4 | Who is connected, how, and how strong | client list | **built** `devices › list`, `devices › details` | T1 |  | the table breaks a value one character to a line at a desk (UX-3) |
+| 11.4 | Who is connected, how, and how strong | client list | **built** `devices › list`, `devices › details` | T1 |  | a value no longer breaks one character to a line at a desk (UX-3, in Testing) |
 | 11.5 | The live speed of each connection | realtime graphs | **built** `/graphs` | T2 | | reloads itself; keeps 60 readings, only while watched |
 | 11.6 | Who used how much | per-device traffic (nlbwmon) | **built** `usage › per-device` | T2 | | off until turned on |
 | 11.7 | Open conversations, and how full the table is | conntrack | **built** `usage › conntrack` | T3 | | the list is off until turned on: it is personal data |
@@ -398,7 +398,7 @@ person, or a program, work out why.
 | # | Feature | Others call it | Where wick stands | Tier | Ticket | Note |
 |---|---|---|---|---|---|---|
 | 11.20 | Outages, slowdowns and speed drops on a timeline | — | **built** `health-checks › how-it-has-been` (`lossy_percent`), in Testing: a link that loses a tenth of its tests or more is told as slow or lossy | T2 | NET-3 | the last 24 hours; on the Status page too; loss has no lane of its own on the timeline yet (K-59) |
-| 11.21 | Usual and slow answer times of each check | latency percentiles: p50, p95, p99 | **built** `health-checks › history` | T3 |  | an hour of every answer, a day of one p99 a minute; the pictures have no scale, no time marks and no legend (UX-9) |
+| 11.21 | Usual and slow answer times of each check | latency percentiles: p50, p95, p99 | **built** `health-checks › history` | T3 |  | an hour of every answer, a day of one p99 a minute; the pictures now have a scale, time marks and named lines (UX-9, in Testing) |
 | 11.22 | Traffic by month | vnstat, ttraff | **built** `usage › history` | T2 | | per connection, 13 months |
 | 11.23 | Traffic by hour and day, and history that outlives a restart | long-term graphs (collectd) | **missing**: the monitor's histories live in memory and start again with wickd; the design keeps long history off the router, in the owner's own tool | T2 | F-51 |  |
 | 11.24 | Each device's use over time | per-client history | **missing** | T2 | F-47 | architecture O4 leans to nft counters; the owner decides whether it may be kept (OW-17) |
@@ -530,9 +530,9 @@ Nothing here is built before that study and the owner's answers to it (the board
 | 14.11 | An AI agent may drive the router, within limits | MCP | **partly** `/mcp`, `admin-access › tokens`: an agent that may apply can still turn a list off with no approval; blocking or allowing a name now waits for the owner | T3 | SEC-1 | seven tools; a token has a scope; who is at home is shown to an agent only with the owner's word, and no token can be given that word yet (K-58, the joins lane); a change to the SSH keys now waits for the owner (SEC-3, in Testing) |
 | 14.12 | Agent tokens that run out | token expiry | **missing** | T3 | O10 | "O10 (rest)": waits for a clock the board can trust |
 | 14.13 | The menus I know from DD-WRT or OpenWrt | — | **built** `/old/tabs`, `/old/sidebar` | T2 | | every old item lands on a page, or on one list with the reason |
-| 14.14 | The look I know from DD-WRT or OpenWrt | themes | **built** `system › look` | T2 |  | two skins written from scratch; 9 of 10 page pairs scored 8 or more of 10; two of their colours are below AA contrast (UI-7) |
-| 14.15 | wick's own look: glass, fluid, like a phone's | — | **partly** `system › look`: a real design system under pages that are not composed; the critic gave 5 of 10, then 5.5, with six High tickets | T2 | O5 |  |
-| 14.16 | Works on a phone | responsive pages | **partly** `system › look`: the Simple layout fits a phone; the Tabs and Side menu skins' header controls are 16 to 22 px tall there | T1 | UI-8 | no page is wider than the screen at 375 or 390 px, in the pages measured; closing a help note on a phone breaks its label for a moment (UX-4) |
+| 14.14 | The look I know from DD-WRT or OpenWrt | themes | **built** `system › look` | T2 |  | two skins written from scratch; 9 of 10 page pairs scored 8 or more of 10; their words now read at 4.5 to 1 or better (UI-7, in Testing) |
+| 14.15 | wick's own look: glass, fluid, like a phone's | — | **partly** `system › look`: a real design system under pages that are not composed; the critic gave 5 of 10, then 5.5, with six High tickets | T2 | O5 | the look's third round is merged: job pages are four to eight times shorter, with the state and the form first (UX-1, in part; UX-2 to UX-25, in Testing); the critic scores it again in round 5 |
+| 14.16 | Works on a phone | responsive pages | **built** `system › look`, in Testing: every layout fits a phone, and in both skins every control in the bar is 44 px tall there | T1 | UI-8 | nothing scrolls sideways at 320 px, 390 px or 200 % zoom (UI-20, in Testing); a help note folds in place (UX-4, in Testing); "How a change happens" is cut short in the phone's tab bar (K-73) |
 | 14.17 | Light and dark | theme | **built** `system › look` | T1 | | |
 | 14.18 | Help beside every option; a chapter per job; a glossary | documentation | **built** `/guide`, in Testing: the gatekeeper chapter's two defaults are mended, and every chapter names the numbers its job reports | T1 | DOC-1 | the second half is DOC-21; a test now holds both |
 | 14.19 | How a change happens, with the code behind each stage | — | **built** `/lifecycle` | T3 | | |
@@ -541,7 +541,7 @@ Nothing here is built before that study and the owner's answers to it (the board
 | 14.22 | Buttons that do a thing once: run now, renew, restart | — | **missing**: a job has only settings | T2 | O20 | |
 | 14.23 | The pages keep answering under load; one page's bug never stops the rest | — | **built** `/api/wickd`, in Testing: a client that never reads is closed at the send limit, a full journal stays bounded, and the chain check goes on from where it ended | T2 | RUN-3 | BB-1, RUN-1, RUN-2; the Status page is drawn once for each look now: 937 answers a second where it gave 194 (RUN-7, in Testing); no soak in the gate yet (K-40) |
 | 14.24 | Tools on the command line | — | **built** `docs/manual/` | T3 | | `wickd password`, `token`, `check`, `reset`, `apply-kept`, `helper` (`wickd --help`) |
-| 14.25 | Try it on a laptop before trusting it with a router | the simulated board | **built**, in Testing: the lab remembers the firewall tables, units and settings files a plan touches, so the gatekeeper, door and backup tasks can be finished there | T2 | UI-4 | by the machine builder's walk in apply mode, not walked again for this page; what the lab still pretends is on no page yet (K-65); a server test of the walk is K-64 |
+| 14.25 | Try it on a laptop before trusting it with a router | the simulated board | **built**, in Testing: the lab remembers the firewall tables, units and settings files a plan touches, so the gatekeeper, door and backup tasks can be finished there | T2 | UI-4 | by the machine builder's walk in apply mode, not walked again for this page; what the lab still pretends is said under the banners on every page (K-65, in Testing); a server test of the walk is K-64 |
 | 14.26 | Be told what to do first on a new router | first-start checklist | **missing**: the Status page never says "do these three things first" | T1 | F-86 | UI, round 4; tied to the guided path of 3.10 |
 
 ---
@@ -549,7 +549,7 @@ Nothing here is built before that study and the owner's answers to it (the board
 ## Counts
 
 365 rows: 352 features, and 13 rows that repeat a feature of another area (marked "=").
-Counted by `python3 -I scripts/board-count.py` on 2026-12-01 at `2aed58c`.
+Counted by `python3 -I scripts/board-count.py` on 2026-12-01 at `16ff8a0`.
 
 ### By area (each feature counted once)
 
@@ -568,14 +568,14 @@ Counted by `python3 -I scripts/board-count.py` on 2026-12-01 at `2aed58c`.
 | 11. Monitoring and observability | 23 | 3 | 17 | 2 | 0 | 45 |
 | 12. The router itself | 12 | 3 | 7 | 6 | 1 | 29 |
 | 13. Storage and extras | 2 | 0 | 20 | 4 | 0 | 26 |
-| 14. The admin pages and agents | 18 | 3 | 5 | 0 | 0 | 26 |
-| **All** | 179 | 32 | 103 | 36 | 2 | 352 |
+| 14. The admin pages and agents | 19 | 2 | 5 | 0 | 0 | 26 |
+| **All** | 180 | 31 | 103 | 36 | 2 | 352 |
 
 ### By tier (each feature counted once)
 
 | Tier | built | partly | missing | not planned | out of reach | All |
 |---|---|---|---|---|---|---|
-| T1 | 46 | 6 | 6 | 2 | 0 | 60 |
+| T1 | 47 | 5 | 6 | 2 | 0 | 60 |
 | T2 | 96 | 19 | 54 | 9 | 1 | 179 |
 | T3 | 37 | 7 | 43 | 25 | 1 | 113 |
 
@@ -591,12 +591,12 @@ Counted by `python3 -I scripts/board-count.py` on 2026-12-01 at `2aed58c`.
 
 Read with care:
 
-- 179 of 352 features are built (51 %), 32 partly (9 %), 103 missing (29 %), 36 not planned
-  (10 %), 2 out of reach. Counting partly as half: 55 % of everything a user can expect, and
-  62 % of what wick has not decided against (195 of 314).
-- **39 rows say "in Testing".** Fifteen lanes of fixes merged after round 4. They moved
-  24 features to built (eighteen that were partly there, six that were missing) and one from
-  missing to partly (10.13). 14 more rows name a defect that was mended, or a part that
+- 180 of 352 features are built (51 %), 31 partly (9 %), 103 missing (29 %), 36 not planned
+  (10 %), 2 out of reach. Counting partly as half: 56 % of everything a user can expect, and
+  62 % of what wick has not decided against (195.5 of 314).
+- **44 rows say "in Testing".** Sixteen lanes of fixes merged after round 4. They moved
+  25 features to built (nineteen that were partly there, six that were missing) and one from
+  missing to partly (10.13). 18 more rows name a defect that was mended, or a part that
   was. No test department has seen any of it yet. The count above takes the builders' tests
   at their word; round 5 confirms it, or sends a ticket back and its row with it. At the
   round's end (`8437f28`) the count was 155 built, 49 partly, 90 missing.
@@ -604,7 +604,7 @@ Read with care:
   Five rows that read "not planned" are planned now and read "missing" (7.33, 13.1, 13.2,
   13.8, 13.10); each keeps its earlier reason in its note. Fourteen rows were added to section
   13 (13.13 to 13.26), and one to section 12 for taking wick off a machine again (12.29).
-  Without those rows and the five opened again the share above would be 66 % (195 of 295);
+  Without those rows and the five opened again the share above would be 66 % (195.5 of 295);
   with them it is 62 %: more was built, and more is wanted. The fourteen are written from
   what the planner knows of such products; the hosting study will refine them, and nothing
   of them is built before the owner answers it.
@@ -625,16 +625,16 @@ Read with care:
 - 7 rows carry †: decided against before the owner's words of 2026-12-01, with a ticket that
   asks to open the decision again (7.10, 9.3, 9.4, 9.5, 9.13, 12.16, 12.19). The eighth, a
   drive shared at home (13.1), was opened by the owner (A164).
-- Of the 60 features nearly everyone expects (T1), 46 are built, 6 partly and 6 missing: two
+- Of the 60 features nearly everyone expects (T1), 47 are built, 5 partly and 6 missing: two
   radios at once (4.11), a message when something is wrong (11.35), wick updating itself
   (12.11), a first-start page (12.13), an image to flash (12.15), being told what to do
-  first (14.26). Seven of the 46 are in Testing: the Wi-Fi's country (4.10), the first list
+  first (14.26). Eight of the 47 are in Testing: the Wi-Fi's country (4.10), the first list
   accepted (8.2), pausing the ad block (8.8), blocking whole after a restart (8.18), security
-  fixes that install by themselves (8.23), installing in one step (12.12), the chapters
-  (14.18).
+  fixes that install by themselves (8.23), installing in one step (12.12), a phone in every
+  layout (14.16), the chapters (14.18).
 - **The planner's score for this area in round 4 was 6.0 of 10**, by the scale on the board: a
   feature nearly everyone expects that is missing or partly there counts as a High, and
-  nineteen were. Twelve are now, if round 5 confirms the seven. The score is given again
+  nineteen were. Eleven are now, if round 5 confirms the eight. The score is given again
   with round 5.
 
 ## How the states were checked
@@ -669,27 +669,28 @@ Read with care:
   two rows the web lane finished point at `/api/wickd`, which is in the code at `ee61a38`
   (`server/src/steady.rs`) and was not opened in a browser for this pass.
 
-### The third pass (fifteen lanes merged, `2aed58c`)
+### The third pass (sixteen lanes merged, `16ff8a0`)
 
 - The built program was copied from the lead's worktree and run with `--machine simulated
-  --dev` on `127.0.0.1:8339`, three times as lanes merged: a build of `8e71689`, one of
-  `eb716bf` with the health lane's work, and one that has `wickd install`, so the code of
-  `c74dc8f`. Each time all 29 job pages were fetched again, and the same script checked every
-  `job › section` and field key on this page against them: no reference failed.
+  --dev` on `127.0.0.1:8339`, four times as lanes merged: a build of `8e71689`, one of
+  `eb716bf` with the health lane's work, one that has `wickd install`, and one of `16ff8a0`
+  with the look's third round, which put much of every job page into folds. Each time all 29
+  job pages were fetched again, and the same script checked every `job › section` and field
+  key on this page against them: no reference failed.
 - A row moved to "built, in Testing" only where its ticket is merged and the thing is on the
   running page: the `country` field, the join code's card and its picture, the channel map's
   picture, a fifth column for a door's senders, `most_connections_per_home_device`,
   `own_lists`, `pause`, `exempt_server_ipv6`, `lossy_percent`, the `records` field and its
-  card, the wait and the answers not taken at `/api/wickd`, the course map at `/guide/course`.
+  card, `update_server`, `update_address` and `ipv6_record`, `security_by_itself`, the wait
+  and the answers not taken at `/api/wickd`, the course map at `/guide/course`.
   Two rows rest on a builder's word alone and say so: installing in one step (12.12: the
   command exists and refuses on a Mac; it never ran on Linux) and the lab's three tasks
-  (14.25: walked by the machine builder in apply mode, which this pass did not run). Two
-  more were read in the code and say so, because no build with the links lane was at hand:
-  the public name's new providers (5.18) and the switch for security fixes (8.23).
+  (14.25: walked by the machine builder in apply mode, which this pass did not run).
 - Checked by doing: the first offered list (StevenBlack) makes a plan at the limits wick
   ships (8.2); a bad pasted backup still gets two problems (K-46); Uplink's "On this page"
   repeats a heading three times (K-42); two names overlap on the channel map (K-54); a form
-  saved unchanged still plans a step for name lookup and for health checks (K-66).
+  saved unchanged still plans a step for name lookup and for health checks (K-66). The last
+  three were seen again on the build of `16ff8a0`.
 - Not checked: whether each mend holds against its ticket's own steps. That is round 5's work,
   and the reason the rows say "in Testing".
 
