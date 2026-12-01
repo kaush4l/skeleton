@@ -21,7 +21,7 @@ the recorded board (`docs/manual/00-how-to-read.md` says both once). The coverag
 is made from the code too.
 
 <!-- coverage: made by coverage_part() in packages/router/tests/every_concept_is_explained.rs; a test checks this part -->
-**Coverage, made from the code:** 29 jobs, 41 ways, 313 options on the job pages (121 of them
+**Coverage, made from the code:** 29 jobs, 41 ways, 314 options on the job pages (122 of them
 numbers; 33 belong to a way, not to the job), 45 shared parameters. Every one has a row
 here with the code's own explanation; every job has its chapter, every way a heading, every
 option a heading with its default and, for a number, its unit and range.
@@ -881,7 +881,8 @@ chapter says what each option does in full.
 | `networks` | Counted networks | text, up to 256 bytes | (empty) | `br-wick` | basic | job | The home networks whose devices are counted, by connection name, separated by spaces (br-wick). |
 | `list_connections` | Show the connection list | on or off | `off` | as default | advanced | job | On: this page lists every conversation passing the router now: which device talks to which address. It is personal, so it is off until you turn it on; nothing is stored. Changing it is high impact, so an agent's change waits for your approval. |
 | `snapshot` | Add the counters to the history now | on or off | `off` | as default | basic | job | Adds every connection's counters to the monthly history once. A timetable line on the Schedules page can do it each night. |
-| `most_devices_counted` | Most device addresses counted | number, from 16 to 65536 addresses | `1024` | as default | advanced | job | How many device addresses the per-device table holds (IPv4 and IPv6 each). A device with several addresses takes several places; once full, new addresses are not counted. |
+| `most_devices_counted` | Most device addresses counted | number, from 16 to 65536 addresses | `1024` | as default | advanced | job | How many device addresses the per-device table holds (IPv4 and IPv6 each). A device with several addresses takes several places; once full, new addresses are not counted (the page says so) and nobody's traffic is stopped. |
+| `ipv6_forgotten_after_hours` | Forget a silent IPv6 address after | number, from 1 to 720 hours | `24` | as default | advanced | job | Phones and laptops make a new private IPv6 address every day. An IPv6 address that has sent and received nothing for this long leaves the per-device table, and its count with it, so new addresses always find a place. IPv4 addresses are kept. |
 | `history_months` | Months of history kept | number, from 1 to 120 months | `13` | as default | advanced | job | How many months of the connections' counters the history keeps; each snapshot forgets what is older. |
 | `most_connections_listed` | Most connections listed | number, from 10 to 5000 connections | `200` | as default | advanced | job | The connection list shows at most this many conversations, so a busy router still shows a short page. |
 | `way` | Way | choice: `nft-counters`, `link-counters` | `nft-counters` | as default | advanced | every way (handover) | Which program does this job. Choosing another makes one plan: the work of the way in use comes off, the new way's goes on, and if you do not press Keep in time, all of it goes back. |
