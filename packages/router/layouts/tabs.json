@@ -357,6 +357,10 @@
                 "log_server",
                 "log_protocol"
               ]
+            },
+            {
+              "job": "time-server",
+              "label": "Chronyd (NTP server)"
             }
           ]
         },

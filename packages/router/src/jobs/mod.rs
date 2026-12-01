@@ -59,6 +59,8 @@
 //!
 //! - [`system`]: the router's own name, clock, status, logs and restart
 //!   (way: systemd's own tools).
+//! - [`time_server`]: home devices set their clocks from the router (way:
+//!   chrony, which must be installed first).
 //! - [`software`]: fixes waiting and installing them (way: Ubuntu's apt).
 //! - [`backup`]: a copy of the settings, and putting it back (ways: sealed
 //!   with a passphrase by gpg, plain with every secret left out).
@@ -90,6 +92,7 @@ pub mod road_rules;
 pub mod schedules;
 pub mod software;
 pub mod system;
+pub mod time_server;
 pub mod traffic_shaping;
 pub mod tunnel;
 pub mod uplink;

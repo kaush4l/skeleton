@@ -352,7 +352,13 @@
         {
           "label": "Chrony",
           "job": "system",
-          "section": "clock"
+          "section": "clock",
+          "also": [
+            {
+              "job": "time-server",
+              "label": "Serve time to the LAN (NTP server)"
+            }
+          ]
         },
         {
           "label": "ACME certificates",

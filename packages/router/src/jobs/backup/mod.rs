@@ -188,6 +188,7 @@ pub const READS: &[Allow] = &[
     Allow::File { path: "/etc/wick/schedules.json" },
     Allow::File { path: "/etc/wick/software.json" },
     Allow::File { path: "/etc/wick/system.json" },
+    Allow::File { path: "/etc/wick/time-server.json" },
     Allow::File { path: "/etc/wick/traffic-shaping.json" },
     Allow::File { path: "/etc/wick/tunnel.json" },
     Allow::File { path: "/etc/wick/uplink.json" },

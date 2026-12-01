@@ -213,7 +213,7 @@ fn a_logged_in_owner_gets_job_pages_and_the_api() {
         let api = call_service(&app, get("/api/jobs").insert_header(("cookie", cookie.as_str())).to_request()).await;
         assert_eq!(api.status(), StatusCode::OK);
         let jobs: Value = serde_json::from_slice(&read_body(api).await).unwrap_or_default();
-        assert_eq!(jobs["jobs"].as_array().map(Vec::len), Some(27));
+        assert_eq!(jobs["jobs"].as_array().map(Vec::len), Some(wick_router::registry::built().len()), "every built job");
         let missing = call_service(&app, get("/c/no-such-job").insert_header(("cookie", cookie.as_str())).to_request()).await;
         assert_eq!(missing.status(), StatusCode::NOT_FOUND);
     });

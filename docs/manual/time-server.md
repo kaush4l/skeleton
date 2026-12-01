@@ -1,0 +1,105 @@
+# Time server
+
+Every device needs the right time: to check that a web site is the real
+one, to run its own timers, to put the date on a photo. Most devices ask a
+time server somewhere on the internet. The router can be the home's time
+server instead: devices ask it, nobody's question leaves the house, and a
+camera or a switch that may not reach the internet still gets the time.
+
+The router itself gets the time from the internet, as it does today. Its
+board has no battery clock, so after every start it knows the time only
+once the internet has told it. Until then it answers devices that it does
+not know the time yet, and they keep their own: it never hands out a
+wrong time.
+
+## How it really works
+
+- **NTP** (Network Time Protocol version 4, RFC 5905) runs over UDP port
+  123. A client asks, the server answers with its time and how sure it is.
+  RFC 5905 section 9 describes the server's part.
+- **chrony** (`chronyd`) is an NTP client and server in one. It sets the
+  router's clock from the internet's time servers and, with an `allow`
+  line, answers clients on that subnet. It replaces systemd-timesyncd,
+  which can only ask (an SNTP client): installing chrony removes it, and
+  chrony then sets the router's clock.
+- **Not synchronised, not served.** chrony answers clients with a "not
+  synchronised" mark (the leap indicator, RFC 5905 section 7.3) until it
+  has the time, and clients ignore such answers. wick never adds chrony's
+  `local` directive, which would serve the board's own clock: without a
+  battery that clock reads 1970 after a start, and a home that took it
+  would fail every certificate check.
+- **Telling devices.** A device learns the time server's address from
+  DHCP option 42 (RFC 2132 section 8.3) or from its own settings. Handing
+  out option 42 is the Address pool's part; until it does, set the router's
+  address on a device by hand.
+- **Who may ask.** One `allow` line per subnet of the named home networks,
+  worked out from their addresses (`ip -j addr`). The uplink is never one.
+  wick's gatekeeper keeps every door, port 123 included, shut to the uplink.
+
+## The ways
+
+### chrony
+
+Trade-off: a full NTP server and client in one, the time servers' own
+choice; it replaces systemd-timesyncd, and must be installed first.
+
+- Needs: `chronyd` (`apt install chrony`). The board does not have it
+  (recorded 2026-12-01): until it is installed, this page says what to
+  install and plans nothing.
+- Reads: `ip -j addr`, wick's file `/etc/chrony/conf.d/wick-serve.conf`,
+  and `chronyc -n -c tracking` (its last field is the leap status).
+- Changes: that file, and `systemctl restart chrony.service`.
+
+## What this page shows
+
+- **Time for the home**: off, serving, or "not synchronised"; each subnet
+  that may ask; the router's address to give devices (option 42); where
+  the facts came from and what could not be read.
+
+## Settings
+
+### Serve the time to home devices
+
+On: devices on the named networks may ask the router for the time.
+
+### Networks that may ask
+
+The home networks whose devices may ask, by connection name, separated by
+spaces (`br-wick`). Each must have an address here. Never the uplink.
+
+## Exactly what Apply does on the board
+
+One step, high impact:
+
+1. Write `/etc/chrony/conf.d/wick-serve.conf` (Ubuntu's `chrony.conf`
+   reads `confdir /etc/chrony/conf.d`):
+
+```
+# Written by wick-router (time server): who may ask this router for the time. wickd rewrites it.
+allow 10.77.0.0/24  # br-wick
+```
+
+2. `systemctl restart chrony.service`: chrony reads `allow` at start. The
+   router's clock keeps running; a device asking in that moment asks
+   again.
+
+Switching it off removes the file and restarts chrony. Undo puts the old
+file back and restarts chrony again.
+
+## Safety notes
+
+- **High impact**: the file opens a service (UDP 123) to the subnets it
+  names; an agent's change waits for you.
+- **Never a wrong time**: chrony serves only a synchronised clock, and wick
+  never tells it otherwise.
+- **The uplink stays shut**: only home subnets are allowed, and the
+  gatekeeper shuts every door on the uplink.
+
+## Sources
+
+- RFC 5905, Network Time Protocol Version 4, sections 7.3 (leap indicator)
+  and 9 (peer and server processes):
+  https://www.rfc-editor.org/rfc/rfc5905.html
+- RFC 2132 section 8.3, the NTP servers DHCP option (42).
+- chrony 4.5 manual pages: chrony.conf(5) (`allow`, `confdir`, `local`),
+  chronyc(1) (`tracking`, `-c` for CSV): https://chrony-project.org/documentation.html
