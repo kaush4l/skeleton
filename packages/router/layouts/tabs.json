@@ -3,6 +3,50 @@
   "title": "Tabs (DD-WRT order)",
   "frame": "tabs",
   "follows": "DD-WRT",
+  "words": {
+    "uplink.addressing": "WAN Connection Type",
+    "uplink.address": "WAN IP Address / Subnet Mask",
+    "uplink.gateway": "Gateway",
+    "uplink.name_servers": "Static DNS 1-3",
+    "home-network.address": "Local IP Address / Subnet Mask",
+    "home-network.spanning_tree": "STP",
+    "address-pool.first": "Start IP Address",
+    "address-pool.last": "Maximum DHCP Users (here: the last address)",
+    "address-pool.lease_seconds": "Client Lease Time",
+    "address-pool.fixed": "Static Leases",
+    "name-lookup.servers": "Static DNS",
+    "name-lookup.local_domain": "Domain Name",
+    "system.hostname": "Router Name",
+    "system.time_zone": "Time Zone",
+    "system.ntp": "NTP Client",
+    "system.reboot": "Reboot Router",
+    "wireless-network.on": "Wireless Mode (AP / Disabled)",
+    "wireless-network.name": "Wireless Network Name (SSID)",
+    "wireless-network.password": "WPA Shared Key",
+    "wireless-network.security": "Security Mode",
+    "wireless-network.band": "Wireless Network Mode",
+    "wireless-network.channel": "Wireless Channel",
+    "wireless-network.width": "Channel Width",
+    "wireless-network.hidden": "Wireless SSID Broadcast (off)",
+    "wireless-network.isolation": "AP Isolation",
+    "wireless-network.most_devices": "Max Associated Clients",
+    "wireless-network.beacon_interval": "Beacon Interval",
+    "wireless-network.dtim_period": "DTIM Interval",
+    "gatekeeper.on": "SPI Firewall",
+    "gatekeeper.answer_pings": "Block Anonymous WAN Requests (ping), reversed",
+    "door-forwarding.doors": "Port Forwarding / Port Range Forwarding",
+    "door-forwarding.dmz": "DMZ Host IP Address",
+    "door-forwarding.hairpin": "NAT Loopback",
+    "traffic-shaping.download_kbit": "Downlink (kbps)",
+    "traffic-shaping.upload_kbit": "Uplink (kbps)",
+    "access-rules.rules": "Access Policy (Deny), Clients",
+    "schedules.entries": "Cron jobs, Schedule Reboot",
+    "hosting.provider": "DDNS Service",
+    "hosting.public_name": "Host Name",
+    "hosting.token": "Password / Token",
+    "ipv6.enabled": "IPv6 Type (enable)",
+    "health-checks.checks": "Connection Watchdog: IP Addresses"
+  },
   "sections": [
     {
       "label": "Setup",
@@ -11,13 +55,61 @@
           "label": "Basic Setup",
           "job": "uplink",
           "section": "kind",
+          "part": "WAN Setup: WAN Connection Type",
           "also": [
-            "system",
-            "home-network",
-            "gatekeeper",
-            "address-pool",
-            "name-lookup",
-            "blocklist"
+            {
+              "job": "system",
+              "label": "Optional Settings: Router Name",
+              "section": "name",
+              "fields": [
+                "hostname"
+              ]
+            },
+            {
+              "job": "home-network",
+              "label": "Network Setup: Router IP",
+              "fields": [
+                "address",
+                "spanning_tree"
+              ]
+            },
+            {
+              "job": "address-pool",
+              "label": "Network Setup: DHCP Server",
+              "fields": [
+                "first",
+                "last",
+                "lease_seconds"
+              ]
+            },
+            {
+              "job": "name-lookup",
+              "label": "Network Setup: Static DNS",
+              "section": "upstream",
+              "fields": [
+                "servers",
+                "local_domain"
+              ]
+            },
+            {
+              "job": "blocklist",
+              "label": "Network Setup: Block ads using DNS",
+              "section": "lists",
+              "fields": [
+                "list_stevenblack",
+                "list_oisd_small",
+                "list_hagezi_light"
+              ]
+            },
+            {
+              "job": "system",
+              "label": "Time Settings",
+              "section": "clock",
+              "fields": [
+                "time_zone",
+                "ntp"
+              ]
+            }
           ]
         },
         {
@@ -39,9 +131,18 @@
           "label": "Advanced Routing",
           "job": "address-sharing",
           "section": "masquerade",
+          "part": "Operating Mode (Gateway: share the address)",
           "also": [
-            "road-map",
-            "road-rules"
+            {
+              "job": "road-map",
+              "label": "Routing Table",
+              "section": "routes"
+            },
+            {
+              "job": "road-rules",
+              "label": "Routing Policies",
+              "section": "by-device"
+            }
           ]
         },
         {
@@ -53,23 +154,73 @@
           "label": "Networking",
           "job": "home-network",
           "section": "vlans",
+          "part": "VLAN Tagging and Bridging",
           "also": [
-            "uplink",
-            "address-sharing",
-            "guest-network",
-            "name-lookup",
-            "address-pool"
+            {
+              "job": "uplink",
+              "label": "Port Setup: WAN Port",
+              "section": "kind",
+              "fields": [
+                "addressing"
+              ]
+            },
+            {
+              "job": "address-sharing",
+              "label": "Port Setup: Masquerade / NAT",
+              "section": "masquerade"
+            },
+            {
+              "job": "guest-network",
+              "label": "Port Setup: Net Isolation (guest network)"
+            },
+            {
+              "job": "name-lookup",
+              "label": "Port Setup: Forced DNS Redirection",
+              "section": "upstream",
+              "fields": [
+                "servers"
+              ]
+            },
+            {
+              "job": "address-pool",
+              "label": "Multiple DHCP Servers",
+              "fields": [
+                "first",
+                "last",
+                "lease_seconds"
+              ]
+            }
           ]
         },
         {
           "label": "Tunnels",
           "job": "tunnel",
           "section": "wireguard",
+          "part": "WireGuard",
           "also": [
-            "road-rules",
-            "name-lookup",
-            "health-checks",
-            "load-balancing"
+            {
+              "job": "road-rules",
+              "label": "Source Routing (PBR)",
+              "section": "by-device"
+            },
+            {
+              "job": "name-lookup",
+              "label": "Split DNS",
+              "section": "upstream",
+              "fields": [
+                "servers"
+              ]
+            },
+            {
+              "job": "health-checks",
+              "label": "Watchdog",
+              "section": "checks"
+            },
+            {
+              "job": "load-balancing",
+              "label": "Failover Member",
+              "section": "uplinks"
+            }
           ]
         }
       ]
@@ -81,10 +232,36 @@
           "label": "Basic Settings",
           "job": "wireless-network",
           "section": "radio",
+          "part": "Wireless Physical Interface",
+          "fields": [
+            "on",
+            "name",
+            "band",
+            "channel",
+            "width",
+            "hidden",
+            "isolation"
+          ],
           "also": [
-            "uplink",
-            "guest-network",
-            "schedules"
+            {
+              "job": "uplink",
+              "label": "Wireless Mode: Client (Station)",
+              "section": "wifi",
+              "fields": [
+                "wifi_network",
+                "wifi_security",
+                "wifi_password"
+              ]
+            },
+            {
+              "job": "guest-network",
+              "label": "Unbridged interface with isolation (guest network)"
+            },
+            {
+              "job": "schedules",
+              "label": "Radio Time Restrictions",
+              "section": "wifi-off"
+            }
           ]
         },
         {
@@ -118,8 +295,13 @@
           "label": "Advanced Settings",
           "job": "wireless-network",
           "section": "advanced",
+          "part": "Advanced Settings",
           "also": [
-            "schedules"
+            {
+              "job": "schedules",
+              "label": "Radio Time Restrictions",
+              "section": "wifi-off"
+            }
           ]
         },
         {
@@ -135,13 +317,38 @@
           "label": "Services",
           "job": "address-pool",
           "section": "fixed",
+          "part": "DHCP Server: Static Leases",
+          "fields": [
+            "fixed"
+          ],
           "also": [
-            "uplink",
-            "name-lookup",
-            "ipv6",
-            "admin-access",
-            "system",
-            "usage"
+            {
+              "job": "uplink",
+              "label": "DHCP Client",
+              "section": "kind",
+              "fields": [
+                "addressing"
+              ]
+            },
+            {
+              "job": "name-lookup",
+              "label": "Dnsmasq",
+              "section": "upstream"
+            },
+            {
+              "job": "ipv6",
+              "label": "Dnsmasq IPv6"
+            },
+            {
+              "job": "admin-access",
+              "label": "Secure Shell (SSH)",
+              "section": "ssh"
+            },
+            {
+              "job": "usage",
+              "label": "WAN Traffic Counter / Bandwidth Monitoring",
+              "section": "history"
+            }
           ]
         },
         {
@@ -194,11 +401,7 @@
         {
           "label": "Firewall",
           "job": "gatekeeper",
-          "section": "policy",
-          "also": [
-            "blocklist",
-            "health-checks"
-          ]
+          "section": "policy"
         },
         {
           "label": "VPN Passthrough",
@@ -214,8 +417,21 @@
           "label": "WAN Access",
           "job": "access-rules",
           "section": "block-device",
+          "part": "Access Policy: Deny Internet access",
           "also": [
-            "blocklist"
+            {
+              "job": "schedules",
+              "label": "Days and Times",
+              "section": "device-bedtime"
+            },
+            {
+              "job": "blocklist",
+              "label": "Website Blocking by URL Address (for every device)",
+              "section": "block",
+              "fields": [
+                "block"
+              ]
+            }
           ]
         }
       ]
@@ -270,18 +486,31 @@
           "label": "Management",
           "job": "admin-access",
           "section": "password",
+          "part": "Router Password",
           "also": [
-            "schedules",
-            "system",
-            "gatekeeper"
+            {
+              "job": "schedules",
+              "label": "Cron",
+              "section": "timetable"
+            },
+            {
+              "job": "system",
+              "label": "Language and Styles",
+              "section": "look"
+            }
           ]
         },
         {
           "label": "Keep Alive",
           "job": "schedules",
           "section": "reboot",
+          "part": "Schedule Reboot",
           "also": [
-            "health-checks"
+            {
+              "job": "health-checks",
+              "label": "Connection Watchdog",
+              "section": "recovery"
+            }
           ]
         },
         {
@@ -326,25 +555,46 @@
           "label": "WAN",
           "job": "uplink",
           "section": "status",
+          "part": "Connection status",
+          "shows": "state",
           "also": [
-            "diagnostics",
-            "usage"
+            {
+              "job": "usage",
+              "label": "Traffic by Month",
+              "section": "history"
+            },
+            {
+              "job": "diagnostics",
+              "label": "Speedtest",
+              "section": "speed"
+            }
           ]
         },
         {
           "label": "LAN",
           "job": "devices",
           "section": "list",
+          "part": "DHCP Clients",
+          "shows": "state",
           "also": [
-            "home-network"
+            {
+              "job": "home-network",
+              "label": "LAN Status"
+            }
           ]
         },
         {
           "label": "Wireless",
           "job": "devices",
           "section": "details",
+          "part": "Wireless Nodes (clients)",
+          "shows": "state",
           "also": [
-            "wireless-network"
+            {
+              "job": "wireless-network",
+              "label": "Wireless Status",
+              "section": "radio"
+            }
           ]
         },
         {
