@@ -983,7 +983,7 @@ chapter says what each option does in full.
 
 | Way | Id | Trade-off | Hands over | File |
 |---|---|---|---|---|
-| The kernel's own files, iw and ip | `kernel-files` | Needs nothing installed and changes nothing; without iw the radios are not known, and a port's top speed and an antenna's kind are known only for boards in wick's list. | no | `packages/router/src/jobs/board/kernel.rs` |
+| The kernel's own files, iw and ip | `kernel-files` | Needs nothing installed and changes nothing; without iw the radios are not known, without ethtool a port's top speed is known only for boards in wick's list, and an antenna's kind is known only for those. | no | `packages/router/src/jobs/board/kernel.rs` |
 
 | Key | Label | Kind | Default | First start (recorded board) | Level | From | What it does |
 |---|---|---|---|---|---|---|---|
