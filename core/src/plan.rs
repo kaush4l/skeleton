@@ -23,6 +23,10 @@
 //! needs them. A command remembers which strings are secret, and every way of
 //! showing it ([`Command::shown`], [`Command::short`], `{:?}`) prints
 //! "(hidden)" instead. There is no way to print a command with its secret.
+//! And as a second lock, a file's line whose setting is named like a secret
+//! (`wpa_passphrase=`, `psk=`, `PrivateKey = `, `"token":`) is shown with
+//! its value hidden even when the way forgot to mark it
+//! ([`hide_secret_settings`], round-3 judging WB3-03).
 
 use std::fmt;
 
@@ -180,6 +184,69 @@ impl Step {
     }
 }
 
+/// How the name of a setting that holds a secret ends, in any settings file
+/// wick writes (hostapd, NetworkManager keyfiles, wg-quick, JSON): a
+/// password, a passphrase, a shared secret, a pre-shared or private key, a
+/// token. Compared in lower case, with `-` read as `_`.
+const SECRET_SETTING_ENDINGS: &[&str] =
+    &["password", "passphrase", "passwd", "secret", "psk", "private_key", "privatekey", "preshared_key", "presharedkey", "token"];
+
+/// The setting a line of a settings file is about, as written: everything
+/// up to and including its first `=` or `:` and the spaces after it
+/// (`wpa_passphrase=`, `PrivateKey = `, `"token": `); `None` for a line
+/// that sets nothing (a comment, a section, a rule).
+pub fn setting_of(line: &str) -> Option<&str> {
+    let start = line.len() - line.trim_start().len();
+    let at = line.find(['=', ':'])?;
+    let name = line.get(start..at)?.trim();
+    if name.is_empty() || name.contains(char::is_whitespace) || name.starts_with('#') {
+        return None;
+    }
+    let value_starts = line.get(at + 1..).map_or(at + 1, |rest| at + 1 + (rest.len() - rest.trim_start().len()));
+    line.get(..value_starts)
+}
+
+/// The plain name of a setting, for comparing: lower case, `-` read as
+/// `_`, without spaces, quotes or the `=`/`:`.
+pub fn setting_name(setting: &str) -> String {
+    setting.trim().trim_end_matches(['=', ':', ' ']).trim_matches('"').trim().to_lowercase().replace('-', "_")
+}
+
+/// Is a setting with this name a secret, whatever file it is in?
+pub fn is_secret_setting(setting: &str) -> bool {
+    let name = setting_name(setting);
+    SECRET_SETTING_ENDINGS.iter().any(|end| name.ends_with(end))
+}
+
+/// The text with the value of every setting named like a secret hidden:
+/// `wpa_passphrase=(hidden)`, or `"password": "(hidden)",` in JSON.
+pub fn hide_secret_settings(text: &str) -> String {
+    let lines: Vec<String> = text
+        .lines()
+        .map(|line| match setting_of(line) {
+            Some(setting) if is_secret_setting(setting) => hidden_value(line, setting),
+            _ => line.to_string(),
+        })
+        .collect();
+    let ends_with_newline = text.ends_with('\n');
+    lines.join("\n") + if ends_with_newline { "\n" } else { "" }
+}
+
+/// A secret setting's line with its value hidden, keeping JSON's quotes
+/// and comma; a value that is already "(hidden)" stays as it is.
+fn hidden_value(line: &str, setting: &str) -> String {
+    let value = line.get(setting.len()..).unwrap_or_default().trim_end();
+    let comma = if value.ends_with(',') { "," } else { "" };
+    let bare = value.trim_end_matches(',').trim_matches('"');
+    if bare == HIDDEN {
+        return line.to_string();
+    }
+    if value.starts_with('"') {
+        return format!("{setting}\"{HIDDEN}\"{comma}");
+    }
+    format!("{setting}{HIDDEN}")
+}
+
 /// One thing the machine is asked to do. Never a shell line.
 #[derive(Clone, PartialEq, Eq)]
 pub enum Command {
@@ -238,7 +305,7 @@ impl Command {
                 let words = std::iter::once(program).chain(args).map(|w| quote_for_reading(&hide(w, secrets)));
                 words.collect::<Vec<_>>().join(" ")
             }
-            Command::WriteFile { path, content, secrets } => format!("write {path}:\n{}", hide(content, secrets)),
+            Command::WriteFile { path, content, secrets } => format!("write {path}:\n{}", hide_secret_settings(&hide(content, secrets))),
             Command::RemoveFile { path } => format!("remove {path}"),
         }
     }
@@ -284,6 +351,30 @@ mod tests {
         assert!(!c.shown().contains("correct horse"));
         assert!(!format!("{c:?}").contains("correct horse"));
         assert!(!c.short().contains("correct horse"));
+    }
+
+    #[test]
+    fn a_secret_setting_the_way_forgot_to_mark_is_still_hidden() {
+        let forgot = Command::write_file(
+            "/run/wick-tunnel/new-end.conf",
+            "[Interface]\nPrivateKey = cGxhaW4ta2V5\n[Peer]\nPublicKey = cHVibGlj\nPresharedKey = c2hhcmVk\n",
+        );
+        let shown = forgot.shown();
+        assert!(shown.contains("PrivateKey = (hidden)") && shown.contains("PresharedKey = (hidden)"), "{shown}");
+        assert!(shown.contains("PublicKey = cHVibGlj"), "a public key is not a secret: {shown}");
+        let keyfile = Command::write_file(
+            "/etc/NetworkManager/system-connections/up.nmconnection",
+            "[wifi-security]\nkey-mgmt=wpa-psk\npsk=cafe-password\npsk-flags=0\n",
+        );
+        let shown = keyfile.shown();
+        assert!(shown.contains("psk=(hidden)") && shown.contains("key-mgmt=wpa-psk") && shown.contains("psk-flags=0"), "{shown}");
+        assert!(!shown.contains("cafe-password"));
+        assert_eq!(hide_secret_settings("  \"token\": \"abc\",\n"), "  \"token\": \"(hidden)\",\n");
+        assert_eq!(
+            hide_secret_settings("# password=example\nchannel=36"),
+            "# password=example\nchannel=36",
+            "comments and other lines stay"
+        );
     }
 
     #[test]
