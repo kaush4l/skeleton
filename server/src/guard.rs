@@ -16,7 +16,10 @@
 //!    header only (never in the address or a cookie), compared through its
 //!    Argon2 hash. Each token has a name and a scope (docs/standard.md
 //!    D-03); its first characters pick the one hash to check, so a wrong
-//!    token costs one hash, not one per token. `/api/...`: a login or a
+//!    token costs one hash, not one per token. The right token is hashed
+//!    once: later calls are checked against a keyed proof of it kept in
+//!    memory ([`secrets::proof`]), dropped when the token is revoked, so an
+//!    agent's calls do not each take 19 MiB (black-box H1). `/api/...`: a login or a
 //!    token. Everything else: a login (a session cookie). With `--dev`
 //!    (simulated machine only) the login and the token are skipped, and
 //!    every page says so.
@@ -385,6 +388,14 @@ pub struct Guard {
     per_token: Mutex<HashMap<String, Window>>,
     /// Held while an Argon2 hash runs: one at a time (each takes 19 MiB).
     hashing: Mutex<()>,
+    /// Tokens already checked against their Argon2 hash, by that hash: a
+    /// keyed proof of each ([`secrets::proof`], black-box H1). At most one
+    /// per token the guard accepts; a revoked or remade token's goes.
+    proven: Mutex<HashMap<String, [u8; secrets::PROOF_BYTES]>>,
+    /// The key of those proofs: random, made at start, never written.
+    proof_key: [u8; secrets::PROOF_BYTES],
+    /// Argon2 runs for tokens since start (the tests count them).
+    token_hashes: std::sync::atomic::AtomicUsize,
     /// Where pauses are written (none in tests).
     journal: Option<Journal>,
 }
@@ -494,6 +505,9 @@ impl Guard {
             per_address: Mutex::new(HashMap::new()),
             per_token: Mutex::new(HashMap::new()),
             hashing: Mutex::new(()),
+            proven: Mutex::new(HashMap::new()),
+            proof_key: secrets::proof_key()?,
+            token_hashes: std::sync::atomic::AtomicUsize::new(0),
             journal: None,
         })
     }
@@ -552,6 +566,7 @@ impl Guard {
         let mut tokens = lock(&self.tokens);
         let before = tokens.len();
         tokens.retain(|t| t.name != name);
+        lock(&self.proven).retain(|hash, _| tokens.iter().any(|t| t.hash == *hash));
         tokens.len() != before
     }
 
@@ -689,9 +704,26 @@ impl Guard {
                 named
             }
         };
+        let proof = secrets::proof(&self.proof_key, token);
         let found = candidates.into_iter().find(|candidate| {
-            let _one_at_a_time = lock(&self.hashing);
-            secrets::verify(token, &candidate.hash)
+            let proven = lock(&self.proven).get(&candidate.hash).is_some_and(|known| secrets::same(known, &proof));
+            if proven {
+                return true;
+            }
+            let right = {
+                let _one_at_a_time = lock(&self.hashing);
+                self.token_hashes.fetch_add(1, Ordering::Relaxed);
+                secrets::verify(token, &candidate.hash)
+            };
+            if right {
+                let current = lock(&self.tokens);
+                // Only a token still accepted keeps its proof (one revoked
+                // while its hash ran is not remembered).
+                if current.iter().any(|t| t.hash == candidate.hash) {
+                    lock(&self.proven).insert(candidate.hash.clone(), proof);
+                }
+            }
+            right
         });
         let Some(found) = found else {
             let began = self.count_wrong(&self.wrong_tokens, key);
@@ -1551,6 +1583,31 @@ mod tests {
         }
         let lines = journal.recent(10);
         assert_eq!(lines.iter().filter(|l| l.contains("wrong MCP tokens from 127.0.0.1")).count(), 1, "{lines:?}");
+    }
+
+    /// Black-box H1: every agent call ran Argon2id (19 MiB, about 20 MB of
+    /// memory that the allocator kept). Now a token is hashed once; after
+    /// that its keyed proof answers, and a revoked token's proof is gone.
+    #[test]
+    fn a_token_is_hashed_once_then_known_by_its_proof_until_revoked() {
+        let g = guard(false);
+        for _ in 0..5 {
+            assert!(g.check_token(HERE, TOKEN).0.is_ok());
+        }
+        assert_eq!(g.token_hashes.load(Ordering::Relaxed), 1, "one Argon2 run for five calls");
+        let wrong = format!("{}{}", &TOKEN[..TOKEN_ID_LENGTH], "f".repeat(56));
+        assert!(g.check_token([10, 77, 0, 9].into(), &wrong).0.is_err(), "the proof is of the whole token");
+        assert!(g.revoke_token("desk-agent"));
+        assert!(lock(&g.proven).is_empty(), "the revoked token's proof is gone");
+        g.add_token(Token {
+            name: "desk-agent".into(),
+            id: TOKEN[..TOKEN_ID_LENGTH].into(),
+            hash: secrets::hash(&wrong).unwrap_or_default(),
+            scope: Scope::Plan,
+            created: "x".into(),
+        });
+        assert!(g.check_token(HERE, TOKEN).0.is_err(), "a remade token is not taken on the old one's proof");
+        assert!(g.check_token(HERE, &wrong).0.is_ok());
     }
 
     #[test]
