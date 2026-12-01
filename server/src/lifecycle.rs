@@ -2326,4 +2326,32 @@ mod tests {
         };
         assert_eq!(restarted.last_undo().map(|u| (u.plan.clone(), u.cause)), Some((third, UndoCause::StoppedBeforeKeep)));
     }
+
+    /// Black-box M1: a field drawn for a way the job may be handed to is
+    /// checked for shape even when the change hands nothing over, so the
+    /// same wrong value gets the same answer whichever way is in use.
+    #[test]
+    fn a_badly_shaped_value_for_a_way_not_in_use_is_refused_not_dropped() {
+        let mut t = start("beside-shapes", Mode::Observe, Simulated::new());
+        let ids: Vec<String> = t.life.concepts().iter().map(|c| c.about().id.to_string()).collect();
+        let mut tried = 0;
+        for id in &ids {
+            let _ = t.life.look(id, secs(1));
+            let fields = t.life.concept(id).map(|c| c.fields()).unwrap_or_default();
+            for field in fields.iter().filter(|f| f.help.starts_with("Only for")) {
+                let wrong = match field.kind {
+                    FieldKind::Number { .. } => "-99999999999",
+                    FieldKind::Text { .. } | FieldKind::Secret { .. } | FieldKind::Lines { .. } => "a\u{0}b",
+                    _ => "not one of the choices",
+                };
+                if field.accept(wrong).is_ok() {
+                    continue;
+                }
+                let plan = t.life.propose(id, &typed(&[(field.key.as_str(), wrong)]), Actor::Owner, secs(2)).unwrap_or_default();
+                assert!(t.life.plan(&plan).is_some_and(|p| !p.proposal.is_ready()), "{id}: {} = {wrong:?} was taken", field.key);
+                tried += 1;
+            }
+        }
+        assert!(tried > 0, "the simulated board draws fields of a way beside the active one");
+    }
 }
