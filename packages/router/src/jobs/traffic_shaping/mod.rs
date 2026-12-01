@@ -32,6 +32,13 @@
 //! the root queue that was there (the kernel's default, by deleting ours, or
 //! the speeds wick had set before).
 //!
+//! Two lists, the same for both ways, live in the job's own firewall table
+//! ([`table`], `table inet wick_shaping`): a speed limit per device (row
+//! 70: a policer in the forward path, as LuCI's nft-qos writes it) and
+//! priority rules that set the DSCP field (row 71) for CAKE's tins to read
+//! (the CAKE way's "Priority classes", `diffserv4` for a fresh start; the
+//! HTB way has one queue and refuses the rules). No packet mark is set.
+//!
 //! What a plan writes besides queues: a small note of what was applied
 //! (`/var/lib/wick-traffic-shaping/applied`), so the next plan knows the
 //! speeds to put back on undo. Queues do not survive a restart of the router
@@ -41,6 +48,7 @@
 
 pub mod cake;
 pub mod htb_fq_codel;
+pub mod table;
 
 use serde::{Deserialize, Serialize};
 use wick_core::{
@@ -51,6 +59,7 @@ use wick_core::{
 use crate::net::is_interface_name;
 use crate::programs::ip;
 use crate::programs::tc::{self, Qdisc, INGRESS_DEVICE};
+use table::{DeviceLimit, PriorityRule};
 
 pub const ABOUT: wick_core::About = wick_core::About {
     id: "traffic-shaping",
@@ -104,6 +113,12 @@ pub struct Settings {
     /// Shape what leaves to this, in kbit/s. 0: do not shape uploads.
     pub upload_kbit: u32,
     pub link: LinkLayer,
+    /// Speed caps for single devices (row 70).
+    #[serde(default)]
+    pub limits: Vec<DeviceLimit>,
+    /// Priority rules: what to label voice, video or bulk (row 71).
+    #[serde(default)]
+    pub priorities: Vec<PriorityRule>,
     #[serde(default)]
     pub tuning: Tuning,
 }
@@ -141,7 +156,13 @@ pub struct Shape {
     pub kbit: u32,
     pub overhead: u32,
     pub link: LinkLayer,
+    /// The way's word for its priority classes (`diffserv4`), or `None`
+    /// for the queue's own default. Only CAKE has one.
+    pub classes: Option<&'static str>,
 }
+
+/// The class words a way may put in the note ([`Shape::classes`]).
+pub const CLASS_WORDS: [&str; 3] = ["besteffort", "diffserv3", "diffserv4"];
 
 /// Which way traffic goes through a queue.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -182,6 +203,8 @@ pub struct Seen {
     /// Kernel modules: name, and whether the kernel has it (`None`: could
     /// not tell).
     pub modules: Vec<(&'static str, Option<bool>)>,
+    /// The per-device limits and marks are loaded (`table inet wick_shaping`).
+    pub table_loaded: bool,
     pub source: String,
     pub notes: Vec<String>,
 }
@@ -238,6 +261,23 @@ impl Job for TrafficShaping {
                 s.link.word(),
             )
             .advanced(),
+            Field::new(
+                "limits",
+                "Device speed limits",
+                "per-host policers (nftables limit rate over)",
+                "One device a line: its address, then its download and upload limit in kbit/s (0: none), like 10.77.0.50 20000 5000. Give the device a fixed address first.",
+                FieldKind::Lines { example: "10.77.0.50 20000 5000".into(), max_lines: table::MOST_LINES },
+                s.limits.iter().map(DeviceLimit::to_string).collect::<Vec<_>>().join("\n"),
+            )
+            .rows(&["device address", "download kbit/s", "upload kbit/s"]),
+            Field::new(
+                "priorities",
+                "Priority rules",
+                "DSCP marks (ef, af41, cs1) for CAKE's diffserv4 tins",
+                "One rule a line: voice, video or bulk, then a device's address or a door (udp 3478-3481). Voice and video go first; bulk waits.",
+                FieldKind::Lines { example: "voice udp 3478-3481".into(), max_lines: table::MOST_LINES },
+                s.priorities.iter().map(PriorityRule::to_string).collect::<Vec<_>>().join("\n"),
+            ),
         ];
         fields.extend(s.tuning.fields(ABOUT.parameters));
         fields
@@ -252,8 +292,19 @@ impl Job for TrafficShaping {
         if let Some(link) = changes.get("link").and_then(LinkLayer::from_word) {
             s.link = link;
         }
+        let mut problems = Vec::new();
+        match changes.lines("limits", DeviceLimit::parse) {
+            Some(Ok(limits)) => s.limits = limits,
+            Some(Err(mut bad)) => problems.append(&mut bad),
+            None => {}
+        }
+        match changes.lines("priorities", PriorityRule::parse) {
+            Some(Ok(rules)) => s.priorities = rules,
+            Some(Err(mut bad)) => problems.append(&mut bad),
+            None => {}
+        }
         s.tuning.apply(changes, ABOUT.parameters);
-        Vec::new()
+        problems
     }
 
     fn check(&self, settings: &Settings, seen: &Seen) -> Vec<Problem> {
@@ -267,18 +318,19 @@ impl Job for TrafficShaping {
 
 impl Settings {
     /// The queue for one direction, or `None` when it is not shaped.
-    pub fn shape(&self, direction: Direction) -> Option<Shape> {
+    /// `classes` is the way's word for its priority classes.
+    pub fn shape(&self, direction: Direction, classes: Option<&'static str>) -> Option<Shape> {
         let kbit = match direction {
             Direction::Upload => self.upload_kbit,
             Direction::Download => self.download_kbit,
         };
         let overhead = u32::try_from(self.tuning.get(&OVERHEAD)).unwrap_or(0);
-        (kbit > 0).then_some(Shape { kbit, overhead, link: self.link })
+        (kbit > 0).then_some(Shape { kbit, overhead, link: self.link, classes })
     }
 }
 
 fn check_settings(s: &Settings, seen: &Seen) -> Vec<Problem> {
-    let mut problems = Vec::new();
+    let mut problems = table::check(s);
     let slowest = s.tuning.get(&SLOWEST);
     for (key, kbit) in [("download_kbit", s.download_kbit), ("upload_kbit", s.upload_kbit)] {
         if kbit != 0 && i64::from(kbit) < slowest {
@@ -475,10 +527,10 @@ pub type Build = fn(dev: &str, shape: &Shape, direction: Direction) -> Vec<Comma
 /// The steps from what is applied now to what the settings want, for either
 /// way. `build` is the way's queue. Upload first, then download; each its
 /// own step, so a failure undoes only what ran.
-pub fn steps(new: &Settings, seen: &Seen, build: Build) -> Vec<Step> {
+pub fn steps(new: &Settings, seen: &Seen, build: Build, classes: Option<&'static str>) -> Vec<Step> {
     let Some(uplink) = seen.uplink.as_deref() else { return Vec::new() };
     let now = seen.applied.unwrap_or_default();
-    let want = Applied { upload: new.shape(Direction::Upload), download: new.shape(Direction::Download) };
+    let want = Applied { upload: new.shape(Direction::Upload, classes), download: new.shape(Direction::Download, classes) };
     if now == want {
         return Vec::new();
     }
@@ -614,6 +666,7 @@ fn applied_text(uplink: &str, applied: &Applied) -> String {
         format!("download_kbit={}", kbit(applied.download)),
         format!("overhead={}", shape.map_or(0, |s| s.overhead)),
         format!("link={}", shape.map_or(LinkLayer::Ethernet, |s| s.link).word()),
+        format!("classes={}", shape.and_then(|s| s.classes).unwrap_or("default")),
     ]
     .join("\n")
         + "\n"
@@ -625,7 +678,8 @@ fn read_applied(text: &str) -> (String, Applied) {
         |key: &str| text.lines().find_map(|l| l.trim().strip_prefix(key).and_then(|rest| rest.strip_prefix('='))).unwrap_or_default();
     let number = |key: &str| value(key).parse::<u32>().unwrap_or(0);
     let link = LinkLayer::from_word(value("link")).unwrap_or_default();
-    let shape = |kbit: u32| (kbit > 0).then_some(Shape { kbit, overhead: number("overhead"), link });
+    let classes = CLASS_WORDS.iter().find(|w| **w == value("classes")).copied();
+    let shape = |kbit: u32| (kbit > 0).then_some(Shape { kbit, overhead: number("overhead"), link, classes });
     let uplink = Some(value("uplink").to_string()).filter(|u| is_interface_name(u)).unwrap_or_default();
     (uplink, Applied { upload: shape(number("upload_kbit")), download: shape(number("download_kbit")) })
 }
@@ -675,17 +729,17 @@ fn draw_page(s: &Settings, seen: &Seen) -> Node<Action> {
         Node::Table { columns: vec![ColumnName::new("module", "kernel module"), ColumnName::new("here", "modinfo")], rows: modules },
         Node::link("Measure the line first: find a problem", Action::open("diagnostics")),
     ];
-    let not_here = Node::not_here(&[
-        (
-            "per-device",
-            "A speed limit for one device (LuCI's QoS over nftables): not built. CAKE already shares the line fairly between devices (its per-host fairness), which is what most people want from it.",
-        ),
-        (
-            "priorities",
-            "Hand-made priority classes by port or address (the older QoS pages): not built. Smart queueing keeps calls and games smooth without them; a wrong class can starve everything else.",
-        ),
-    ]);
-    Node::column(vec![Node::card(now), Node::card(kernel), not_here])
+    let loaded = if seen.table_loaded { Node::badge("loaded", Status::Ok) } else { Node::badge("not loaded", Status::Neutral) };
+    let mut lists = vec![
+        Node::anchor("per-device"),
+        Node::anchor("priorities"),
+        Node::heading("Per device and by priority"),
+        Node::row(vec![loaded, Node::muted("table inet wick_shaping")]),
+        Node::body("CAKE already shares the line fairly between home devices. A device limit caps one device below that (a policer: what is over the rate is dropped, and TCP slows down). Priority rules label traffic for CAKE's classes: voice and video first, bulk last."),
+    ];
+    lists.extend(s.limits.iter().map(|l| Node::code(format!("limit {l}"))));
+    lists.extend(s.priorities.iter().map(|p| Node::code(p.to_string())));
+    Node::column(vec![Node::card(now), Node::card(lists), Node::card(kernel)])
 }
 
 /// The concept: this job with its ways, best first. CAKE is adopted when
@@ -724,7 +778,7 @@ mod tests {
 
     #[test]
     fn the_note_reads_back_what_was_applied() {
-        let shape = |kbit| Some(Shape { kbit, overhead: 18, link: LinkLayer::Atm });
+        let shape = |kbit| Some(Shape { kbit, overhead: 18, link: LinkLayer::Atm, classes: Some("diffserv4") });
         let applied = Applied { upload: shape(900), download: shape(7_000) };
         assert_eq!(read_applied(&applied_text("ppp0", &applied)), ("ppp0".to_string(), applied));
         assert_eq!(read_applied("uplink=../x\nupload_kbit=-5\n").0, "", "a bad note reads as nothing");
@@ -733,6 +787,6 @@ mod tests {
     #[test]
     fn a_shape_is_only_made_for_a_speed_above_zero() {
         let s = Settings { upload_kbit: 1_000, ..Settings::default() };
-        assert!(s.shape(Direction::Upload).is_some() && s.shape(Direction::Download).is_none());
+        assert!(s.shape(Direction::Upload, None).is_some() && s.shape(Direction::Download, None).is_none());
     }
 }

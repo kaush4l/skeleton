@@ -17,10 +17,15 @@
 //! home devices (CAKE is both). Downloads go through `wick-ifb`, as with
 //! CAKE. Needs `sch_htb` and `sch_fq_codel` (the board runs `fq_codel`
 //! already). It is the way adopted when the kernel has no `sch_cake`.
+//!
+//! The job's per-device limits work here too (they are policers in the
+//! job's own table, not queues). Its priority rules do not: one fq_codel
+//! queue has no classes to sort into, so this way refuses them.
 
 use wick_core::{Allow, Answers, Change, Command, Look, Need, Plan, Problem, Thing, Way, WayAbout};
 
-use super::{Direction, LinkLayer, Seen, Settings, Shape, TrafficShaping};
+use super::{table, Direction, LinkLayer, Seen, Settings, Shape, TrafficShaping};
+use crate::programs::nft::{self, TableState};
 use crate::programs::{ip, tc};
 
 /// The modules this way asks about: its two queues, CAKE's (to know which
@@ -32,7 +37,7 @@ pub const WAY: WayAbout = WayAbout {
     id: "htb-fq-codel",
     title: "HTB with fq_codel",
     trade_off: "Works on any kernel with the long-standing HTB and fq_codel modules; fair between connections rather than between home devices, and it cannot count VDSL's PTM overhead exactly.",
-    reads: &[ip::READ_ROUTES_V4, tc::READ_QDISCS, tc::READ_MODULE],
+    reads: &[ip::READ_ROUTES_V4, tc::READ_QDISCS, tc::READ_MODULE, nft::READ_RULESET, nft::READ_BOOT_FILE],
     changes: &[
         Change::high(
             Allow::Program {
@@ -49,6 +54,11 @@ pub const WAY: WayAbout = WayAbout {
             Allow::Program { program: "tc", args: &["qdisc", "replace", "dev", "*", "parent", "77:1", "handle", "78:", "fq_codel"] },
             "gives each connection its own short queue under the limiter",
         ),
+        table::CHANGES[0],
+        table::CHANGES[1],
+        table::CHANGES[2],
+        table::CHANGES[3],
+        table::CHANGES[4],
         super::DEL_ROOT,
         super::ADD_INGRESS,
         super::ADD_REDIRECT,
@@ -69,37 +79,52 @@ pub struct HtbFqCodel;
 
 impl Way<TrafficShaping> for HtbFqCodel {
     type Own = ();
-    type Facts = ();
+    type Facts = TableState;
 
     fn about(&self) -> WayAbout {
         WAY
     }
 
-    fn looks(&self, _settings: &Settings, _own: &(), _seen: &Seen, _facts: &()) -> Vec<Look> {
-        super::looks(&MODULES)
+    fn looks(&self, _settings: &Settings, _own: &(), _seen: &Seen, _facts: &TableState) -> Vec<Look> {
+        let mut looks = super::looks(&MODULES);
+        looks.extend(nft::table_looks(&table::TABLE));
+        looks
     }
 
-    fn see(&self, _settings: &Settings, _own: &(), answers: &Answers) -> (Seen, ()) {
-        (super::see(answers, &MODULES, "htb"), ())
+    fn see(&self, _settings: &Settings, _own: &(), answers: &Answers) -> (Seen, TableState) {
+        let mut seen = super::see(answers, &MODULES, "htb");
+        let facts = nft::see_table(&table::TABLE, answers);
+        seen.table_loaded = facts.running();
+        (seen, facts)
     }
 
     /// Wick's HTB queue is on the uplink; or nothing of wick's shapes yet,
     /// the kernel has no `sch_cake` and has `sch_htb`.
-    fn in_use(&self, seen: &Seen, _facts: &()) -> bool {
+    fn in_use(&self, seen: &Seen, _facts: &TableState) -> bool {
         let fresh = !seen.wick_root && !seen.ingress_device;
         seen.ours || (fresh && seen.has_module("sch_cake") == Some(false) && seen.has_module("sch_htb") == Some(true))
     }
 
-    fn adopt(&self, seen: &Seen, _facts: &()) -> (Settings, ()) {
+    fn adopt(&self, seen: &Seen, _facts: &TableState) -> (Settings, ()) {
         (super::adopt(seen), ())
     }
 
-    fn check(&self, _old: &Settings, new: &Settings, _own: &(), seen: &Seen, _facts: &()) -> Vec<Problem> {
-        super::check_queues(new, seen, &MODULES[..2], "HTB with fq_codel")
+    fn check(&self, _old: &Settings, new: &Settings, _own: &(), seen: &Seen, facts: &TableState) -> Vec<Problem> {
+        let mut problems = super::check_queues(new, seen, &MODULES[..2], "HTB with fq_codel");
+        if !new.priorities.is_empty() {
+            problems.push(Problem::about(
+                "priorities",
+                "This way has one queue, so priority rules would change nothing here; they need CAKE's classes (the kernel's sch_cake), and switching ways is not written yet.",
+            ));
+        }
+        problems.extend(table::problems(new, facts));
+        problems
     }
 
-    fn plan(&self, _old: &Settings, new: &Settings, _own: &(), seen: &Seen, _facts: &()) -> Plan {
-        Plan::new(super::steps(new, seen, build))
+    fn plan(&self, _old: &Settings, new: &Settings, _own: &(), seen: &Seen, facts: &TableState) -> Plan {
+        let mut steps = super::steps(new, seen, build, None);
+        steps.extend(table::steps(new, facts));
+        Plan::new(steps)
     }
 }
 
@@ -188,8 +213,18 @@ mod tests {
     }
 
     #[test]
+    fn priority_rules_are_refused_and_device_limits_work_here_too() {
+        let concept = without_cake();
+        let refused = concept.propose(&[("priorities".to_string(), "voice udp 3478".to_string())]);
+        assert!(refused.problems().iter().any(|p| p.says.contains("one queue")));
+        let limited = concept.propose(&[("limits".to_string(), "10.77.0.50 0 5000".to_string())]);
+        assert!(limited.is_ready(), "{:?}", limited.problems());
+        assert!(limited.plan().steps[1].commands[0].shown().contains("ip saddr 10.77.0.50 limit rate over 625000 bytes/second"));
+    }
+
+    #[test]
     fn ptm_is_counted_as_ethernet_with_the_given_overhead() {
-        let shape = Shape { kbit: 50_000, overhead: 30, link: LinkLayer::Ptm };
+        let shape = Shape { kbit: 50_000, overhead: 30, link: LinkLayer::Ptm, classes: None };
         assert!(build("eth1", &shape, Direction::Upload)[0].shown().contains("stab overhead 30 linklayer ethernet"));
     }
 }
