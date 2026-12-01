@@ -51,6 +51,7 @@
 //! JSON, and core depends on serde alone.
 
 use std::marker::PhantomData;
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -62,6 +63,10 @@ use wick_core::{
 
 /// This file, for the lifecycle view.
 pub const SOURCE: &str = file!();
+
+/// Whatever talks to the machine for a look: one question of one way in,
+/// its answer out, shared so that a question several jobs ask is kept once.
+pub type Ask<'a> = dyn FnMut(&WayAbout, &Look) -> Arc<Answer> + 'a;
 
 /// A job, its ways, its settings and the latest look: what the server holds.
 ///
@@ -170,6 +175,13 @@ impl Concept {
     /// look after the settings file was loaded also asks the other ways
     /// whether one of them is the one running (see the file header).
     pub fn look(&mut self, answer: &mut dyn FnMut(&WayAbout, &Look) -> Answer) -> Answers {
+        self.held.look(&mut |way, look| Arc::new(answer(way, look)))
+    }
+
+    /// [`Concept::look`] with answers that are shared, not copied: the
+    /// server keeps what the machine said once per question and hands the
+    /// same answer to every job that asks (P-24).
+    pub fn look_shared(&mut self, answer: &mut Ask) -> Answers {
         self.held.look(answer)
     }
 
@@ -209,6 +221,11 @@ impl Concept {
     /// (after a look with each available way), and adopt its settings.
     /// `answer` talks to the machine, as in [`Concept::look`].
     pub fn adopt(&mut self, answer: &mut dyn FnMut(&WayAbout, &Look) -> Answer) {
+        self.held.adopt(&mut |way, look| Arc::new(answer(way, look)));
+    }
+
+    /// [`Concept::adopt`] with shared answers, as [`Concept::look_shared`].
+    pub fn adopt_shared(&mut self, answer: &mut Ask) {
         self.held.adopt(answer);
     }
 
@@ -236,11 +253,11 @@ trait Held: Send + Sync {
     fn metrics(&self) -> Vec<Metric>;
     fn way_note(&self) -> Option<String>;
     fn probe(&mut self, has: &dyn Fn(&Thing) -> bool);
-    fn look(&mut self, answer: &mut dyn FnMut(&WayAbout, &Look) -> Answer) -> Answers;
+    fn look(&mut self, answer: &mut Ask) -> Answers;
     fn page(&self) -> Node<Action>;
     fn fields(&self) -> Vec<Field>;
     fn propose(&self, typed: &[(String, String)]) -> Proposal;
-    fn adopt(&mut self, answer: &mut dyn FnMut(&WayAbout, &Look) -> Answer);
+    fn adopt(&mut self, answer: &mut Ask);
     fn settings(&self) -> String;
     fn load(&mut self, text: &str) -> Result<(), String>;
 }
@@ -251,7 +268,7 @@ trait HeldWay<J: Job>: Send + Sync {
     fn about(&self) -> WayAbout;
     fn parameters(&self) -> &'static [Parameter];
     /// Look in rounds; keep this way's facts, return the job's.
-    fn look(&mut self, settings: &J::Settings, answer: &mut dyn FnMut(&WayAbout, &Look) -> Answer) -> (Answers, J::Seen);
+    fn look(&mut self, settings: &J::Settings, answer: &mut Ask) -> (Answers, J::Seen);
     fn in_use(&self, seen: &J::Seen) -> bool;
     /// Can it do the job here, by what it saw ([`Way::runs_here`])?
     fn runs_here(&self, seen: &J::Seen) -> bool;
@@ -281,7 +298,7 @@ trait HeldWay<J: Job>: Send + Sync {
     fn runs_beside(&self) -> bool;
     /// Look as a way the job may be handed to: keep what it saw (the job's
     /// facts as this way reads them) beside its own facts.
-    fn look_beside(&mut self, settings: &J::Settings, answer: &mut dyn FnMut(&WayAbout, &Look) -> Answer) -> Answers;
+    fn look_beside(&mut self, settings: &J::Settings, answer: &mut Ask) -> Answers;
     /// What this way saw in its last look beside the active one.
     fn seen_beside(&self) -> Option<&J::Seen>;
     /// This way's own fields as it would start (adopted from its look beside).
@@ -385,7 +402,7 @@ impl<J: Job, W: Way<J>> HeldWay<J> for Kept<J, W> {
         W::PARAMETERS
     }
 
-    fn look(&mut self, settings: &J::Settings, answer: &mut dyn FnMut(&WayAbout, &Look) -> Answer) -> (Answers, J::Seen) {
+    fn look(&mut self, settings: &J::Settings, answer: &mut Ask) -> (Answers, J::Seen) {
         let about = self.way.about();
         let mut answers = Answers::new();
         let (mut seen, mut facts) = (J::Seen::default(), W::Facts::default());
@@ -397,9 +414,9 @@ impl<J: Job, W: Way<J>> HeldWay<J> for Kept<J, W> {
             for question in new {
                 let reply = match wick_core::reach::check_look(&about, &question) {
                     Ok(()) => answer(&about, &question),
-                    Err(refused) => Answer::Failed(refused),
+                    Err(refused) => Arc::new(Answer::Failed(refused)),
                 };
-                answers.insert(question, reply);
+                answers.insert_shared(question, reply);
             }
             (seen, facts) = self.way.see(settings, &self.own, &answers);
         }
@@ -468,7 +485,7 @@ impl<J: Job, W: Way<J>> HeldWay<J> for Kept<J, W> {
     // The handover methods below start with `if !W::HANDOVER`: for a way
     // that takes no part, the compiler drops the rest (it is a constant), so
     // the many ways that never hand over cost no code for it.
-    fn look_beside(&mut self, settings: &J::Settings, answer: &mut dyn FnMut(&WayAbout, &Look) -> Answer) -> Answers {
+    fn look_beside(&mut self, settings: &J::Settings, answer: &mut Ask) -> Answers {
         if !W::HANDOVER {
             return Answers::new();
         }
@@ -746,22 +763,22 @@ impl<J: Job> Holding<J> {
     /// Look through every way the job may be handed to, beside the active
     /// one, so a handover can be planned. A question the active way already
     /// asked is answered from its answer, not asked again.
-    fn look_beside(&mut self, answer: &mut dyn FnMut(&WayAbout, &Look) -> Answer, answers: &mut Answers) {
+    fn look_beside(&mut self, answer: &mut Ask, answers: &mut Answers) {
         for index in self.handover_targets() {
             let Some(way) = self.ways.get_mut(index) else { continue };
             // The active way's answers are read where they are, not copied
             // for each way beside (research RQ-H4).
             let known: &Answers = answers;
-            let more = way.look_beside(&self.settings, &mut |about, look| known.get(look).cloned().unwrap_or_else(|| answer(about, look)));
-            for (look, reply) in more.iter() {
-                answers.insert(look.clone(), reply.clone());
+            let more = way.look_beside(&self.settings, &mut |about, look| known.get_shared(look).unwrap_or_else(|| answer(about, look)));
+            for (look, reply) in more.iter_shared() {
+                answers.insert_shared(look.clone(), Arc::clone(reply));
             }
         }
     }
 
     /// The first look after loading: if the active way is not the one
     /// running, ask the others whether one of them is.
-    fn check_standing(&mut self, seen_by_active: bool, answer: &mut dyn FnMut(&WayAbout, &Look) -> Answer, answers: &mut Answers) {
+    fn check_standing(&mut self, seen_by_active: bool, answer: &mut Ask, answers: &mut Answers) {
         self.standing = Standing::Settled;
         if seen_by_active {
             return;
@@ -772,8 +789,8 @@ impl<J: Job> Holding<J> {
             }
             let Some(way) = self.ways.get_mut(index) else { continue };
             let (more, seen) = way.look(&self.settings, answer);
-            for (look, reply) in more.iter() {
-                answers.insert(look.clone(), reply.clone());
+            for (look, reply) in more.iter_shared() {
+                answers.insert_shared(look.clone(), Arc::clone(reply));
             }
             if way.in_use(&seen) {
                 self.standing = Standing::RunsElsewhere(way.about().id);
@@ -860,7 +877,7 @@ impl<J: Job> Held for Holding<J> {
         }
     }
 
-    fn look(&mut self, answer: &mut dyn FnMut(&WayAbout, &Look) -> Answer) -> Answers {
+    fn look(&mut self, answer: &mut Ask) -> Answers {
         if !self.available(self.active) {
             return Answers::new();
         }
@@ -1008,7 +1025,7 @@ impl<J: Job> Held for Holding<J> {
         proposal.changing_advanced(advanced)
     }
 
-    fn adopt(&mut self, answer: &mut dyn FnMut(&WayAbout, &Look) -> Answer) {
+    fn adopt(&mut self, answer: &mut Ask) {
         let mut first_available = None;
         // An available way that says it cannot do the job here (a kernel
         // without its module): adopted only when no other way can.
