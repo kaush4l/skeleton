@@ -12,8 +12,18 @@ Sometimes a list blocks something you need, like a shop's link or an app's
 login. Then you write that name on your own **allow** list, and the allow
 list always wins. You can also write names to block yourself.
 
+Lists are not only for ads. Others keep out sites that steal passwords
+(phishing), scams and fake shops, adult sites, gambling, and the servers some
+devices use to get around the router's name server. You pick what your home
+wants.
+
 None of the lists is on until you choose one. The page shows each list's
-licence, because their authors set different rules for them.
+keeper, its usual size and its licence, because their authors set different
+rules for them.
+
+Every network at home is covered at once, the guest network too. A device
+that must see everything (a work laptop) can skip the blocklist: you list it
+by its hardware address.
 
 ## How it really works
 
@@ -53,9 +63,34 @@ needed, or a device would reach the tracker over IPv6. `0.0.0.0` rather than
   and the DNS over TLS servers name lookup set (read from its file). A list
   can never cut the router off them.
 
+- **Every home network** is covered: NetworkManager gives every shared
+  network's dnsmasq the same folder, so the guest network and every other
+  network wick made read the same lists.
+- **Exempt devices** skip it. A device listed by its hardware address has
+  its name questions to the router (IPv4, UDP and TCP port 53) sent on to a
+  server you name, by a firewall table of this job's own,
+  `table inet wick_blocklist` (`dnat ip to <server>`, only for questions to
+  the router itself: `fib daddr type local`). Name lookup's forced DNS turns
+  around questions to *other* servers only, so the two never meet; the
+  gatekeeper's preset "Devices ask only the router for names" lets these
+  through, because they were asked of the router. Over IPv6 an exempt device
+  still gets the lists, and its local names (`printer.home.arpa`) do not
+  answer while it skips them.
+
 What it cannot stop: devices that use their own encrypted DNS, apps that
 connect to fixed addresses, and ads served from the same name as the page
 itself.
+
+**Forced DNS and its limit.** A device that asks its own name server (a
+television asking 8.8.8.8) skips the lists, unless name lookup's "Send every
+name question to the router" is on: then the router answers it anyway. DNS
+over HTTPS (DoH) travels on port 443 like every web page, so no rule by port
+can tell it apart. Two things help: the "Encrypted DNS servers" list below
+blocks the names devices look up to find their DoH server, and forced DNS
+answers Firefox's canary name (`use-application-dns.net`) with "no such
+place", which makes Firefox leave its own DoH off unless someone turned it
+on. A device with a DoH server's address built in still skips the lists, and
+the page says so.
 
 ## The ways
 
@@ -70,35 +105,96 @@ fetched again only when the owner, or a schedule the owner approved, asks.
 - Reads: the home profile, `ip -j addr` and `iw dev` (to restart the bridge
   and its access points the first time), wick's shared drop-in, each list's
   download in `/var/lib/wick-blocklist/`, the blocklist file, its wildcard
-  drop-in (`/etc/NetworkManager/dnsmasq-shared.d/wick-blocklist.conf`), and
-  name lookup's DNS over TLS file.
+  drop-in (`/etc/NetworkManager/dnsmasq-shared.d/wick-blocklist.conf`),
+  name lookup's DNS over TLS file, when each download was made
+  (`stat --format=%Y`) and the router's clock (`date -u`), the running
+  firewall rules (`nft -j list ruleset`, root: this job's exemption table,
+  whether forced DNS runs, the gatekeeper's presets), the exemption table's
+  file, and, while counting is on, dnsmasq's lines today (`journalctl -t
+  dnsmasq`).
 - Its own setting: the home profile's name (`wick-lan`), in
   `blocklist.json` under `way_settings`.
 
-The lists this page offers (checked 2026-11-30):
+The lists this page offers (checked 2026-12-01: each list's header, its
+project page, and the size of its download):
 
-| List | Address | Format | Licence |
-|---|---|---|---|
-| StevenBlack unified hosts (ads and malware) | `https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts` | hosts | MIT for the repository; it merges lists that keep their own terms, some for non-commercial use only |
-| OISD small | `https://small.oisd.nl/domainswild2` | wildcard domains (a name and everything under it) | GPL-3.0 (linked from the list's header; the web site states no other terms) |
-| Hagezi Light | `https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/wildcard/light-onlydomains.txt` | wildcard domains (a name and everything under it) | GPL-3.0 |
+| List | Blocks | Kept by | Address | Format | Usual size | Licence |
+|---|---|---|---|---|---|---|
+| StevenBlack unified hosts (ads and malware) | ads and trackers | Steven Black ([github.com/StevenBlack/hosts](https://github.com/StevenBlack/hosts)) | `https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts` | hosts | 80,616 names, 2,403 KiB | MIT for the repository; it merges lists that keep their own terms, some for non-commercial use only |
+| OISD small | ads and trackers | Stephan van Ruth ([oisd.nl](https://oisd.nl/)) | `https://small.oisd.nl/domainswild2` | wildcard domains | 63,734 names, 1,220 KiB | GPL-3.0 (linked from the list's header; the web site states no other terms) |
+| Hagezi Light | ads and trackers | HaGeZi ([github.com/hagezi/dns-blocklists](https://github.com/hagezi/dns-blocklists)) | `https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/wildcard/light-onlydomains.txt` | wildcard domains | 80,907 names, about 1,600 KiB | GPL-3.0 |
+| Phishing Army (phishing sites) | phishing and malware | Phishing Army, a community project ([phishing.army](https://phishing.army/)) | `https://phishing.army/download/phishing-army-domains.txt` | plain domains, every name written out | 146,966 names, 3,123 KiB | free to use with no added restriction for people or organisations (its "Usage & licensing" page); built from PhishTank, OpenPhish, CERT.PL and others, whose own terms may differ for commercial use; generator GPL-3.0 |
+| Hagezi Fake (scams and fake shops) | scams and fake shops | HaGeZi | `https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/wildcard/fake-onlydomains.txt` | wildcard domains | 10,717 names, 184 KiB | GPL-3.0 |
+| OISD NSFW small (adult sites) | adult sites | Stephan van Ruth (oisd.nl) | `https://nsfw-small.oisd.nl/domainswild2` | wildcard domains | 17,343 names, 243 KiB | GPL-3.0 (the list's header links its LICENSE) |
+| Hagezi Gambling mini | gambling | HaGeZi | `https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/wildcard/gambling.mini-onlydomains.txt` | wildcard domains | 54,164 names, 931 KiB | GPL-3.0 |
+| Hagezi Encrypted DNS servers (DoH bypass) | encrypted DNS servers | HaGeZi | `https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/wildcard/doh-onlydomains.txt` | wildcard domains | 3,609 names, about 70 KiB | GPL-3.0 |
 
-On that day StevenBlack's list held 80,616 names (2.4 MB), OISD small
-63,734 and Hagezi Light 80,118. The lists are never part of the program:
-they are fetched when you choose them.
+Phishing Army alone holds more names than "Most blocked names" allows at
+first (85,000): to use it, raise that and wickd's `answer_limit_kib`
+together (its hosts file is then about 6.9 MB). The lists are never part of
+the program: they are fetched when you choose them.
+
+**Looked at and left out** (2026-12-01), so nobody adds them by mistake:
+
+- abuse.ch URLhaus and ThreatFox host files: downloads now need a personal
+  key (Auth-Key), which a fixed list address cannot hold.
+- Hagezi's newly registered domains (NRD) lists: 2.4 to 2.9 million names
+  each, far beyond what the board's name server and wickd's memory budget
+  (20 MB) are for; the same for Hagezi's Threat Intelligence Feeds (170,887
+  names in "mini", over a million in full).
+- Hagezi NSFW (103,788 names) and OISD NSFW (full): OISD NSFW small keeps
+  the most visited ones within the default limit.
+- Lists in adblock syntax only (EasyList, EasyPrivacy, AdGuard): most of
+  their lines are page rules a name server cannot use.
 
 ## What this page shows
 
+- **Shield**, at the top: whether the blocklist is on, what is on (the
+  chosen lists by what they block), when each list was last fetched, what it
+  costs (the size of the files the name server reads, the downloads kept,
+  that each download tells the list's site the router's address, that a
+  wildcard list's change restarts the home network, and the privacy cost of
+  counting), the names turned away most (if you asked),
+  whether forced DNS runs (read from the running firewall rules), the DoH
+  limit said plainly, and the gatekeeper's known address lists and hardening
+  presets that run beside it, with links to Name lookup and the Gatekeeper.
+- **Numbers now** (the job's metrics, drawn as the page's grid, the same on
+  the concepts page and over MCP): names answered with nothing; lists chosen; questions turned
+  away today (or "not known" with why: counting is off, the diary is not on
+  yet, the journal could not be read); the space the blocked names take; the
+  names you allowed; the devices that skip it; and each chosen list's age
+  (from its download's time, `stat --format=%Y`, and the router's clock,
+  `date -u`; "not known" when either cannot be read). Never a zero for a
+  number that could not be read.
 - **Blocking now**: how many names the router answers with nothing, or
   "off". "Read from" says where this came from. When the blocklist's own
   files cannot be read, it says "not known", never "off", and nothing is
   planned (round-2 board run, BD-05); a download that cannot be read is
   "not known" too, never "not fetched".
-- **Lists**: each list, whether you chose it, its download (names, lines
-  refused, size) or "not fetched yet", and its licence.
+- **Lists**: each list, what it blocks, whether you chose it, its download
+  (names, lines refused, size, how long ago) or "not fetched yet", its usual
+  size, its licence and keeper.
+- **Devices that skip the blocklist**: the devices listed, where their
+  questions go, and whether the rules that send them on are loaded.
 - How to fetch the lists again on a timer: two Schedules lines (below).
 - The names the lists held that were kept reachable because the router
   needs them, and how many names are on your own two lists.
+
+## What this job measures
+
+Numbers (`Job::metrics`), all read by the same look as the page and drawn
+in its "Numbers now" grid; one that could not be read is "not known" with
+the reason, never a zero.
+
+| Key | Plain name | Expert term | Unit | Read from |
+|---|---|---|---|---|
+| `names_blocked` | Names answered with nothing | sinkholed domains (hosts entries and local= domains) | count | the blocklist file and its wildcard drop-in; not known when they cannot be read |
+| `lists_in_use` | Lists chosen | enabled blocklist feeds | count | the settings |
+| `turned_away_today` | Questions turned away today | answers from the blocklist since local midnight (dnsmasq log-queries) | count | `journalctl -t dnsmasq --since today` while counting is on; not known (with why) while it is off, before the diary runs, or when the journal cannot be read |
+| `blocklist_bytes` | Space the blocked names take | bytes of the hosts file and the local= drop-in | bytes | the two files |
+| `allowed_names` | Names you allowed | allowlist entries | count | the settings |
+| `exempt_devices` | Devices that skip the blocklist | exempt clients (by MAC) | count | the settings |
+| `list_age_<id>` | Age of each chosen list | seconds since the download (file mtime) | seconds | `stat --format=%Y` of its download and `date -u`; not known before a download or without the clock |
 
 ## Settings
 
@@ -108,17 +204,66 @@ On: fetch this list and block its names. Licence: MIT for the repository;
 some of the lists it merges are for non-commercial use only. Expert note:
 hosts format.
 
+Default: off.
+
 ### Use OISD small
 
 On: fetch this list and block its names, each with every name under it.
 A change to its names restarts the home network. Licence: GPL-3.0. Expert
 note: wildcard domains (`domainswild2`), written as `local=/<name>/`.
 
+Default: off.
+
 ### Use Hagezi Light
 
 On: fetch this list and block its names, each with every name under it.
 A change to its names restarts the home network. Licence: GPL-3.0. Expert
 note: wildcard domains, written as `local=/<name>/`.
+
+Default: off.
+
+### Use Phishing Army (phishing sites)
+
+On: fetch this list of sites that steal passwords and block each name on it
+exactly (the list writes out every name). About 147,000 names: raise "Most
+blocked names" and wickd's `answer_limit_kib` first. Licence: free to use
+(its "Usage & licensing" page); its sources keep their own terms. Expert
+note: plain domains, written into the hosts file.
+
+Default: off.
+
+### Use Hagezi Fake (scams and fake shops)
+
+On: fetch this list and block its names, each with every name under it.
+Licence: GPL-3.0. Expert note: wildcard domains, `local=/<name>/`.
+
+Default: off.
+
+### Use OISD NSFW small (adult sites)
+
+On: fetch this list of adult sites (the most visited ones) and block its
+names, each with every name under it. Licence: GPL-3.0. Expert note:
+wildcard domains, `local=/<name>/`.
+
+Default: off.
+
+### Use Hagezi Gambling mini
+
+On: fetch this list of gambling sites and block its names, each with every
+name under it. Licence: GPL-3.0. Expert note: wildcard domains.
+
+Default: off.
+
+### Use Hagezi Encrypted DNS servers (DoH bypass)
+
+On: fetch this list of the names of encrypted DNS servers (DNS over HTTPS
+and TLS) and block them, so a device that looks one up to skip the router
+does not find it. A device with a server's address built in still gets
+through. Licence: GPL-3.0. Expert note: wildcard domains; pairs with name
+lookup's forced DNS and the gatekeeper's "Devices ask only the router for
+names".
+
+Default: off.
 
 ### Names to allow
 
@@ -131,11 +276,51 @@ One name per line, like `ads.example.com`, blocked exactly (not the names
 under it), unless it is also allowed. A single name or a top-level domain is
 refused, and so is a name the router needs. Expert note: own blocklist.
 
+### Devices that skip the blocklist
+
+One device per line, by its hardware address (`02:00:00:00:00:0d`). Its name
+questions to the router are sent on to the server below, so nothing is
+blocked for it. Only over IPv4; its local names (`printer.home.arpa`) do not
+answer while it skips. Applying loads the job's own firewall table (high
+impact). Expert note: `dnat ip to <server>` for `ether saddr <device>`,
+UDP and TCP 53, `fib daddr type local`, in `table inet wick_blocklist`
+(prerouting, priority dstnat).
+
+### Name server for those devices
+
+The IPv4 address the exempt devices' questions go to (`9.9.9.9` is Quad9).
+Needed when a device is listed; the unspecified address, loopback, a group
+address and a link-local one are refused.
+
+### Count what is turned away
+
+On: dnsmasq writes every name question into the router's system journal
+(`log-queries`), and this page counts the ones the blocklist answered today.
+**Privacy:** that diary says which device asked for which name. Anyone who
+can read the journal (root, the `adm` and `systemd-journal` groups) can see
+it until the journal rotates. wick reads only the blocklist's own answers and
+keeps no device address. Turning it on or off restarts the home network
+(the switch lives in the wildcard drop-in, which dnsmasq reads when it
+starts). Off at first. Expert note: `journalctl -t dnsmasq --since today -o
+cat --no-pager -n <lines>`; answers from the blocklist's hosts file and
+`config <name> is NXDOMAIN` under its wildcard names are counted.
+
+Default: off.
+
+### Show the names turned away most
+
+On (with counting on): the Shield card lists the ten names turned away most
+today, never which device asked. Expert note: top sinkholed names.
+
+Default: off.
+
 ### Fetch the chosen lists again now
 
 On: this plan downloads every chosen list again. The new copies are used
 with the next Apply, after they were read and checked. It is a request, not
 a setting: it is never stored. Expert note: refresh, download again.
+
+Default: off (a request, never stored, so it is off again after Keep).
 
 ### Use the downloaded lists now
 
@@ -156,12 +341,28 @@ wildcard list's names did change, that plan restarts it (high impact), and
 a schedule approved without that restart is not run, and you are told.
 Expert note: rebuild the blocklist from the last download.
 
+Default: off (a request, never stored, so it is off again after Keep).
+
 ### Largest list download
 
 A list bigger than this is not downloaded: curl stops at this size, even in
 the middle of a download. wickd also reads at most its `answer_limit_kib`
 (4096 KiB unless changed) of a download back. Unit: KiB. Default 4096, range
 64 to 65536.
+
+### Most list text held
+
+The most the chosen lists may come to together, as downloaded (before a
+download, as the catalogue says they usually are). wickd reads every chosen
+list to build the blocklist, and what it read stays in its memory while the
+page is open (every page holds a copy). Measured (2026-12-01, release
+build, synthetic lists of the usual sizes): a list of 1.6 MB costs about 8
+to 10 MB of memory, StevenBlack's 2.4 MB about 13 MB; wickd's whole memory
+budget on the board is 20 MB. So the default fits OISD small or Hagezi
+Light with the small lists (Fake, NSFW small, DoH); StevenBlack and Phishing
+Army need it raised, knowing the cost, and the plan is refused with the sum
+until then. A list you turn off has its download removed (low impact), so
+it is not read again. Unit: KiB. Default 2048, range 256 to 65536.
 
 ### Longest a download may take
 
@@ -180,9 +381,16 @@ names. Default 85000, range 1000 to 2000000.
 
 ### Most names in your own lists
 
-How many names your allow list and your block list may each hold. A form
-field also takes at most 16 KiB, about a thousand names. Unit: names. Default
-500, range 1 to 2000.
+How many names your allow list and your block list may each hold (and how
+many devices may skip it). A form field also takes at most 16 KiB, about a
+thousand names. Unit: names. Default 500, range 1 to 2000.
+
+### Diary lines read for the count
+
+With counting on, how many of today's newest dnsmasq lines the page reads
+(each question writes two or three). More lines count further back into the
+day; when the count reads this many, the page says it stopped short of
+midnight. Unit: lines. Default 20000, range 1000 to 50000.
 
 ## Exactly what Apply does on the board
 
@@ -247,6 +455,34 @@ systemctl restart hostapd@wlp3s0.service
 
 Guests are then kept from the same names as everyone at home.
 
+With counting on, the same drop-in holds one more line, `log-queries`,
+with a sentence in the step's notice that the journal now keeps every
+question and who asked it.
+
+With a device listed under "Devices that skip the blocklist", two more
+steps write, check and load this job's own table:
+
+```
+write /etc/wick/nftables/wick_blocklist.check
+nft -c -f /etc/wick/nftables/wick_blocklist.check
+write /etc/wick/nftables/wick_blocklist.nft
+  table inet wick_blocklist {
+    chain prerouting {
+      type nat hook prerouting priority dstnat; policy accept;
+      iifname "br-wick" ether saddr 02:00:00:00:00:0d meta nfproto ipv4 udp dport 53 fib daddr type local dnat ip to 9.9.9.9 comment "..."
+      iifname "br-wick" ether saddr 02:00:00:00:00:0d meta nfproto ipv4 tcp dport 53 fib daddr type local dnat ip to 9.9.9.9 comment "..."
+    }
+  }
+nft -f /etc/wick/nftables/wick_blocklist.nft
+```
+
+(with every other network's bridge beside `br-wick`). The kernel forgets
+the table at a restart, and boot does not load it again yet: until the next
+Apply, the exempt devices get the lists like everyone else (the safe side),
+and the page says the rules are not loaded. With no device listed, the table
+and its file are removed. Undo puts the old table back, or removes the new
+one.
+
 If nothing differs from what the machine has, nothing runs.
 
 ### Impact and what you will notice
@@ -259,6 +495,10 @@ If nothing differs from what the machine has, nothing runs.
 - Changing the wildcard names (choosing OISD or Hagezi, a new download of
   them, turning them off) is **high impact**: the home network restarts.
 - Fetching tells the list's site the router's internet address.
+- Turning counting on or off is **high impact** (the home network
+  restarts) and has a privacy cost (above).
+- Listing or removing an exempt device is **high impact** (a firewall
+  table).
 - Changing a parameter is high impact for an agent too.
 
 ## Safety notes
@@ -270,7 +510,9 @@ If nothing differs from what the machine has, nothing runs.
 - **Licences.** The lists are fetched on your choice and never bundled.
   StevenBlack's merged sources include non-commercial terms; OISD and Hagezi
   are GPL-3.0.
-- **Privacy.** This page keeps no record of who looked up what.
+- **Privacy.** wick keeps no record of who looked up what. Counting asks
+  dnsmasq to write such a record into the system journal, so it is off until
+  you turn it on, and the page says what it costs.
 - **To verify on the board** (dnsmasq 2.90): that hosts files in the folder
   are read with eight names to a line, before apply mode is used.
 
@@ -282,4 +524,10 @@ If nothing differs from what the machine has, nothing runs.
 - [StevenBlack/hosts](https://github.com/StevenBlack/hosts),
   [Hagezi dns-blocklists](https://github.com/hagezi/dns-blocklists),
   [OISD](https://oisd.nl/).
+- [Phishing Army](https://phishing.army/) and its "Usage & licensing" page.
+- [dnsmasq(8)](https://manpages.ubuntu.com/manpages/noble/man8/dnsmasq.8.html):
+  `--log-queries`, `--local`; journalctl(1): `-t`, `--since`, `-o cat`.
+- nft(8): `dnat`, `fib daddr type local`, `ether saddr`.
+- CIS Controls v8, safeguard 9.2 ("Use DNS filtering services").
+- Mozilla, "Canary domain - use-application-dns.net".
 - `docs/research/networking-sources.md`, section 7; docs/standard.md H-06.

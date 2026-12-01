@@ -21,12 +21,29 @@
 //! restarts the home network (high impact: every device drops for a few
 //! seconds). A wildcard name that would cover something the router needs,
 //! or a name you allowed, is left out (blocking less, never the router's
-//! own needs).
+//! own needs). The same drop-in holds `log-queries` while the owner counts
+//! what is turned away ([`crate::programs::dnsmasq_log`]).
+//!
+//! **Exempt devices** skip the blocklist through a firewall table of this
+//! job's own, `table inet wick_blocklist` ([`EXEMPT_TABLE`], architecture
+//! A22): a name question an exempt device (by hardware address) sends to
+//! the router itself over IPv4 (UDP or TCP 53, `fib daddr type local`) is
+//! sent on to the server the owner named (`dnat ip to <server>`), so it is
+//! answered from outside, unblocked. It never meets name lookup's forced
+//! DNS (`table inet wick_names` turns around questions to *other* servers,
+//! `fib daddr type != local`), and the gatekeeper's preset "Devices ask
+//! only the router for names" lets it pass (its first destination was the
+//! router). Checked with `nft -c -f`, loaded with `nft -f`; high impact.
+//! The kernel forgets it at a restart and boot does not load it yet, so
+//! until the next Apply the exempt devices get the lists (the safe side).
 //!
 //! What is read: the shared home network and wick's drop-in (the folders
-//! must be on), each chosen list's download in `/var/lib/wick-blocklist/`,
-//! the blocklist file now, and name lookup's DNS-over-TLS file (its servers
-//! are never blocked).
+//! must be on), each catalogue list's download in `/var/lib/wick-blocklist/`
+//! and when it was made (`stat`), the router's clock (`date -u`), the
+//! blocklist file now and its wildcard drop-in, name lookup's DNS-over-TLS
+//! file (its servers are never blocked), the running firewall rules (this
+//! job's table, and whether forced DNS and the gatekeeper's presets run;
+//! they need root), and, while counting is on, dnsmasq's lines today.
 //!
 //! What Apply does:
 //!
@@ -44,18 +61,25 @@
 //! - the first time only, wick's shared folders are turned on: one
 //!   high-impact step that restarts the home network
 //!   ([`crate::programs::dnsmasq::turn_on_folders`]).
+//! - **exemptions**: the exemption table written, checked and loaded, or
+//!   removed when no device is listed (high impact).
+//! - the download of a list that is no longer chosen is removed (low
+//!   impact), so wickd does not read it at every look.
 
 use serde::{Deserialize, Serialize};
 use wick_core::{Allow, Answer, Answers, Change, Command, Look, Need, Plan, Problem, Step, Thing, Way, WayAbout};
 
-use super::{
-    covers_router_needs, read_list, router_needs, Blocklist, Fetched, Matches, Seen, Settings, CATALOGUE, FETCH_TIME, LARGEST_DOWNLOAD,
-    MOST_NAMES,
+use super::catalogue::{
+    HAGEZI_DOH, HAGEZI_FAKE, HAGEZI_GAMBLING_MINI, HAGEZI_LIGHT, OISD_NSFW_SMALL, OISD_SMALL, PHISHING_ARMY, STEVENBLACK,
 };
-use super::{HAGEZI_LIGHT_URL, OISD_SMALL_URL, STEVENBLACK_URL};
+use super::{
+    needed_names, read_list, within, Blocklist, Fetched, Matches, Seen, Settings, CATALOGUE, FETCH_TIME, LARGEST_DOWNLOAD, MOST_NAMES,
+    QUERY_LINES, TOP_NAMES,
+};
 use crate::net::DomainName;
 use crate::programs::dnsmasq::{self, OtherNetwork, SharedHome};
-use crate::programs::{hostapd, ip, iw, nmcli};
+use crate::programs::nft::{self, Loaded, NewChain, OwnTable, TableState};
+use crate::programs::{date, dnsmasq_log, hostapd, ip, iw, nmcli, stat};
 
 /// This job's file in wick's shared hosts folder: names blocked exactly.
 const HOSTS_FILE: &str = "/etc/wick/dnsmasq/hosts.d/blocklist";
@@ -67,6 +91,18 @@ const WILDCARD_FILE: &str = "/etc/NetworkManager/dnsmasq-shared.d/wick-blocklist
 /// names of its servers are never blocked.
 const RESOLVED_FILE: &str = "/etc/systemd/resolved.conf.d/wick.conf";
 
+/// The tables of other jobs this way looks for in the running rules (read
+/// only, never changed): name lookup's forced DNS and the gatekeeper's.
+const FORCED_DNS_TABLE: &str = "wick_names";
+const GATEKEEPER_TABLE: &str = crate::firewall::GUARD_TABLE;
+
+/// This job's own firewall table: the exempt devices' questions sent on.
+pub const EXEMPT_TABLE: OwnTable = OwnTable {
+    name: "wick_blocklist",
+    file: "/etc/wick/nftables/wick_blocklist.nft",
+    check_file: "/etc/wick/nftables/wick_blocklist.check",
+};
+
 /// How many names follow one address on a line of the blocklist file.
 /// hosts(5) allows several; eight keeps the file small and the lines short.
 const NAMES_PER_LINE: usize = 8;
@@ -77,6 +113,39 @@ const NAMES_PER_LINE: usize = 8;
 /// error a failed step; `--max-filesize` stops a download at the size cap
 /// even while it runs (curl 8.4.0 and later; noble has 8.5.0).
 const FETCH: [&str; 7] = ["--disable", "--proto", "=https", "--tlsv1.2", "--fail", "--silent", "--show-error"];
+
+/// One catalogue list's whole download command, as the declaration allows
+/// it: the fixed options, the size and time caps (`?`: the numbers from the
+/// parameters), the list's own download file and its own HTTPS address.
+/// Written once here so every list's line reads the same; each use is one
+/// low-impact [`Change`].
+macro_rules! fetch {
+    ($list:expr, $does:literal) => {
+        Change::low(
+            Allow::Program {
+                program: "curl",
+                args: &[
+                    FETCH[0],
+                    FETCH[1],
+                    FETCH[2],
+                    FETCH[3],
+                    FETCH[4],
+                    FETCH[5],
+                    FETCH[6],
+                    "--create-dirs",
+                    "--max-filesize",
+                    "?",
+                    "--max-time",
+                    "?",
+                    "--output",
+                    $list.download,
+                    $list.url,
+                ],
+            },
+            $does,
+        )
+    };
+}
 
 pub const WAY: WayAbout = WayAbout {
     job: "blocklist",
@@ -93,80 +162,25 @@ pub const WAY: WayAbout = WayAbout {
         Allow::File { path: "/var/lib/wick-blocklist/*.download" },
         Allow::File { path: RESOLVED_FILE },
         Allow::File { path: WILDCARD_FILE },
+        Allow::Program { program: "stat", args: &["--format=%Y", "/var/lib/wick-blocklist/*.download"] },
+        date::READ_UTC_NOW,
+        dnsmasq_log::READ_TODAY,
+        nft::READ_RULESET,
+        nft::READ_BOOT_FILE,
+        Allow::File { path: EXEMPT_TABLE.file },
     ],
     changes: &[
-        Change::low(
-            Allow::Program {
-                program: "curl",
-                args: &[
-                    FETCH[0],
-                    FETCH[1],
-                    FETCH[2],
-                    FETCH[3],
-                    FETCH[4],
-                    FETCH[5],
-                    FETCH[6],
-                    "--create-dirs",
-                    "--max-filesize",
-                    "?",
-                    "--max-time",
-                    "?",
-                    "--output",
-                    "/var/lib/wick-blocklist/stevenblack.download",
-                    STEVENBLACK_URL,
-                ],
-            },
-            "downloads StevenBlack's list into a file nothing reads yet",
-        ),
-        Change::low(
-            Allow::Program {
-                program: "curl",
-                args: &[
-                    FETCH[0],
-                    FETCH[1],
-                    FETCH[2],
-                    FETCH[3],
-                    FETCH[4],
-                    FETCH[5],
-                    FETCH[6],
-                    "--create-dirs",
-                    "--max-filesize",
-                    "?",
-                    "--max-time",
-                    "?",
-                    "--output",
-                    "/var/lib/wick-blocklist/oisd-small.download",
-                    OISD_SMALL_URL,
-                ],
-            },
-            "downloads OISD's small list into a file nothing reads yet",
-        ),
-        Change::low(
-            Allow::Program {
-                program: "curl",
-                args: &[
-                    FETCH[0],
-                    FETCH[1],
-                    FETCH[2],
-                    FETCH[3],
-                    FETCH[4],
-                    FETCH[5],
-                    FETCH[6],
-                    "--create-dirs",
-                    "--max-filesize",
-                    "?",
-                    "--max-time",
-                    "?",
-                    "--output",
-                    "/var/lib/wick-blocklist/hagezi-light.download",
-                    HAGEZI_LIGHT_URL,
-                ],
-            },
-            "downloads Hagezi's Light list into a file nothing reads yet",
-        ),
+        fetch!(STEVENBLACK, "downloads StevenBlack's list into a file nothing reads yet"),
+        fetch!(OISD_SMALL, "downloads OISD's small list into a file nothing reads yet"),
+        fetch!(HAGEZI_LIGHT, "downloads Hagezi's Light list into a file nothing reads yet"),
+        fetch!(PHISHING_ARMY, "downloads Phishing Army's list into a file nothing reads yet"),
+        fetch!(HAGEZI_FAKE, "downloads Hagezi's Fake list into a file nothing reads yet"),
+        fetch!(OISD_NSFW_SMALL, "downloads OISD's NSFW small list into a file nothing reads yet"),
+        fetch!(HAGEZI_GAMBLING_MINI, "downloads Hagezi's Gambling mini list into a file nothing reads yet"),
+        fetch!(HAGEZI_DOH, "downloads Hagezi's list of encrypted DNS servers into a file nothing reads yet"),
         Change::low(
             Allow::File { path: "/var/lib/wick-blocklist/*.download" },
-            "removes a download nothing uses yet (when a fetch is undone)",
+            "removes a download nothing uses (when a fetch is undone, or its list was turned off)",
         ),
         Change::low(
             Allow::File { path: HOSTS_FILE },
@@ -174,7 +188,7 @@ pub const WAY: WayAbout = WayAbout {
         ),
         Change::high(
             Allow::File { path: WILDCARD_FILE },
-            "writes the names blocked with everything under them; dnsmasq reads them when the home network restarts",
+            "writes the names blocked with everything under them (and the diary switch, while counting); dnsmasq reads them when the home network restarts",
         ),
         dnsmasq::MAKE_HOSTS_DIR,
         dnsmasq::MAKE_DHCP_HOSTS_DIR,
@@ -182,6 +196,23 @@ pub const WAY: WayAbout = WayAbout {
         nmcli::BRING_UP,
         hostapd::RESTART,
         dnsmasq::RESTART_POOL_UNIT,
+        Change::low(Allow::File { path: EXEMPT_TABLE.check_file }, "writes the exemption rules to a scratch copy that nothing loads"),
+        Change::low(
+            Allow::Program { program: "nft", args: &["-c", "-f", EXEMPT_TABLE.check_file] },
+            "checks the scratch copy without loading it; changes nothing",
+        ),
+        Change::high(
+            Allow::File { path: EXEMPT_TABLE.file },
+            "writes the exemption rules, which load again at boot; a wrong rule sends a device's names elsewhere",
+        ),
+        Change::high(
+            Allow::Program { program: "nft", args: &["-f", EXEMPT_TABLE.file] },
+            "loads the exemption rules: the listed devices' name questions go to the server you named",
+        ),
+        Change::high(
+            Allow::Program { program: "nft", args: &["destroy", "table", "inet", EXEMPT_TABLE.name] },
+            "removes the exemption rules: every device gets the blocklist again",
+        ),
     ],
     needs: &[
         Need { thing: Thing::Program("curl"), why: "downloads the lists you choose", install: "apt install curl" },
@@ -224,6 +255,11 @@ pub struct Facts {
     /// The other shared networks: their dnsmasq reads the wildcard drop-in
     /// too, so a change restarts them as well (round-3 judging NW3-11).
     pub others: Vec<OtherNetwork>,
+    /// The other shared networks could not be read (why): the exemption
+    /// rules must name every network's bridge, so they wait.
+    pub others_unread: Option<String>,
+    /// This job's exemption table on the machine.
+    pub exempt_table: TableState,
 }
 
 impl Way<Blocklist> for DnsmasqHosts {
@@ -234,14 +270,22 @@ impl Way<Blocklist> for DnsmasqHosts {
         WAY
     }
 
-    fn looks(&self, _settings: &Settings, own: &Own, _seen: &Seen, _facts: &Facts) -> Vec<Look> {
+    fn looks(&self, settings: &Settings, own: &Own, seen: &Seen, _facts: &Facts) -> Vec<Look> {
         let mut looks = dnsmasq::shared_home_looks(own.profile());
         looks.extend([Look::file(HOSTS_FILE), Look::file(RESOLVED_FILE), Look::file(WILDCARD_FILE), dnsmasq::other_networks_look()]);
         looks.extend(CATALOGUE.iter().map(|list| Look::file(list.download)));
+        looks.extend(nft::table_looks(&EXEMPT_TABLE));
+        looks.push(date::utc_now());
+        // Round two: when each download that is there was made, and, while
+        // counting, today's lines.
+        looks.extend(CATALOGUE.iter().filter(|l| seen.fetched(l.id).is_some()).map(|l| stat::modified(l.download)));
+        if settings.count_turned_away {
+            looks.push(dnsmasq_log::today(query_lines(settings)));
+        }
         looks
     }
 
-    fn see(&self, _settings: &Settings, own: &Own, answers: &Answers) -> (Seen, Facts) {
+    fn see(&self, settings: &Settings, own: &Own, answers: &Answers) -> (Seen, Facts) {
         let home = dnsmasq::see_shared_home(answers, own.profile());
         let mut seen = Seen {
             source: format!("wick's dnsmasq folder and the downloads in /var/lib/wick-blocklist (profile {})", own.profile()),
@@ -251,12 +295,17 @@ impl Way<Blocklist> for DnsmasqHosts {
         let mut facts = Facts { home, ..Facts::default() };
         match dnsmasq::see_other_networks(answers) {
             Ok(others) => facts.others = others,
-            Err(why) => seen.notes.push(format!("{why} A change to the wildcard lists restarts only the home network.")),
+            Err(why) => {
+                seen.notes.push(format!("{why} A change to the wildcard lists restarts only the home network."));
+                facts.others_unread = Some(why);
+            }
         }
         seen.files_read = true;
+        let mut bytes = 0;
         match answers.get(&Look::file(HOSTS_FILE)) {
             Some(Answer::Text(text)) => {
                 facts.live = Some(fingerprint(text));
+                bytes += text.len();
                 seen.blocking = Some(text.lines().filter(|l| l.starts_with("0.0.0.0 ")).map(|l| l.split_whitespace().count() - 1).sum());
             }
             Some(Answer::Failed(why)) => {
@@ -265,12 +314,14 @@ impl Way<Blocklist> for DnsmasqHosts {
             }
             _ => {}
         }
+        let mut wildcard_text = None;
         match answers.get(&Look::file(WILDCARD_FILE)) {
             Some(Answer::Text(text)) => {
                 facts.wildcard_live = Some(fingerprint(text));
-                let below: usize =
-                    text.lines().filter_map(|l| l.strip_prefix("local=/")).map(|l| l.split('/').filter(|n| !n.is_empty()).count()).sum();
+                bytes += text.len();
+                let below = dnsmasq_log::local_names(text).len();
                 seen.blocking = Some(seen.blocking.unwrap_or(0) + below);
+                wildcard_text = Some(text.as_str());
             }
             Some(Answer::Failed(why)) => {
                 seen.files_read = false;
@@ -278,6 +329,7 @@ impl Way<Blocklist> for DnsmasqHosts {
             }
             _ => {}
         }
+        seen.file_bytes = seen.files_read.then_some(bytes);
         if let Some(text) = answers.text(&Look::file(RESOLVED_FILE)) {
             facts.dot_names = text
                 .lines()
@@ -286,6 +338,7 @@ impl Way<Blocklist> for DnsmasqHosts {
                 .filter_map(|word| word.split_once('#').and_then(|(_, name)| DomainName::parse(name).ok()))
                 .collect();
         }
+        seen.now = answers.text(&date::utc_now()).and_then(stat::seconds_since_1970);
         for list in CATALOGUE {
             let fetched = match answers.get(&Look::file(list.download)) {
                 Some(Answer::Text(text)) => Some(read_list(text)),
@@ -296,25 +349,31 @@ impl Way<Blocklist> for DnsmasqHosts {
                 }
                 _ => None,
             };
+            if let Some(at) = answers.text(&stat::modified(list.download)).and_then(stat::parse_modified) {
+                seen.downloaded_at.push((list.id, at));
+            }
             seen.fetched.push((list.id, fetched));
         }
         let mut kept: Vec<String> = Vec::new();
+        let needed_names = needed_names(&facts.dot_names);
         for (id, fetched) in &seen.fetched {
             let below = CATALOGUE.iter().any(|l| l.id == *id && l.matches == Matches::AndBelow);
             for name in fetched.iter().flat_map(|f| f.names.lines()) {
-                let needed = DomainName::parse(name).is_ok_and(|n| {
-                    if below {
-                        covers_router_needs(&n, &facts.dot_names)
-                    } else {
-                        router_needs(&n, &facts.dot_names)
-                    }
-                });
+                let needed = needed_names.iter().any(|n| within(name, n) || (below && within(n, name)));
                 if needed && !kept.iter().any(|k| k == name) {
                     kept.push(name.to_string());
                 }
             }
         }
         seen.kept = kept;
+        seen.turned_away = settings.count_turned_away.then(|| turned_away(settings, answers, wildcard_text));
+        facts.exempt_table = nft::see_table(&EXEMPT_TABLE, answers);
+        seen.exemptions_running = facts.exempt_table.running();
+        if let Some(ruleset) = &facts.exempt_table.ruleset {
+            seen.forced_dns =
+                Some(ruleset.rules_of("inet", FORCED_DNS_TABLE).any(|r| r.comment.as_deref().is_some_and(|c| c.starts_with("forced DNS"))));
+            seen.gatekeeper_shields = gatekeeper_shields(ruleset);
+        }
         (seen, facts)
     }
 
@@ -336,6 +395,7 @@ impl Way<Blocklist> for DnsmasqHosts {
         if !seen.files_read {
             problems.push(Problem::general("The blocklist's own files could not be read, so what is blocked now is not known and a change could not be compared. Nothing can be planned until they can."));
         }
+        problems.extend(exempt_problems(new, facts));
         for list in CATALOGUE.iter().filter(|l| !new.fetch_now && new.chose(l) && seen.unreadable.contains(&l.id)) {
             problems.push(Problem::about(
                 list.key,
@@ -384,37 +444,197 @@ impl Way<Blocklist> for DnsmasqHosts {
                         )),
                 );
             }
+            steps.extend(forget_unchosen(new, seen));
+            steps.extend(exempt_steps(new, facts));
             return Plan::new(steps);
         }
         let names = blocked(new, seen, &facts.dot_names);
         let below = blocked_below(new, seen, &facts.dot_names);
-        let exact_changes = if names.is_empty() {
-            facts.live.is_some()
-        } else {
-            new.use_downloaded || facts.live != Some(fingerprint(&hosts_text(&names)))
+        // Built once: the file can be megabytes (round-4 research RQ-H4).
+        let hosts = (!names.is_empty()).then(|| hosts_text(&names));
+        let exact_changes = match &hosts {
+            None => facts.live.is_some(),
+            Some(text) => new.use_downloaded || facts.live != Some(fingerprint(text)),
         };
         // Only a real change restarts the home network: "use the downloaded
         // lists" rewrites the exact names (low impact) every time, but never
         // restarts for wildcard names that are already in place.
-        let wildcard_changes =
-            if below.is_empty() { facts.wildcard_live.is_some() } else { facts.wildcard_live != Some(fingerprint(&wildcard_text(&below))) };
+        let drop_in_wanted = !below.is_empty() || new.count_turned_away;
+        let wildcard_changes = if drop_in_wanted {
+            facts.wildcard_live != Some(fingerprint(&wildcard_text(&below, new.count_turned_away)))
+        } else {
+            facts.wildcard_live.is_some()
+        };
         let mut folders_on = facts.home.ready();
         if wildcard_changes {
-            steps.push(wildcard_step(&below, facts, !folders_on && !names.is_empty()));
+            steps.push(wildcard_step(&below, new.count_turned_away, facts, !folders_on && !names.is_empty()));
             folders_on = true;
         }
-        if exact_changes && names.is_empty() {
-            steps.push(Step::new("Stop blocking the exact names: remove them").run(Command::remove_file(HOSTS_FILE)));
-        } else if exact_changes {
-            if !folders_on {
-                steps.push(dnsmasq::turn_on_folders(&facts.home));
+        match (exact_changes, hosts) {
+            (false, _) => {}
+            (true, None) => steps.push(Step::new("Stop blocking the exact names: remove them").run(Command::remove_file(HOSTS_FILE))),
+            (true, Some(text)) => {
+                if !folders_on {
+                    steps.push(dnsmasq::turn_on_folders(&facts.home));
+                }
+                steps.push(
+                    Step::new(format!("Answer {} blocked names with nothing (0.0.0.0 and ::)", names.len()))
+                        .run(Command::write_file(HOSTS_FILE, text)),
+                );
             }
-            steps.push(
-                Step::new(format!("Answer {} blocked names with nothing (0.0.0.0 and ::)", names.len()))
-                    .run(Command::write_file(HOSTS_FILE, hosts_text(&names))),
+        }
+        steps.extend(forget_unchosen(new, seen));
+        steps.extend(exempt_steps(new, facts));
+        Plan::new(steps)
+    }
+}
+
+/// The downloads of lists that are no longer chosen, removed, so wickd
+/// does not read them again at every look (round-4 research RQ-H4: look
+/// answers are kept whole). Low impact: nothing reads a list that is not
+/// chosen.
+fn forget_unchosen(s: &Settings, seen: &Seen) -> Vec<Step> {
+    CATALOGUE
+        .iter()
+        .filter(|l| !s.chose(l) && seen.fetched(l.id).is_some())
+        .map(|l| Step::new(format!("Remove the download of {}, which is no longer chosen", l.title)).run(Command::remove_file(l.download)))
+        .collect()
+}
+
+/// How many of today's dnsmasq lines to read.
+fn query_lines(s: &Settings) -> u32 {
+    u32::try_from(s.tuning.get(&QUERY_LINES)).unwrap_or(20_000)
+}
+
+/// Today's count, from dnsmasq's lines: or why it is not known. Counting
+/// starts only once the drop-in with `log-queries` is in place.
+fn turned_away(s: &Settings, answers: &Answers, wildcard: Option<&str>) -> Result<dnsmasq_log::TurnedAway, String> {
+    let diary_on = wildcard.is_some_and(|t| t.lines().any(|l| l.trim() == dnsmasq_log::LOG_QUERIES));
+    if !diary_on {
+        return Err("counting starts once Apply has turned on dnsmasq's diary (the home network restarts once)".into());
+    }
+    let below = wildcard.map(dnsmasq_log::local_names).unwrap_or_default();
+    match answers.get(&dnsmasq_log::today(query_lines(s))) {
+        Some(Answer::Text(text)) => Ok(dnsmasq_log::turned_away(text, HOSTS_FILE, &below, if s.top_names { TOP_NAMES } else { 0 })),
+        Some(Answer::Failed(why)) => {
+            Err(format!("dnsmasq's lines in the journal could not be read (journalctl needs the systemd-journal or adm group): {why}"))
+        }
+        _ => Err("dnsmasq's lines in the journal were not read".into()),
+    }
+}
+
+/// The gatekeeper's presets and turned-away address lists that run now,
+/// from its rules' comments ("preset smb-stays-home: ...", "the list
+/// spamhaus-drop is turned away"). Read from the running rules only: this
+/// job never reads the gatekeeper's settings (A23).
+fn gatekeeper_shields(ruleset: &nft::Ruleset) -> Vec<String> {
+    let mut found: Vec<String> = Vec::new();
+    for comment in ruleset.rules_of("inet", GATEKEEPER_TABLE).filter_map(|r| r.comment.as_deref()) {
+        let shield = if let Some(rest) = comment.strip_prefix("preset ") {
+            rest.split(':').next().map(|id| format!("preset {id}"))
+        } else {
+            comment
+                .strip_prefix("the list ")
+                .and_then(|rest| rest.strip_suffix(" is turned away"))
+                .map(|name| format!("address list {name}"))
+        };
+        if let Some(shield) = shield.filter(|s| !found.contains(s)) {
+            found.push(shield);
+        }
+    }
+    found
+}
+
+/// The bridges the exemption rules name: the home bridge, then every other
+/// network wick made, each once. Empty when the home bridge is not known.
+fn inside_bridges(facts: &Facts) -> Vec<String> {
+    let Some(home) = &facts.home.bridge else { return Vec::new() };
+    let mut inside = vec![home.clone()];
+    for other in &facts.others {
+        if !inside.contains(&other.bridge) {
+            inside.push(other.bridge.clone());
+        }
+    }
+    inside
+}
+
+/// The exemption table's file: exempt devices' questions to the router
+/// itself, sent on to the owner's server. Every value came through a
+/// checked type ([`crate::net::Mac`], [`std::net::Ipv4Addr`], interface
+/// names read from NetworkManager).
+pub fn exempt_text(s: &Settings, inside: &[String]) -> String {
+    let mut body = String::new();
+    if let (Some(server), false) = (s.exempt_server, s.exempt.is_empty()) {
+        let inside = crate::firewall::nft_strings(inside);
+        let devices = crate::firewall::nft_list(s.exempt.iter().map(|m| m.to_string()).collect());
+        let mut chain = NewChain::new("prerouting", "type nat hook prerouting priority dstnat; policy accept");
+        for protocol in ["udp", "tcp"] {
+            chain.rule(
+                &format!(
+                    "iifname {inside} ether saddr {devices} meta nfproto ipv4 {protocol} dport 53 fib daddr type local dnat ip to {server}"
+                ),
+                &format!("exempt devices skip the blocklist: their name questions ({protocol}) to the router go to {server}"),
             );
         }
-        Plan::new(steps)
+        body.push_str(&chain.text());
+    }
+    nft::table_text(&EXEMPT_TABLE, "Blocklist", &body)
+}
+
+/// Why the exemption rules cannot be planned now, if they cannot: only
+/// when a device is listed or the table is there.
+fn exempt_problems(s: &Settings, facts: &Facts) -> Vec<Problem> {
+    let wanted = !s.exempt.is_empty();
+    let mut problems = if wanted || facts.exempt_table.loaded != Loaded::Absent {
+        nft::plan_problems(&EXEMPT_TABLE, &facts.exempt_table)
+    } else {
+        Vec::new()
+    };
+    if wanted {
+        if let Some(why) = &facts.others_unread {
+            problems.push(Problem::about(
+                "exempt",
+                format!("{why} The exemption rules must name every home network's bridge, so they wait until it can."),
+            ));
+        }
+        if facts.home.bridge.is_none() {
+            problems.push(Problem::about("exempt", "The home network's bridge is not known, so the exemption rules cannot name it."));
+        }
+    }
+    problems
+}
+
+/// The steps that put the exemption table as the settings want it.
+fn exempt_steps(s: &Settings, facts: &Facts) -> Vec<Step> {
+    let inside = inside_bridges(facts);
+    match (s.exempt.is_empty(), inside.is_empty()) {
+        (false, false) => {
+            let notice = format!(
+                "Nobody drops. From now on, {} listed device(s) on {} get their names from {} instead of the router, unblocked.",
+                s.exempt.len(),
+                inside.join(", "),
+                s.exempt_server.map_or("the server you named".to_string(), |a| a.to_string())
+            );
+            nft::plan_load(
+                &EXEMPT_TABLE,
+                &facts.exempt_table,
+                &exempt_text(s, &inside),
+                "Load the blocklist's exemptions (table inet wick_blocklist)",
+                &notice,
+            )
+            .steps
+        }
+        (false, true) => Vec::new(),
+        (true, _) if facts.exempt_table.loaded == Loaded::Absent => Vec::new(),
+        (true, _) => {
+            nft::plan_unload(
+                &EXEMPT_TABLE,
+                &facts.exempt_table,
+                "Remove the blocklist's exemptions (table inet wick_blocklist)",
+                "Nobody drops. Every device gets the blocklist again.",
+            )
+            .steps
+        }
     }
 }
 
@@ -428,13 +648,19 @@ fn waiting(s: &Settings, seen: &Seen) -> bool {
 /// the drop-in, and only when it starts), so dnsmasq reads it; with
 /// `folders`, it also turns on wick's shared folders, so each network
 /// restarts once.
-fn wildcard_step(below: &[&str], facts: &Facts, folders: bool) -> Step {
+fn wildcard_step(below: &[&str], counting: bool, facts: &Facts, folders: bool) -> Step {
     let home: &SharedHome = &facts.home;
     let networks = dnsmasq::networks_words(&facts.others);
-    let says = if below.is_empty() {
-        format!("Stop blocking names with everything under them, and restart {networks} ({})", home.profile)
-    } else {
-        format!("Block {} names and everything under them, and restart {networks} ({}) so dnsmasq reads them", below.len(), home.profile)
+    let says = match (below.is_empty(), counting) {
+        (true, false) => format!("Stop blocking names with everything under them, and restart {networks} ({})", home.profile),
+        (true, true) => format!("Keep dnsmasq's diary of every question for counting, and restart {networks} ({})", home.profile),
+        (false, _) => {
+            format!(
+                "Block {} names and everything under them, and restart {networks} ({}) so dnsmasq reads them",
+                below.len(),
+                home.profile
+            )
+        }
     };
     let mut step = Step::new(says);
     if folders {
@@ -442,10 +668,10 @@ fn wildcard_step(below: &[&str], facts: &Facts, folders: bool) -> Step {
             step = step.run(command);
         }
     }
-    step = if below.is_empty() {
+    step = if below.is_empty() && !counting {
         step.run(Command::remove_file(WILDCARD_FILE))
     } else {
-        step.run(Command::write_file(WILDCARD_FILE, wildcard_text(below)))
+        step.run(Command::write_file(WILDCARD_FILE, wildcard_text(below, counting)))
     };
     let restarts = dnsmasq::restart_every_network(home, &facts.others);
     for command in &restarts {
@@ -454,7 +680,13 @@ fn wildcard_step(below: &[&str], facts: &Facts, folders: bool) -> Step {
     for command in restarts {
         step = step.undo(command);
     }
-    step.notice(format!("Every device on {networks} drops for a few seconds while its dnsmasq restarts to read the wildcard names, and Wi-Fi devices too, because the access point is restarted to rejoin its bridge."))
+    let mut notice = format!("Every device on {networks} drops for a few seconds while its dnsmasq restarts to read the wildcard names, and Wi-Fi devices too, because the access point is restarted to rejoin its bridge.");
+    if counting {
+        notice.push_str(
+            " While counting is on, dnsmasq writes every name question, and which device asked it, into the router's system journal.",
+        );
+    }
+    step.notice(notice)
 }
 
 /// The names from the chosen wildcard lists ([`Matches::AndBelow`]), each
@@ -466,24 +698,30 @@ fn blocked_below<'a>(s: &'a Settings, seen: &'a Seen, dot_names: &[DomainName]) 
     let mut names: Vec<&str> = wildcard.filter_map(|l| seen.fetched(l.id)).flat_map(|f: &Fetched| f.names.lines()).collect();
     names.sort_unstable();
     names.dedup();
-    names.retain(|name| match DomainName::parse(name) {
-        Ok(name) => {
-            let near_allowed = s.allow.iter().any(|allowed| name.is_within(allowed) || allowed.is_within(&name));
-            !near_allowed && !covers_router_needs(&name, dot_names)
-        }
-        Err(_) => false,
+    // Every name here came through DomainName (read_list), so the checks
+    // are plain text, with the router's needs read once.
+    let needed = needed_names(dot_names);
+    names.retain(|name| {
+        let near = |other: &str| within(name, other) || within(other, name);
+        !s.allow.iter().any(|allowed| near(allowed.as_str())) && !needed.iter().any(|n| near(n))
     });
     names
 }
 
 /// The wildcard drop-in: a header, then `local=/<name>/<name>.../` lines
 /// with [`NAMES_PER_LINE`] names each (dnsmasq(8): `--local` takes several
-/// domains, each covering every name under it). Every name came through
-/// [`DomainName`], so a line can hold nothing else.
-fn wildcard_text(names: &[&str]) -> String {
+/// domains, each covering every name under it), and `log-queries` while
+/// the owner counts. Every name came through [`DomainName`], so a line can
+/// hold nothing else.
+fn wildcard_text(names: &[&str], counting: bool) -> String {
     let mut text = String::from(
         "# Written by wick-router (blocklist). Each name and every name under it gets no answer; change the lists on the Blocklist page.\n",
     );
+    if counting {
+        text.push_str("# The owner counts what is turned away: dnsmasq writes every question to the system journal.\n");
+        text.push_str(dnsmasq_log::LOG_QUERIES);
+        text.push('\n');
+    }
     for chunk in names.chunks(NAMES_PER_LINE) {
         text.push_str("local=/");
         for name in chunk {
@@ -504,10 +742,8 @@ fn blocked<'a>(s: &'a Settings, seen: &'a Seen, dot_names: &[DomainName]) -> Vec
     let mut names: Vec<&str> = lists.chain(s.block.iter().map(DomainName::as_str)).collect();
     names.sort_unstable();
     names.dedup();
-    names.retain(|name| match DomainName::parse(name) {
-        Ok(name) => !s.allow.iter().any(|allowed| name.is_within(allowed)) && !router_needs(&name, dot_names),
-        Err(_) => false,
-    });
+    let needed = needed_names(dot_names);
+    names.retain(|name| !s.allow.iter().any(|allowed| within(name, allowed.as_str())) && !needed.iter().any(|n| within(name, n)));
     names
 }
 
@@ -615,7 +851,7 @@ mod tests {
 
     #[test]
     fn choosing_a_list_first_fetches_it_with_fixed_options_at_low_impact() {
-        let proposal = propose(&adopted(), &[("list_stevenblack", "on")]);
+        let proposal = propose(&adopted(), &[("list_stevenblack", "on"), ("most_list_text_kib", "4096")]);
         assert!(proposal.is_ready(), "{:?}", proposal.problems());
         let step = &proposal.plan().steps[0];
         assert_eq!(
@@ -624,7 +860,9 @@ mod tests {
         );
         assert_eq!(step.undo[0].shown(), "remove /var/lib/wick-blocklist/stevenblack.download");
         assert_eq!(proposal.plan().steps.len(), 1, "the list is used with the next Apply, once it was read and checked");
-        assert_eq!(proposal.impact(), Impact::Low);
+        assert_eq!(step.impact(), Impact::Low, "the fetch itself (raising a parameter is rated high on its own)");
+        let small = propose(&adopted(), &[("list_oisd_small", "on")]);
+        assert!(small.is_ready() && small.impact() == Impact::Low, "a list that fits the default is low impact: {:?}", small.problems());
     }
 
     #[test]
@@ -710,7 +948,7 @@ mod tests {
 
     #[test]
     fn wildcard_names_already_in_place_restart_nothing() {
-        let live = wildcard_text(&["ads.example.org", "allowed.example", "cdn.allowed.example", "tracker.example"]);
+        let live = wildcard_text(&["ads.example.org", "allowed.example", "cdn.allowed.example", "tracker.example"], false);
         let concept = wildcard(Some(live));
         assert!(propose(&concept, &[("list_oisd_small", "on")]).plan().is_empty());
         let again = propose(&concept, &[("list_oisd_small", "on"), ("use_downloaded", "on")]);
@@ -786,5 +1024,200 @@ mod tests {
         let entries = dnsmasq::parse_hosts(&text);
         assert_eq!(entries.len(), 4, "two lines for each address");
         assert_eq!(entries.iter().map(|(_, n)| n.len()).sum::<usize>(), 18);
+    }
+
+    #[test]
+    fn every_catalogue_lists_download_is_declared_word_for_word() {
+        for list in CATALOGUE {
+            let proposal = propose(&adopted(), &[(list.key, "on"), ("most_list_text_kib", "4096")]);
+            assert!(proposal.is_ready(), "{}: {:?}", list.id, proposal.problems());
+            let shown = proposal.plan().steps[0].commands[0].shown();
+            assert!(shown.ends_with(&format!("--output {} {}", list.download, list.url)), "{shown}");
+            assert_eq!(proposal.plan().steps[0].impact(), Impact::Low, "{}", list.id);
+        }
+    }
+
+    /// The board with counting on: the wildcard drop-in already holds the
+    /// diary switch and two wildcard names, and today's lines are the
+    /// synthetic fixture.
+    fn counting(top: bool) -> Concept {
+        let board = Simulated::new();
+        let live = wildcard_text(&["ads.example.org", "tracker.example"], true);
+        let today = crate::programs::fixture("journalctl-dnsmasq-today.txt");
+        let answer = |way: &WayAbout, look: &Look| match look {
+            Look::File { path } if path == dnsmasq::DROP_IN => Answer::Text(dnsmasq::drop_in()),
+            Look::File { path } if path == WILDCARD_FILE => Answer::Text(live.clone()),
+            _ if look == &dnsmasq_log::today(20_000) => Answer::Text(today.clone()),
+            _ => board.look(way, look),
+        };
+        let mut concept = super::super::concept();
+        concept.probe(&|thing| board.has(thing));
+        concept.adopt(&mut { answer });
+        concept.look(&mut { answer });
+        let on = propose(&concept, &[("count_turned_away", "on"), ("top_names", if top { "on" } else { "off" })]);
+        let loaded = concept.load(on.settings());
+        assert!(loaded.is_ok(), "{loaded:?} {:?}", on.problems());
+        concept.look(&mut { answer });
+        concept
+    }
+
+    #[test]
+    fn counting_reads_todays_lines_and_shows_the_top_names_only_when_asked() {
+        let page = counting(false).page().labels().join("\n");
+        assert!(page.contains("Questions turned away today: 5."), "{page}");
+        assert!(!page.contains("Turned away most today"), "{page}");
+        let page = counting(true).page().labels().join("\n");
+        assert!(page.contains("Turned away most today") && page.contains("x.tracker.example"), "{page}");
+        assert!(!page.contains("10.77.0.23"), "never which device asked: {page}");
+    }
+
+    #[test]
+    fn turning_counting_on_writes_the_diary_switch_and_restarts_the_home_network_with_a_privacy_notice() {
+        let proposal = propose(&adopted(), &[("count_turned_away", "on")]);
+        assert!(proposal.is_ready(), "{:?}", proposal.problems());
+        let step = &proposal.plan().steps[0];
+        let written =
+            step.commands.iter().map(Command::shown).find(|c| c.starts_with(&format!("write {WILDCARD_FILE}"))).unwrap_or_default();
+        assert!(written.contains("\nlog-queries\n"), "{written}");
+        assert!(step.notice.as_deref().is_some_and(|n| n.contains("which device asked")), "{:?}", step.notice);
+        assert_eq!(proposal.impact(), Impact::High);
+        let today = adopted().metrics().into_iter().find(|m| m.id == "turned_away_today").map(|m| m.reading.text()).unwrap_or_default();
+        assert!(today.starts_with("not known: counting is off"), "the count is never a zero while off: {today}");
+    }
+
+    #[test]
+    fn an_exempt_device_skips_the_blocklist_through_this_jobs_own_table() {
+        let proposal = propose(&adopted(), &[("exempt", "02:00:00:00:00:0d"), ("exempt_server", "9.9.9.9")]);
+        assert!(proposal.is_ready(), "{:?}", proposal.problems());
+        let steps = &proposal.plan().steps;
+        let shown: Vec<String> = steps.iter().flat_map(|s| s.commands.iter().map(Command::shown)).collect();
+        assert!(shown.iter().any(|c| c == "nft -c -f /etc/wick/nftables/wick_blocklist.check"), "{shown:?}");
+        let file = shown.iter().find(|c| c.starts_with("write /etc/wick/nftables/wick_blocklist.nft")).cloned().unwrap_or_default();
+        assert!(file.contains("type nat hook prerouting priority dstnat; policy accept;"), "{file}");
+        assert!(
+            file.contains("ether saddr 02:00:00:00:00:0d meta nfproto ipv4 udp dport 53 fib daddr type local dnat ip to 9.9.9.9"),
+            "{file}"
+        );
+        assert!(file.contains("iifname \"br-wick\"") || file.contains("\"br-wick\","), "the home bridge is named: {file}");
+        assert_eq!(proposal.impact(), Impact::High, "a firewall table");
+        assert!(!file.contains("type != local"), "only questions to the router itself: forced DNS keeps the rest");
+    }
+
+    #[test]
+    fn with_no_device_listed_the_table_is_removed_and_without_the_rules_nothing_is_planned() {
+        let loaded = Facts {
+            exempt_table: TableState {
+                ruleset: Some(nft::Ruleset::default()),
+                file: Some("x".into()),
+                loaded: Loaded::Loaded,
+                ..TableState::default()
+            },
+            ..Facts::default()
+        };
+        let steps = exempt_steps(&Settings::default(), &loaded);
+        assert_eq!(steps.len(), 1);
+        assert_eq!(steps[0].commands[0].shown(), "nft destroy table inet wick_blocklist");
+        assert!(exempt_steps(&Settings::default(), &Facts::default()).is_empty(), "nothing there, nothing to do");
+        let device = crate::net::Mac::parse("02:00:00:00:00:0d").unwrap_or_else(|e| panic!("{e}"));
+        let wanted = Settings { exempt: vec![device], exempt_server: "9.9.9.9".parse().ok(), ..Settings::default() };
+        assert!(exempt_problems(&wanted, &Facts::default()).iter().any(|p| p.says.contains("could not be read")));
+    }
+
+    #[test]
+    fn the_shields_beside_the_blocklist_are_read_from_the_running_rules_only() {
+        let json = serde_json::json!({ "nftables": [
+            { "table": { "family": "inet", "name": "wick_gatekeeper" } },
+            { "rule": { "family": "inet", "table": "wick_gatekeeper", "chain": "forward", "expr": [], "comment": "preset smb-stays-home: tcp dport { 139, 445 }" } },
+            { "rule": { "family": "inet", "table": "wick_gatekeeper", "chain": "forward", "expr": [], "comment": "preset smb-stays-home: udp dport { 137, 138 }" } },
+            { "rule": { "family": "inet", "table": "wick_gatekeeper", "chain": "forward", "expr": [], "comment": "the list spamhaus-drop is turned away" } },
+            { "rule": { "family": "inet", "table": "wick_gatekeeper", "chain": "input", "expr": [], "comment": "the router talking to itself" } },
+        ]});
+        let ruleset = nft::parse_ruleset(&json.to_string()).unwrap_or_default();
+        assert_eq!(gatekeeper_shields(&ruleset), ["preset smb-stays-home", "address list spamhaus-drop"]);
+        let page = adopted().page().labels().join("\n");
+        assert!(page.contains("forced DNS off") && page.contains("none running"), "{page}");
+        assert!(page.contains("DNS over HTTPS travels on door 443"), "the DoH limit is said plainly: {page}");
+    }
+
+    #[test]
+    fn turning_a_list_off_removes_its_download_so_it_is_not_read_again() {
+        let live = wildcard_text(&["ads.example.org", "allowed.example", "cdn.allowed.example", "tracker.example"], false);
+        let off = propose(&wildcard(Some(live)), &[("list_oisd_small", "off")]);
+        let shown: Vec<String> = off.plan().steps.iter().flat_map(|s| s.commands.iter().map(Command::shown)).collect();
+        assert!(shown.contains(&"remove /var/lib/wick-blocklist/oisd-small.download".to_string()), "{shown:?}");
+        let step = off.plan().steps.iter().find(|s| s.says.contains("no longer chosen")).unwrap_or_else(|| panic!("{shown:?}"));
+        assert_eq!(step.impact(), Impact::Low);
+    }
+
+    /// Not a gate, a measurement (round-4 research RQ-H4): what the
+    /// blocklist costs in memory with lists of their usual sizes (synthetic
+    /// names), held the way the server holds them: the look's answers kept,
+    /// one copy for a page, the page drawn and a plan made. Pick the lists
+    /// with `WICK_SHIELD_LISTS` (catalogue ids, comma-separated; empty for
+    /// none) and run, one process per case:
+    /// `WICK_SHIELD_LISTS=stevenblack,hagezi-light cargo test --release -p wick-router --lib -- --ignored memory_with --nocapture`.
+    #[test]
+    #[ignore]
+    fn memory_with_lists_of_their_usual_size() {
+        let rss_kib = || {
+            let out = std::process::Command::new("ps").args(["-o", "rss=", "-p", &std::process::id().to_string()]).output();
+            out.ok().and_then(|o| String::from_utf8(o.stdout).ok()).and_then(|t| t.trim().parse::<u64>().ok()).unwrap_or(0)
+        };
+        let ids: Vec<String> =
+            std::env::var("WICK_SHIELD_LISTS").unwrap_or_default().split(',').filter(|i| !i.is_empty()).map(String::from).collect();
+        let texts: Vec<(&'static str, String)> = CATALOGUE
+            .iter()
+            .filter(|l| ids.iter().any(|i| i == l.id))
+            .map(|l| {
+                let names = (0..l.typical_names)
+                    .map(|i| format!("n{i}.tracker{}.example{}", i % 997, if l.matches == Matches::Exactly { ".com" } else { "" }));
+                let text: String = match l.matches {
+                    Matches::Exactly if l.id == "stevenblack" => names.map(|n| format!("0.0.0.0 {n}\n")).collect(),
+                    _ => names.map(|n| format!("{n}\n")).collect(),
+                };
+                (l.download, text)
+            })
+            .collect();
+        let before = rss_kib();
+        let board = Simulated::new();
+        let answer = |way: &WayAbout, look: &Look| match look {
+            Look::File { path } if path == dnsmasq::DROP_IN => Answer::Text(dnsmasq::drop_in()),
+            Look::File { path } => match texts.iter().find(|(p, _)| p == path) {
+                Some((_, text)) => Answer::Text(text.clone()),
+                None => board.look(way, look),
+            },
+            _ => board.look(way, look),
+        };
+        let mut concept = super::super::concept();
+        concept.probe(&|_| true);
+        concept.adopt(&mut { answer });
+        let typed: Vec<(String, String)> = ids
+            .iter()
+            .filter_map(|id| CATALOGUE.iter().find(|l| l.id == id))
+            .map(|l| (l.key.to_string(), "on".to_string()))
+            .chain([("most_list_text_kib".to_string(), "65536".to_string()), ("most_blocked_names".to_string(), "2000000".to_string())])
+            .collect();
+        let chosen = concept.propose(&typed);
+        let _ = concept.load(chosen.settings());
+        let kept = concept.look(&mut { answer });
+        let after_look = rss_kib();
+        let page_copy = kept.clone();
+        let page = concept.page();
+        let plan = concept.propose(&[]);
+        let after_plan = rss_kib();
+        let bytes: usize = texts.iter().map(|(_, t)| t.len()).sum();
+        println!(
+            "lists {:?}: {} KiB of list text; RSS {} KiB before, {} KiB after the look ({} KiB more), {} KiB after a page copy and a plan ({} KiB more); plan steps {}, page labels {}, copies {}",
+            ids,
+            bytes / 1024,
+            before,
+            after_look,
+            after_look.saturating_sub(before),
+            after_plan,
+            after_plan.saturating_sub(before),
+            plan.plan().steps.len(),
+            page.labels().len(),
+            page_copy.iter().count()
+        );
     }
 }

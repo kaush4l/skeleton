@@ -62,6 +62,17 @@
 //! journal. IPv6 doors that door forwarding opens (pinholes) pass by their
 //! connection mark ([`crate::firewall::PINHOLE_MARK`]).
 //!
+//! **Known address lists and hardening presets** ([`known`], [`presets`]).
+//! Well-known lists of stolen and criminal networks (Spamhaus DROP and
+//! DROPv6), each one switch, downloaded and checked like the owner's own
+//! lists and turned away through the uplink both ways. And presets: well-
+//! known safety rules kept as data (Windows file sharing stays at home, no
+//! telnet logins out, no mail straight out on door 25, no discovery answered
+//! from the internet, devices ask only the router for names, no IPv6
+//! tunnels around the gate), each with why, what might break, how risky it
+//! is and where the advice comes from, turned on one by one. Every rule of
+//! theirs counts what it turns away, for the page and the metrics.
+//!
 //! **Lock-out check.** Before any plan, this job looks at who is talking to
 //! an admin door right now (`ss`) and through which connection. A plan
 //! that would turn away a new knock from there is refused, with the reason.
@@ -81,19 +92,23 @@
 //! IPv6 home routers), RFC 4890 (ICMPv6 filtering), SYN-flood limiting.
 
 pub mod hardening;
+pub mod known;
 pub mod nftables;
+pub mod presets;
 pub mod rules;
 
 use std::net::IpAddr;
 
 use serde::{Deserialize, Serialize};
-use wick_core::{Action, Changes, Choice, ColumnName, Field, FieldKind, Job, Node, Parameter, Problem, Status, Tuning};
+use wick_core::{Action, Changes, Choice, ColumnName, Field, FieldKind, Job, Metric, Node, Parameter, Problem, Reading, Status, Tuning};
 
 use crate::firewall::{interface_holding, names_text, parse_names, Label, Ports, Protocol};
 use crate::net::{Cidr, IfName};
 use crate::programs::ip::Interface;
 use crate::programs::nft::{Dropped, Ruleset};
 use crate::programs::ss::{self, Socket};
+use known::{KnownChoice, KnownList, KNOWN};
+use presets::{Preset, PresetChoice, Toward, PRESETS};
 use rules::{AddressList, Feed, ForwardRule, MarkRule, NamedZone};
 
 pub const ABOUT: wick_core::About = wick_core::About {
@@ -273,9 +288,40 @@ pub struct Settings {
     /// Write a rate-limited kernel log line for what is turned away.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub log_drops: bool,
+    /// Well-known address lists turned away through the uplink, by id
+    /// (Spamhaus DROP).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub known_lists: Vec<KnownChoice>,
+    /// Hardening presets turned on, by id.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub presets: Vec<PresetChoice>,
     /// A request, not a setting: download the lists again in this plan.
     #[serde(skip)]
     pub fetch_lists: bool,
+}
+
+impl Settings {
+    /// The presets that are on, in the order the page shows them.
+    pub fn presets_on(&self) -> Vec<&'static Preset> {
+        PRESETS.iter().filter(|p| self.presets.contains(&PresetChoice::of(p))).collect()
+    }
+
+    /// The known address lists that are on.
+    pub fn known_on(&self) -> Vec<&'static KnownList> {
+        KNOWN.iter().filter(|l| self.known_lists.contains(&KnownChoice::of(l))).collect()
+    }
+
+    /// Every list to download: the owner's, then each known list that is
+    /// on, under its own name.
+    pub fn all_feeds(&self) -> Vec<Feed> {
+        self.feeds.iter().cloned().chain(self.known_on().into_iter().filter_map(KnownList::feed)).collect()
+    }
+
+    /// Every list turned away through the uplink: the owner's choice, then
+    /// each known list that is on.
+    pub fn turned_away_lists(&self) -> Vec<Label> {
+        self.blocked_lists.iter().cloned().chain(self.known_on().into_iter().filter_map(KnownList::label)).collect()
+    }
 }
 
 /// RFC 6092 REC-21 to REC-24: a home router lets IPsec through to its
@@ -397,7 +443,10 @@ pub fn router_takes(s: &Settings, interface: Option<&str>, port: u16, admin_door
     }
     match interface.and_then(|i| zone_of(s, i)) {
         Some(Zone::Home | Zone::Tunnel) => true,
-        Some(Zone::Uplink) => s.open_doors.iter().any(|d| d.protocol.meets(Protocol::Tcp) && d.ports.holds(port)),
+        Some(Zone::Uplink) => {
+            let opened = s.open_doors.iter().any(|d| d.protocol.meets(Protocol::Tcp) && d.ports.holds(port));
+            opened && presets::closes_from_the_uplink(&s.presets_on(), true, port).is_none()
+        }
         Some(Zone::Guest) => port == DNS_PORT,
         Some(Zone::Containers) | None => false,
     }
@@ -496,6 +545,11 @@ pub struct Seen {
     pub drops: Option<Result<Vec<Dropped>, String>>,
     /// Each downloaded list, by name, as read from its download.
     pub feeds: Vec<(Label, FeedSeen)>,
+    /// When each download that is there was made (seconds since 1970), by
+    /// list name, where `stat` could read it.
+    pub feeds_made: Vec<(Label, u64)>,
+    /// The router's clock now (seconds since 1970), if it could be read.
+    pub now: Option<u64>,
     pub source: String,
     pub notes: Vec<String>,
 }
@@ -517,6 +571,13 @@ impl Seen {
     /// What the machine has for this downloaded list.
     pub fn feed(&self, name: &Label) -> FeedSeen {
         self.feeds.iter().find(|(n, _)| n == name).map_or(FeedSeen::Missing, |(_, f)| f.clone())
+    }
+
+    /// How long ago this list was downloaded, in seconds, when both its
+    /// file's time and the clock could be read.
+    pub fn feed_age(&self, name: &Label) -> Option<u64> {
+        let made = self.feeds_made.iter().find(|(n, _)| n == name).map(|(_, at)| *at)?;
+        Some(self.now?.saturating_sub(made))
     }
 }
 
@@ -718,6 +779,31 @@ impl Job for Gatekeeper {
                 FieldKind::Text { max_len: NAMES_TEXT_MOST },
                 s.blocked_lists.iter().map(Label::as_str).collect::<Vec<_>>().join(" "),
             ),
+        ];
+        fields.extend(KNOWN.iter().map(|list| {
+            Field::new(
+                list.key,
+                &format!("Turn away {}", list.title),
+                &format!("known IP list over HTTPS: {} ({}), dropped both ways on the uplink", list.url, list.format),
+                &format!(
+                    "Kept by {}. Usually about {} networks ({} KiB). Licence: {}. Downloaded and checked like your own lists; the router never fetches it more often than once every {} hour(s).",
+                    list.maintainer, list.typical_entries, list.typical_kib, list.licence, list.hours_apart
+                ),
+                FieldKind::Toggle,
+                if s.known_lists.contains(&KnownChoice::of(list)) { "on" } else { "off" },
+            )
+        }));
+        fields.extend(PRESETS.iter().map(|preset| {
+            Field::new(
+                preset.key,
+                &format!("Preset: {}", preset.title),
+                &format!("hardening preset {} ({} risk): {}", preset.id, preset.risk.word(), preset.references),
+                &format!("{} What might break: {}", preset.why, preset.breaks),
+                FieldKind::Toggle,
+                if s.presets.contains(&PresetChoice::of(preset)) { "on" } else { "off" },
+            )
+        }));
+        fields.extend([
             Field::new(
                 "log_drops",
                 "Log what is turned away",
@@ -734,7 +820,7 @@ impl Job for Gatekeeper {
                 FieldKind::Toggle,
                 "off",
             ),
-        ];
+        ]);
         fields.extend(s.tuning.fields(ABOUT.parameters));
         fields
     }
@@ -797,6 +883,20 @@ impl Job for Gatekeeper {
         if let Some(value) = changes.get("log_drops") {
             s.log_drops = value == "on";
         }
+        for list in KNOWN {
+            match changes.get(list.key) {
+                Some("on") if !s.known_lists.contains(&KnownChoice::of(list)) => s.known_lists.push(KnownChoice::of(list)),
+                Some("off") => s.known_lists.retain(|c| c != &KnownChoice::of(list)),
+                _ => {}
+            }
+        }
+        for preset in PRESETS {
+            match changes.get(preset.key) {
+                Some("on") if !s.presets.contains(&PresetChoice::of(preset)) => s.presets.push(PresetChoice::of(preset)),
+                Some("off") => s.presets.retain(|c| c != &PresetChoice::of(preset)),
+                _ => {}
+            }
+        }
         s.fetch_lists = changes.get("fetch_lists") == Some("on");
         s.tuning.apply(changes, ABOUT.parameters);
         problems
@@ -812,6 +912,10 @@ impl Job for Gatekeeper {
 
     fn check_file(&self, settings: &Settings) -> Vec<Problem> {
         settings.tuning.check(ABOUT.parameters)
+    }
+
+    fn metrics(&self, settings: &Settings, seen: &Seen) -> Vec<Metric> {
+        metrics(settings, seen)
     }
 }
 
@@ -917,6 +1021,23 @@ fn check_doors(s: &Settings, seen: &Seen) -> Vec<Problem> {
         }
         if s.open_doors[..index].iter().any(|other| other.protocol.meets(door.protocol) && other.ports.overlaps(&door.ports)) {
             problems.push(problem(format!("{} overlaps a door listed before it; keep one.", door.line())));
+        }
+        for preset in s.presets_on() {
+            let closed = preset.rules.iter().filter(|r| r.toward == Toward::In).any(|rule| {
+                let carried = match rule.carried {
+                    presets::Carried::Tcp => Protocol::Tcp,
+                    presets::Carried::Udp => Protocol::Udp,
+                    presets::Carried::TcpAndUdp | presets::Carried::Protocol(_) => Protocol::Both,
+                };
+                door.protocol.meets(carried) && rule.ports.iter().any(|p| door.ports.holds(*p))
+            });
+            if closed {
+                problems.push(problem(format!(
+                    "{}: the preset \"{}\" drops these doors from the internet, so it would stay shut. Turn one of the two off.",
+                    door.line(),
+                    preset.title
+                )));
+            }
         }
     }
     problems
@@ -1038,6 +1159,7 @@ fn page(s: &Settings, seen: &Seen) -> Node<Action> {
         zones_card(s, seen),
         doors_card(s, seen),
         rules::lists_card(s, seen),
+        presets_card(s, seen),
         rules::roads_card(s),
         log_card(s, seen),
         shields_card(),
@@ -1045,6 +1167,133 @@ fn page(s: &Settings, seen: &Seen) -> Node<Action> {
         live_card(seen),
     ];
     Node::column(cards)
+}
+
+/// The numbers the gatekeeper measures: what its address lists hold, how
+/// old the downloaded ones are, and what each preset turned away since the
+/// rules last loaded. A number that could not be read is not known, with
+/// why, never zero.
+pub fn metrics(s: &Settings, seen: &Seen) -> Vec<Metric> {
+    let lists = rules::lists(s, seen);
+    let turned_away = s.turned_away_lists();
+    let held: usize = lists.iter().filter(|(name, _)| turned_away.contains(name)).map(|(_, l)| l.len()).sum();
+    let mut out = vec![
+        Metric::new(
+            "addresses_turned_away",
+            "Networks turned away through the uplink",
+            "elements in the turned-away sets (both ways)",
+            Reading::Count(held as u64),
+        ),
+        Metric::new("presets_on", "Hardening presets on", "enabled hardening presets", Reading::Count(s.presets.len() as u64)),
+    ];
+    for feed in s.all_feeds() {
+        let key = feed.name.as_str().replace('-', "_");
+        let size = match seen.feed(&feed.name) {
+            FeedSeen::Read(list) => Reading::Count(list.len() as u64),
+            FeedSeen::Missing => Reading::Unknown("not downloaded yet".into()),
+            FeedSeen::Refused(why) => Reading::Unknown(format!("the download was refused: {why}")),
+            FeedSeen::Unreadable(why) => Reading::Unknown(format!("the download could not be read: {why}")),
+        };
+        out.push(Metric::new(
+            &format!("set_size_{key}"),
+            &format!("Networks on the list {}", feed.name),
+            "set elements (IPv4 and IPv6)",
+            size,
+        ));
+        let age = match (seen.feed(&feed.name), seen.feed_age(&feed.name)) {
+            (_, Some(age)) => Reading::Seconds(age),
+            (FeedSeen::Missing, None) => Reading::Unknown("not downloaded yet".into()),
+            (_, None) if seen.now.is_none() => Reading::Unknown("the router's clock could not be read".into()),
+            (_, None) => Reading::Unknown("when the download was made could not be read".into()),
+        };
+        out.push(Metric::new(
+            &format!("list_age_{key}"),
+            &format!("Age of the list {}", feed.name),
+            "seconds since the download (file mtime)",
+            age,
+        ));
+    }
+    for preset in PRESETS {
+        let on = s.presets.contains(&PresetChoice::of(preset));
+        let reading = match (&seen.ruleset, on) {
+            (_, false) => Reading::State { words: "off".into(), good: None },
+            (None, true) => Reading::Unknown("the running rules could not be read (they need root)".into()),
+            (Some(ruleset), true) => match presets::turned_away(ruleset, nftables::TABLE.name, preset) {
+                Some(packets) => Reading::Count(packets),
+                None => Reading::Unknown("its rules are not loaded yet (Apply loads them)".into()),
+            },
+        };
+        out.push(Metric::new(
+            &format!("preset_drops_{}", preset.id.replace('-', "_")),
+            &format!("Turned away by \"{}\"", preset.title),
+            "packets matched by the preset's rules since the table loaded (nft counter)",
+            reading,
+        ));
+    }
+    out
+}
+
+/// The hardening presets: each with why, what might break, its risk and
+/// where the advice comes from, whether it is on, and what it turned away.
+fn presets_card(s: &Settings, seen: &Seen) -> Node<Action> {
+    let mut card = vec![Node::anchor("presets"), Node::heading("Hardening presets")];
+    card.push(Node::muted("Well-known safety rules, one switch each (in the settings below). None is on until you turn it on: read what it might break first. Your own rules for traffic passing through come before them, so one device can be let through."));
+    let rows = PRESETS
+        .iter()
+        .map(|preset| {
+            let on = s.presets.contains(&PresetChoice::of(preset));
+            let counted = match (&seen.ruleset, on) {
+                (_, false) => "-".to_string(),
+                (None, true) => "not known: the running rules need root".to_string(),
+                (Some(ruleset), true) => presets::turned_away(ruleset, nftables::TABLE.name, preset)
+                    .map_or("not loaded yet".to_string(), |n| format!("{n} packets")),
+            };
+            vec![
+                Node::body(preset.title),
+                if on { Node::badge("on", Status::Ok) } else { Node::muted("off") },
+                Node::body(preset.why),
+                Node::body(preset.breaks),
+                Node::badge(
+                    format!("{} risk", preset.risk.word()),
+                    match preset.risk {
+                        presets::Risk::Low => Status::Neutral,
+                        presets::Risk::Medium => Status::Warning,
+                        presets::Risk::High => Status::Problem,
+                    },
+                ),
+                Node::muted(preset.references),
+                Node::body(counted),
+            ]
+        })
+        .collect();
+    let columns = vec![
+        ColumnName::new("preset", "hardening rule"),
+        ColumnName::new("on", "enabled"),
+        ColumnName::new("why", "threat"),
+        ColumnName::new("might break", "side effects"),
+        ColumnName::new("risk", "impact of enabling"),
+        ColumnName::new("advice from", "references (RFC, CISA, CERT, CIS)"),
+        ColumnName::new("turned away", "nft counter since load"),
+    ];
+    card.push(Node::Table { columns, rows });
+    if s.presets_on().iter().any(|p| p.id == presets::NAMES_ONLY_THROUGH_ROUTER.id) {
+        let forced = seen.ruleset.as_ref().map(|r| r.has_table("inet", "wick_names"));
+        card.push(Node::row(vec![
+            Node::badge(
+                match forced {
+                    Some(true) => "forced DNS runs",
+                    Some(false) => "forced DNS is off",
+                    None => "forced DNS not known",
+                },
+                if forced == Some(true) { Status::Ok } else { Status::Warning },
+            ),
+            Node::body("\"Devices ask only the router for names\" works best with name lookup's forced DNS on: then a device's plain questions to another server are answered by the router instead of refused."),
+        ]));
+        card.push(Node::link("Name lookup: forced DNS", Action::open("name-lookup")));
+    }
+    card.push(Node::muted("Always on, not a preset: addresses that cannot come from the internet (bogons and reserved ranges, RFC 6890; RFC 6092 REC-3) are turned away on the uplink, and home devices may send only from their own addresses (BCP 38). See Shields."));
+    card.push(Node::muted("Every preset is high impact when applied: it changes the gatekeeper's table, which can cut access. The lock-out check still runs; no preset touches the admin doors."));
+    Node::card(card)
 }
 
 /// What the shields do, in one place.

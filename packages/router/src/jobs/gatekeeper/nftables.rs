@@ -66,6 +66,7 @@
 
 use wick_core::{Allow, Answer, Answers, Change, Command, Look, Need, Plan, Problem, Thing, Way, WayAbout};
 
+use super::presets;
 use super::rules::{self, Decision, Endpoint};
 use super::{
     first_settings, hardening, uplink_connections, zone_members, FeedSeen, Gatekeeper, Knock, Seen, Settings, WireGuardDoor, Zone,
@@ -76,7 +77,7 @@ use crate::firewall::{
 };
 use crate::net::{Cidr, IfName};
 use crate::programs::nft::{self, NewChain, OwnTable, TableState};
-use crate::programs::{ip, nmcli, ss};
+use crate::programs::{date, ip, nmcli, ss, stat};
 
 pub const TABLE: OwnTable = OwnTable {
     name: crate::firewall::GUARD_TABLE,
@@ -253,6 +254,8 @@ pub const WAY: WayAbout = WayAbout {
         hardening::READ_ONE_RP_FILTER,
         nft::READ_DROP_LOG,
         Allow::File { path: DOWNLOAD },
+        Allow::Program { program: "stat", args: &["--format=%Y", DOWNLOAD] },
+        date::READ_UTC_NOW,
     ],
     changes: &[
         Change::low(
@@ -346,7 +349,11 @@ impl Way<Gatekeeper> for Nftables {
         looks.extend(seen.wireguard.iter().map(|w| nmcli::show(nmcli::WIREGUARD_FIELDS, &w.profile)));
         looks.extend(seen.uplinks_now.iter().map(|u| hardening::read_rp_filter(u)));
         looks.push(nft::drop_log(log_lines(settings)));
-        looks.extend(settings.feeds.iter().map(|f| Look::file(&f.download())));
+        looks.push(date::utc_now());
+        let feeds = settings.all_feeds();
+        looks.extend(feeds.iter().map(|f| Look::file(&f.download())));
+        // Round two: when each download that is there was made.
+        looks.extend(feeds.iter().filter(|f| seen.feed(&f.name) != FeedSeen::Missing).map(|f| stat::modified(&f.download())));
         looks
     }
 
@@ -415,7 +422,13 @@ impl Way<Gatekeeper> for Nftables {
             Some(Answer::Failed(why)) => Some(Err(why.clone())),
             _ => None,
         };
-        seen.feeds = settings.feeds.iter().map(|f| (f.name.clone(), feed_seen(answers.get(&Look::file(&f.download()))))).collect();
+        let feeds = settings.all_feeds();
+        seen.feeds = feeds.iter().map(|f| (f.name.clone(), feed_seen(answers.get(&Look::file(&f.download()))))).collect();
+        seen.feeds_made = feeds
+            .iter()
+            .filter_map(|f| Some((f.name.clone(), answers.text(&stat::modified(&f.download())).and_then(stat::parse_modified)?)))
+            .collect();
+        seen.now = answers.text(&date::utc_now()).and_then(stat::seconds_since_1970);
         seen.hardening = answers.text(&hardening::read()).and_then(hardening::parse);
         seen.uplink_rp_filter = seen
             .uplinks_now
@@ -450,7 +463,8 @@ impl Way<Gatekeeper> for Nftables {
             }
             return nft::plan_unload(&TABLE, facts, "Remove the gatekeeper's table and its file", OFF_NOTICE);
         }
-        let fetch: Vec<&rules::Feed> = new.feeds.iter().filter(|f| new.fetch_lists || seen.feed(&f.name) == FeedSeen::Missing).collect();
+        let feeds = new.all_feeds();
+        let fetch: Vec<&rules::Feed> = feeds.iter().filter(|f| new.fetch_lists || seen.feed(&f.name) == FeedSeen::Missing).collect();
         if !fetch.is_empty() {
             return Plan::new(fetch.into_iter().map(|f| download(new, f)).collect());
         }
@@ -675,6 +689,10 @@ struct Machine<'a> {
     inside_v6: Vec<Cidr>,
     /// Every address list with what it holds now.
     lists: Vec<(Label, Vec<Cidr>)>,
+    /// The router's own IPv4 addresses on the home, guest and owner's
+    /// connections: a question asked of one of them, which the router then
+    /// sent on, is the router's own business (the presets let it pass).
+    own_v4: Vec<String>,
 }
 
 impl<'a> Machine<'a> {
@@ -691,6 +709,7 @@ impl<'a> Machine<'a> {
         let inside: Vec<IfName> = built_in.chain(s.zones.iter().flat_map(|z| z.members.iter().cloned())).collect();
         let inside_names = names(&inside);
         let door_targets: Vec<IfName> = s.home.iter().chain(&s.guest).chain(s.zones.iter().flat_map(|z| &z.members)).cloned().collect();
+        let door_target_names = names(&door_targets);
         let tailnet = inside.iter().any(|i| i.as_str().starts_with("tailscale"));
         Machine {
             door_targets,
@@ -702,6 +721,7 @@ impl<'a> Machine<'a> {
             wireguard: &seen.wireguard,
             inside_v4: with_the_tailnet(on(&inside_names, "inet"), tailnet, TAILNET_V4),
             inside_v6: with_the_tailnet(on(&inside_names, "inet6"), tailnet, TAILNET_V6),
+            own_v4: own_addresses(seen, &door_target_names, "inet"),
             inside,
             lists: rules::lists(s, seen),
         }
@@ -711,6 +731,20 @@ impl<'a> Machine<'a> {
     fn has(&self, list: &Label, ipv6: bool) -> bool {
         self.lists.iter().any(|(name, l)| name == list && l.iter().any(|c| c.address.is_ipv6() == ipv6))
     }
+}
+
+/// The router's own addresses of one family on these connections
+/// (`10.77.0.1`), as written in `ip -j addr`.
+fn own_addresses(seen: &Seen, names: &[String], family: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for interface in seen.interfaces.iter().filter(|i| names.contains(&i.ifname)) {
+        for address in interface.addr_info.iter().filter(|a| a.family == family) {
+            if address.local.parse::<std::net::IpAddr>().is_ok() && !out.contains(&address.local) {
+                out.push(address.local.clone());
+            }
+        }
+    }
+    out
 }
 
 /// Tailscale's whole network (RFC 6598's shared space, and its IPv6
@@ -848,14 +882,46 @@ fn forward_rule(c: &mut NewChain, s: &Settings, facts: &Machine, rule: &rules::F
     }
 }
 
-/// Address lists turned away through the uplink, both ways.
+/// Address lists turned away through the uplink, both ways: the owner's
+/// and the known lists that are on. Each rule counts what it turns away.
 fn blocked(c: &mut NewChain, s: &Settings, facts: &Machine, uplink: &str, both_ways: bool) {
-    for list in &s.blocked_lists {
+    for list in &s.turned_away_lists() {
         for ipv6 in [false, true].into_iter().filter(|v6| facts.has(list, *v6)) {
             let (ip, set) = (if ipv6 { "ip6" } else { "ip" }, rules::set_name(list, ipv6));
-            c.rule(&format!("iifname {uplink} {ip} saddr @{set} drop"), &format!("the list {list} is turned away"));
+            c.rule(&format!("iifname {uplink} {ip} saddr @{set} counter drop"), &format!("the list {list} is turned away"));
             if both_ways {
-                c.rule(&format!("oifname {uplink} {ip} daddr @{set} drop"), &format!("nothing is sent to the list {list}"));
+                c.rule(&format!("oifname {uplink} {ip} daddr @{set} counter drop"), &format!("nothing is sent to the list {list}"));
+            }
+        }
+    }
+}
+
+/// The rules of the presets that are on, for one direction, in one chain:
+/// [`presets::Toward::In`] rules match what arrives from the uplink and are
+/// dropped without a word; [`presets::Toward::Out`] rules match what home
+/// devices (home, guest and the owner's zones) send out through it and are
+/// refused ("not allowed"), so a program fails at once. Each rule counts
+/// what it turns away and says which preset it is (`preset <id>: ...`).
+fn preset_rules(c: &mut NewChain, s: &Settings, facts: &Machine, uplink: &str, toward: presets::Toward) {
+    let devices = (!facts.door_targets.is_empty()).then(|| nft_names(&facts.door_targets));
+    for preset in s.presets_on() {
+        for rule in preset.rules.iter().filter(|r| r.toward == toward) {
+            let matched = presets::matches(rule);
+            let why = format!("{}: {}", presets::tag(preset), matched);
+            match toward {
+                presets::Toward::In => c.rule(&format!("iifname {uplink} {matched} counter drop"), &why),
+                presets::Toward::Out => {
+                    let Some(devices) = &devices else { continue };
+                    let asked = if rule.asked_of_router_passes && !facts.own_v4.is_empty() {
+                        format!(" ct original ip daddr != {}", nft_list(facts.own_v4.clone()))
+                    } else {
+                        String::new()
+                    };
+                    c.rule(
+                        &format!("iifname {devices} oifname {uplink} {matched}{asked} counter reject with icmpx admin-prohibited"),
+                        &why,
+                    );
+                }
             }
         }
     }
@@ -868,10 +934,13 @@ fn blocked(c: &mut NewChain, s: &Settings, facts: &Machine, uplink: &str, both_w
 fn output(s: &Settings, facts: &Machine) -> Option<NewChain> {
     let uplink = zone_match(s, facts, Zone::Uplink)?;
     let mut c = NewChain::new("output", "type filter hook output priority filter; policy accept");
-    for list in &s.blocked_lists {
+    for list in &s.turned_away_lists() {
         for ipv6 in [false, true].into_iter().filter(|v6| facts.has(list, *v6)) {
             let (ip, set) = (if ipv6 { "ip6" } else { "ip" }, rules::set_name(list, ipv6));
-            c.rule(&format!("oifname {uplink} {ip} daddr @{set} drop"), &format!("the router itself sends nothing to the list {list}"));
+            c.rule(
+                &format!("oifname {uplink} {ip} daddr @{set} counter drop"),
+                &format!("the router itself sends nothing to the list {list}"),
+            );
         }
     }
     (!c.is_empty()).then_some(c)
@@ -946,6 +1015,7 @@ fn input(s: &Settings, facts: &Machine) -> NewChain {
     if let Some(uplink) = &uplink {
         blocked(&mut c, s, facts, uplink, false);
         not_from_the_internet(&mut c, facts, uplink);
+        preset_rules(&mut c, s, facts, uplink, presets::Toward::In);
     }
     if let Some(home) = zone_match(s, facts, Zone::Home) {
         c.rule(&format!("iifname {home} accept"), "home devices may reach the router");
@@ -1156,6 +1226,12 @@ fn forward(s: &Settings, facts: &Machine) -> NewChain {
     }
     for rule in &s.forward_rules {
         forward_rule(&mut c, s, facts, rule);
+    }
+    // The presets come after the owner's own rules (one device can be let
+    // through) and before door forwarding and the zones.
+    if let Some(uplink) = &uplink {
+        preset_rules(&mut c, s, facts, uplink, presets::Toward::In);
+        preset_rules(&mut c, s, facts, uplink, presets::Toward::Out);
     }
     if let (Some(uplink), false) = (&uplink, facts.door_targets.is_empty()) {
         c.rule(
@@ -1488,7 +1564,7 @@ mod tests {
         let text = file_of(&propose(&adopted(), &[("on", "on"), ("address_lists", "bad 203.0.113.0/24"), ("blocked_lists", "bad")]));
         let output = text.split("chain output").nth(1).unwrap_or_default();
         assert!(output.contains("policy accept;"), "{text}");
-        assert!(output.contains("oifname \"wlx020000000a90\" ip daddr @list_bad_v4 drop"), "{text}");
+        assert!(output.contains("oifname \"wlx020000000a90\" ip daddr @list_bad_v4 counter drop"), "{text}");
         let none = file_of(&propose(&adopted(), &[("on", "on")]));
         assert!(!none.contains("chain output"), "no list, no output chain");
     }
@@ -2103,9 +2179,10 @@ mod tests {
         );
         assert!(text.contains("set list_bad_v6 {") && text.contains("elements = { 2001:db8:bad::/48 }"));
         let forward = text.split("chain forward").nth(1).unwrap_or_default();
-        for expected in
-            ["iifname \"wlx020000000a90\" ip saddr @list_bad_v4 drop", "oifname \"wlx020000000a90\" ip6 daddr @list_bad_v6 drop"]
-        {
+        for expected in [
+            "iifname \"wlx020000000a90\" ip saddr @list_bad_v4 counter drop",
+            "oifname \"wlx020000000a90\" ip6 daddr @list_bad_v6 counter drop",
+        ] {
             assert!(
                 forward.find(expected).unwrap_or(usize::MAX) < forward.find("ct state { established, related }").unwrap_or(0),
                 "{expected}"
@@ -2225,5 +2302,213 @@ mod tests {
             assert!(board.run(&WAY, command).is_ok(), "{}", command.short());
         }
         assert!(board.file(TABLE.file).is_some_and(|f| f.contains("policy drop")));
+    }
+
+    /// Every preset turned on at once, on the recorded board.
+    fn every_preset() -> Vec<(&'static str, &'static str)> {
+        let mut typed = vec![("on", "on")];
+        typed.extend(presets::PRESETS.iter().map(|p| (p.key, "on")));
+        typed
+    }
+
+    fn position(text: &str, needle: &str) -> usize {
+        text.find(needle).unwrap_or_else(|| panic!("missing: {needle}\n{text}"))
+    }
+
+    #[test]
+    fn every_preset_rule_sits_after_the_admin_doors_and_replies_and_before_doors_and_zones() {
+        let proposal = propose(&adopted(), &every_preset());
+        assert!(proposal.is_ready(), "{:?}", proposal.problems());
+        let text = file_of(&proposal);
+        let (input, forward) = text.split_once("chain forward").unwrap_or_default();
+        // input: In presets after the admin doors, replies and shields, before every door.
+        let admin = position(input, "tcp dport { 22, 8088 } iifname !=");
+        let replies = position(input, "ct state { established, related } accept");
+        let discovery = position(input, "iifname \"wlx020000000a90\" udp dport { 1900, 5350, 5351, 5353, 5355 } counter drop");
+        let tunnel_door = position(input, "udp dport 41641 accept");
+        assert!(replies < admin && admin < discovery && discovery < tunnel_door, "{input}");
+        assert!(position(input, "tcp dport 2869 counter drop") < tunnel_door);
+        assert!(!input.contains("preset smb-stays-home"), "Out presets are for traffic passing through only");
+        // forward: after replies and the owner's rules, before door forwarding and the zones.
+        let replies = position(forward, "ct state { established, related } accept");
+        let dnat = position(forward, "ct status dnat accept");
+        let zones = position(forward, "iifname \"br-wick\" oifname \"wlx020000000a90\" accept");
+        for rule in [
+            "iifname \"br-wick\" oifname \"wlx020000000a90\" tcp dport { 139, 445 } counter reject with icmpx admin-prohibited",
+            "iifname \"br-wick\" oifname \"wlx020000000a90\" udp dport { 137, 138 } counter reject with icmpx admin-prohibited",
+            "iifname \"br-wick\" oifname \"wlx020000000a90\" tcp dport { 23, 2323 } counter reject",
+            "iifname \"br-wick\" oifname \"wlx020000000a90\" tcp dport 25 counter reject",
+            "iifname \"wlx020000000a90\" udp dport { 1900, 5350, 5351, 5353, 5355 } counter drop",
+            "meta nfproto ipv4 meta l4proto { tcp, udp } th dport { 53, 853 } ct original ip daddr != 10.77.0.1 counter reject",
+            "meta nfproto ipv6 meta l4proto { tcp, udp } th dport { 53, 853 } counter reject",
+            "meta nfproto ipv4 meta l4proto 41 counter reject",
+            "udp dport 3544 counter reject",
+        ] {
+            let at = position(forward, rule);
+            assert!(replies < at && at < dnat && dnat < zones, "{rule}\n{forward}");
+        }
+        let preset_lines: Vec<&str> = text.lines().filter(|l| l.contains("comment \"preset ")).collect();
+        assert_eq!(preset_lines.len(), 12, "two In rules in input, two in forward, eight Out rules: {preset_lines:?}");
+        assert!(preset_lines.iter().all(|l| l.contains(" counter ")), "every preset rule counts what it turns away");
+        assert_eq!(
+            base_chains(&text)
+                .iter()
+                .map(|(name, hook, priority, policy)| format!("{name} {hook} {priority} {policy}"))
+                .collect::<Vec<_>>(),
+            ["input input filter drop", "forward forward filter drop", "prerouting prerouting filter accept"],
+            "presets add rules, never chains or policies"
+        );
+    }
+
+    #[test]
+    fn with_every_preset_on_the_lock_out_check_still_keeps_the_owner_in() {
+        let proposal = propose(&adopted(), &every_preset());
+        assert!(proposal.is_ready(), "the phone on br-wick and the SSH session over Tailscale stay in: {:?}", proposal.problems());
+        let text = file_of(&proposal);
+        assert!(text.contains(
+            "tcp dport { 22, 8088 } iifname != { \"lo\", \"br-wick\", \"tailscale0\" } drop comment \"admin doors answer only loopback, home and the tunnels you chose"
+        ));
+        let mut s = Settings { on: true, ..first_settings(&adopted_seen(), false) };
+        s.presets = presets::PRESETS.iter().map(presets::PresetChoice::of).collect();
+        assert!(super::super::router_takes(&s, Some("br-wick"), 22, &[22, 8088]));
+        assert!(super::super::router_takes(&s, Some("tailscale0"), 8088, &[22, 8088]));
+        let mut typed = every_preset();
+        typed.push(("tunnel", ""));
+        let shut_out = propose(&adopted(), &typed);
+        assert!(
+            shut_out.problems().iter().any(|p| p.says.contains("through tailscale0, which these settings put in no zone")),
+            "the lock-out check still refuses: {:?}",
+            shut_out.problems()
+        );
+    }
+
+    /// The gatekeeper's facts on the recorded board.
+    fn adopted_seen() -> Seen {
+        let board = Simulated::new();
+        let answers = |way: &WayAbout, look: &Look| board.look(way, look);
+        let mut seen = Seen::default();
+        let mut facts = Facts::default();
+        for _ in 0..3 {
+            let looks = Nftables.looks(&Settings::default(), &(), &seen, &facts);
+            let mut got = wick_core::Answers::default();
+            for look in looks {
+                got.insert(look.clone(), answers(&WAY, &look));
+            }
+            (seen, facts) = Nftables.see(&Settings::default(), &(), &got);
+        }
+        seen
+    }
+
+    #[test]
+    fn a_door_a_preset_drops_is_a_problem_and_the_lock_out_model_knows_it() {
+        let both = propose(&adopted(), &[("on", "on"), ("open_doors", "tcp 2869"), ("preset_discovery_stays_home", "on")]);
+        assert!(both.problems().iter().any(|p| p.says.contains("drops these doors from the internet")), "{:?}", both.problems());
+        let mut s = Settings {
+            on: true,
+            open_doors: vec![super::super::OpenDoor {
+                protocol: crate::firewall::Protocol::Tcp,
+                ports: crate::firewall::Ports::parse("2869").unwrap_or_else(|e| panic!("{e}")),
+            }],
+            ..Settings::default()
+        };
+        s.uplink = vec![IfName::parse("wlx020000000a90").unwrap_or_default()];
+        assert!(super::super::router_takes(&s, Some("wlx020000000a90"), 2869, &[22]), "opened, no preset");
+        s.presets = vec![presets::PresetChoice::of(&presets::DISCOVERY_STAYS_HOME)];
+        assert!(!super::super::router_takes(&s, Some("wlx020000000a90"), 2869, &[22]), "the preset drops it first");
+    }
+
+    #[test]
+    fn an_owners_rule_comes_before_the_presets_so_one_device_can_still_send_mail() {
+        let text = file_of(&propose(
+            &adopted(),
+            &[("on", "on"), ("forward_rules", "mail 10.77.0.9 uplink tcp 25 accept"), ("preset_no_mail_from_devices", "on")],
+        ));
+        assert!(position(&text, "comment \"rule mail: accept\"") < position(&text, "comment \"preset no-mail-from-devices"), "{text}");
+    }
+
+    /// The board with Spamhaus DROP downloaded (synthetic, in its shape),
+    /// made `made` seconds since 1970.
+    fn with_spamhaus(download: Option<&'static str>, made: Option<u64>) -> Concept {
+        let board = move |way: &WayAbout, look: &Look| match look {
+            Look::File { path } if path == "/var/lib/wick-gatekeeper/spamhaus-drop.download" => {
+                download.map_or(Answer::NoSuchFile, |text| Answer::Text(text.into()))
+            }
+            _ if look == &stat::modified("/var/lib/wick-gatekeeper/spamhaus-drop.download") => {
+                made.map_or(Answer::Failed("stat: No such file".into()), |at| Answer::Text(format!("{at}\n")))
+            }
+            _ => Simulated::new().look(way, look),
+        };
+        let mut concept = super::super::concept();
+        concept.probe(&|_| true);
+        concept.adopt(&mut { board });
+        concept.look(&mut { board });
+        let first = propose(&concept, &[("on", "on"), ("known_spamhaus_drop", "on")]);
+        let loaded = concept.load(first.settings());
+        assert!(loaded.is_ok(), "{loaded:?}");
+        concept.look(&mut { board });
+        concept
+    }
+
+    const SPAMHAUS: &str = "; Spamhaus DROP List 2026/12/01 - (c) 2026 The Spamhaus Project SLU\n; https://www.spamhaus.org/drop/drop.txt\n203.0.113.0/24 ; SBL000001\n198.51.100.0/24 ; SBL000002\n; EOF\n";
+
+    #[test]
+    fn a_known_list_is_fetched_by_its_own_plan_then_turned_away_both_ways_and_counted() {
+        let fetch = propose(&with_spamhaus(None, None), &[]);
+        assert!(fetch.is_ready(), "{:?}", fetch.problems());
+        assert_eq!(
+            fetch.plan().steps[0].commands[0].shown(),
+            "curl --disable --proto =https --tlsv1.2 --fail --silent --show-error --create-dirs --max-filesize 1048576 --max-time 15 --output /var/lib/wick-gatekeeper/spamhaus-drop.download https://www.spamhaus.org/drop/drop.txt"
+        );
+        assert_eq!(fetch.impact(), Impact::Low, "nothing reads the download yet");
+        let used = propose(&with_spamhaus(Some(SPAMHAUS), Some(1_796_080_000)), &[]);
+        assert!(used.is_ready(), "{:?}", used.problems());
+        let text = file_of(&used);
+        assert!(text.contains("set list_spamhaus_drop_v4 {") && text.contains("elements = { 198.51.100.0/24, 203.0.113.0/24 }"), "{text}");
+        assert!(text.contains("iifname \"wlx020000000a90\" ip saddr @list_spamhaus_drop_v4 counter drop"), "{text}");
+        assert!(text.contains("oifname \"wlx020000000a90\" ip daddr @list_spamhaus_drop_v4 counter drop"), "{text}");
+        let page = with_spamhaus(Some(SPAMHAUS), Some(1_796_080_000)).page().labels().join("\n");
+        assert!(page.contains("2 networks, fetched 89 min ago"), "{page}");
+    }
+
+    #[test]
+    fn a_known_list_is_never_fetched_again_within_the_hour_its_keeper_asks() {
+        let soon = propose(&with_spamhaus(Some(SPAMHAUS), Some(1_796_085_000)), &[("fetch_lists", "on")]);
+        assert!(soon.problems().iter().any(|p| p.says.contains("at least 1 hour(s) between downloads")), "{:?}", soon.problems());
+        let later = propose(&with_spamhaus(Some(SPAMHAUS), Some(1_796_000_000)), &[("fetch_lists", "on")]);
+        assert!(later.is_ready(), "{:?}", later.problems());
+    }
+
+    #[test]
+    fn an_owners_list_cannot_take_a_known_lists_name() {
+        let clash = propose(&adopted(), &[("on", "on"), ("address_lists", "spamhaus-drop 203.0.113.0/24")]);
+        assert!(clash.problems().iter().any(|p| p.says.contains("is the name of a known list")), "{:?}", clash.problems());
+    }
+
+    #[test]
+    fn what_each_preset_turned_away_comes_from_its_counters_and_is_not_known_without_root() {
+        let json = serde_json::json!({ "nftables": [
+            { "table": { "family": "inet", "name": TABLE.name } },
+            { "rule": { "family": "inet", "table": TABLE.name, "chain": "forward", "comment": "preset smb-stays-home: tcp dport { 139, 445 }",
+                "expr": [ { "counter": { "packets": 7, "bytes": 420 } }, { "reject": null } ] } },
+            { "rule": { "family": "inet", "table": TABLE.name, "chain": "forward", "comment": "preset smb-stays-home: udp dport { 137, 138 }",
+                "expr": [ { "counter": { "packets": 2, "bytes": 156 } }, { "reject": null } ] } },
+        ]});
+        let ruleset = nft::parse_ruleset(&json.to_string()).ok();
+        let s = Settings { presets: vec![presets::PresetChoice::of(&presets::SMB_STAYS_HOME)], ..Settings::default() };
+        let read = |seen: &Seen, id: &str| super::super::metrics(&s, seen).into_iter().find(|m| m.id == id).map(|m| m.reading);
+        let seen = Seen { ruleset, ..Seen::default() };
+        assert_eq!(read(&seen, "preset_drops_smb_stays_home"), Some(wick_core::Reading::Count(9)));
+        assert!(matches!(read(&seen, "preset_drops_no_telnet_out"), Some(wick_core::Reading::State { .. })), "off says off");
+        let unread = Seen::default();
+        assert!(matches!(read(&unread, "preset_drops_smb_stays_home"), Some(wick_core::Reading::Unknown(why)) if why.contains("root")));
+    }
+
+    #[test]
+    fn the_page_shows_each_preset_with_why_what_breaks_and_its_risk() {
+        let page = adopted().page().labels().join("\n");
+        for preset in presets::PRESETS {
+            assert!(page.contains(preset.title) && page.contains(preset.breaks), "{}", preset.id);
+        }
+        assert!(page.contains("high risk") && page.contains("Spamhaus DROP (IPv4)"), "{page}");
     }
 }
