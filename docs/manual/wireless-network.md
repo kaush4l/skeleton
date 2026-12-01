@@ -307,6 +307,23 @@ password safely from here.
 - The settings form, what this way may read and change on the machine, and
   what was read just now.
 
+## What this job measures
+
+Nine numbers (`Job::metrics`), all read by the same look as the page; one
+that could not be read is "not known" with the reason, never a zero.
+
+| Key | Plain name | Expert term | Unit | Read from |
+|---|---|---|---|---|
+| `channel` | Channel | primary channel (IEEE 802.11 channel number) | a state (the number) | `iw dev` or hostapd |
+| `channel_width` | Channel width | operating channel width | MHz | `iw dev` or hostapd |
+| `frequency` | Frequency | primary channel centre frequency | MHz | `iw dev` or hostapd |
+| `devices_joined` | Devices on the Wi-Fi | associated stations | count | `hostapd_cli all_sta` or `iw dev <radio> station dump` |
+| `busy_share` | Air busy on this channel | channel busy time / active time | tenths of a percent, shown as % | `iw dev <radio> survey dump`, the channel `[in use]` |
+| `noise_floor` | Background noise | noise floor | dBm | `iw dev <radio> survey dump`, the channel `[in use]` |
+| `best_signal` | Strongest device signal | highest station signal (RSSI) | dBm | `iw dev <radio> station dump` |
+| `networks_on_our_channel` | Other networks on this channel | co-channel BSSs (last survey) | count | `iw dev <radio> scan dump`; not known when the last survey is older than about 30 s |
+| `better_channel` | A better channel | channel planner recommendation | a state: "stay on ..." (good) or the better block and by how many points | Best channel, from all of the above and `iw phy` |
+
 ## Settings
 
 ### Wi-Fi on
@@ -317,6 +334,8 @@ can switch it at set times, for example Wi-Fi off at night:
 `night daily 23:00-07:00 wireless-network on=off/on`. Expert note: hostapd's
 unit stopped or started, or the NetworkManager profile brought down or up.
 A file from before this switch means on.
+
+Default: on.
 
 ### Network name
 
@@ -342,11 +361,15 @@ Expert note: WPA2-PSK (`ieee80211w=1`), transition mode (`WPA-PSK SAE`,
 `ieee80211w=1`, `sae_require_mfp=1`, `sae_pwe=2`), or WPA3-SAE
 (`ieee80211w=2`, `sae_pwe=2`, `transition_disable=0x01`).
 
+Default: WPA2 + WPA3 (`wpa2-wpa3`).
+
 ### Band
 
 5 GHz is faster but reaches less far through walls. 2.4 GHz reaches further
 but is slower and busier. Expert note: 2.4 GHz (802.11b/g/n/ax) or 5 GHz
 (802.11a/n/ac/ax).
+
+Default: 5 GHz.
 
 ### Channel
 
@@ -355,6 +378,8 @@ marked "radar check" wait at least a minute before sending, and only work
 with a radio that can listen for radar as an access point; the radio's own
 rules (`iw phy`) decide, and a channel it cannot use is refused with a
 reason. Expert note: the 802.11 channel number, US rules.
+
+Default: 36 (5 GHz) for a fresh copy; the board's adopted settings keep 149, as hostapd runs it.
 
 ### Channel width
 
@@ -367,17 +392,23 @@ hears them. The warning names the 20 MHz channel Best channel would use
 instead. Expert note: 20, 40 or 80 MHz (HT40,
 VHT80/HE80).
 
+Default: 80 MHz.
+
 ### Hide the network name
 
 Devices must type the name to join. This hides nothing from anyone who
 looks, and some devices struggle with it. Expert note:
 `ignore_broadcast_ssid`.
 
+Default: off.
+
 ### Keep devices apart
 
 Devices on this Wi-Fi can reach the internet but not each other. Good for
 guests; it breaks casting to a TV. Expert note: client isolation
 (`ap_isolate`).
+
+Default: off.
 
 ### Survey the air now
 
@@ -388,6 +419,8 @@ as a change of its own, with the Wi-Fi on, and only on a radio that can
 listen while it is the access point. It is never stored. Expert note:
 `iw dev <radio> scan ap-force`, then `iw dev <radio> scan dump` on the
 next look.
+
+Default: off (it is a one-time request).
 
 ### Channel goal
 
@@ -411,6 +444,8 @@ channel is the best (apply the recommendation first), for example
 change of its own and never stored. Expert note: low impact; the plan's one
 step runs `iw dev <radio> survey dump`.
 
+Default: off (it is a one-time request).
+
 ### Guest Wi-Fi on
 
 A second Wi-Fi name on the same radio for visitors, in the guest network
@@ -419,6 +454,8 @@ is refused until the guest network's bridge exists and the guest wall is
 loaded, so guests are walled in from their first moment, and on a radio
 that cannot run two access points. Expert note: a second BSS, hostapd
 `bss=<radio>-guest`, `bridge=br-guest`, and its own `bssid=`.
+
+Default: off.
 
 ### Guest network name
 
@@ -439,10 +476,14 @@ nearby joins, and anyone nearby can read what a guest sends that is not
 encrypted by itself (most websites are). Expert note: the same lines as the
 home network's choice, or none (`wpa=0`).
 
+Default: WPA2 + WPA3 (`wpa2-wpa3`).
+
 ### Keep guests apart
 
 Guests reach the internet but not each other's phones. On unless you
 choose otherwise. Expert note: `ap_isolate=1` in the guest block.
+
+Default: on.
 
 ### Tell devices about access points near
 
@@ -450,12 +491,16 @@ Under "Advanced details". A phone may ask which access points of this
 network are near. With one access point the answer names only this one.
 Expert note: 802.11k neighbour report, hostapd `rrm_neighbor_report=1`.
 
+Default: off.
+
 ### Suggest a better access point
 
 Under "Advanced details". The router may suggest to a phone that another
 access point would serve it better. With one there is no other to suggest;
 it does no harm. Expert note: 802.11v BSS transition management, hostapd
 `bss_transition=1`.
+
+Default: off.
 
 ### Fast handover between access points
 
@@ -469,6 +514,8 @@ with each other, which wick does not write yet. Expert note: 802.11r FT-PSK
 name (so wick access points with one name agree; set it by hand on another
 make), `ft_over_ds=0`, `ft_psk_generate_local=1`, `nas_identifier` = the
 radio's address.
+
+Default: off.
 
 ### RADIUS server
 
@@ -514,6 +561,8 @@ less far: fewer neighbours hear it, and devices at the far end may lose
 the Wi-Fi. The cap covers the guest network too (same radio). Expert note:
 `iw phy <phy> set txpower limit <mBm>` or `auto` (the access point's
 interface, `iw dev`, only when the radio's name could not be read).
+
+Default: as the radio decides (`auto`).
 
 ### Networks count from
 
@@ -596,6 +645,8 @@ reliably with it on, so it is off unless you choose it (as in OpenWrt).
 Changing it is high impact. Expert note: hostapd
 `wpa_disable_eapol_key_retries=1`.
 
+Default: off.
+
 ### Most devices at once
 
 The hostapd way's own number (below too). How many devices may be joined at
@@ -607,7 +658,7 @@ Unit: devices. Default 32, range 1 to 2007. Expert note: hostapd
 
 How often the radio announces the network name. 100 is the usual value;
 longer saves a little power but devices find the network more slowly. The
-kernel takes at most 10000. Unit: time units of 1.024 ms. Default 100, range
+kernel takes at most 10000. Unit: time units (1.024 ms). Default 100, range
 15 to 10000. Expert note: hostapd `beacon_int`; the ceiling is the kernel's
 (cfg80211 refuses a beacon interval above 10000, and hostapd would not start
 the access point).
