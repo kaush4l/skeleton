@@ -405,6 +405,9 @@ pub enum Unit {
     Milliseconds,
     Seconds,
     Megahertz,
+    /// A temperature, kept as [`temperature_value`]: thousandths of a
+    /// degree above absolute zero, so it is never negative.
+    MilliCelsius,
 }
 
 impl Unit {
@@ -423,6 +426,7 @@ impl Unit {
             R::Milliseconds(n) => (Some(Unit::Milliseconds), Some(*n)),
             R::Seconds(n) => (Some(Unit::Seconds), Some(*n)),
             R::Megahertz(n) => (Some(Unit::Megahertz), Some(u64::from(*n))),
+            R::MilliCelsius(n) => (Some(Unit::MilliCelsius), Some(temperature_value(*n))),
             R::Unknown(_) => (None, None),
             R::State { .. } => return None,
         })
@@ -440,6 +444,7 @@ impl Unit {
             Unit::Milliseconds => R::Milliseconds(value),
             Unit::Seconds => R::Seconds(value),
             Unit::Megahertz => R::Megahertz(u32::try_from(value).unwrap_or(u32::MAX)),
+            Unit::MilliCelsius => R::MilliCelsius(temperature_milli_celsius(value)),
         }
     }
 }
@@ -558,6 +563,21 @@ pub fn signal_value(dbm: i32) -> u64 {
 /// A kept signal back in dBm.
 pub fn signal_dbm(value: u64) -> i32 {
     i32::try_from(value).unwrap_or(i32::MAX).saturating_add(SIGNAL_FLOOR_DBM)
+}
+
+/// Absolute zero, in thousandths of a degree below 0 °C.
+const ABSOLUTE_ZERO_MILLI_CELSIUS: i64 = 273_150;
+
+/// A temperature as the history keeps it: thousandths of a degree above
+/// absolute zero (millikelvin), never negative.
+pub fn temperature_value(milli_celsius: i32) -> u64 {
+    u64::try_from(i64::from(milli_celsius) + ABSOLUTE_ZERO_MILLI_CELSIUS).unwrap_or(0)
+}
+
+/// A kept temperature back in thousandths of a degree Celsius.
+pub fn temperature_milli_celsius(value: u64) -> i32 {
+    let milli = i64::try_from(value).unwrap_or(i64::MAX).saturating_sub(ABSOLUTE_ZERO_MILLI_CELSIUS);
+    i32::try_from(milli).unwrap_or(i32::MAX)
 }
 
 /// The answer times of one day-history step that is not over yet.
@@ -754,7 +774,9 @@ mod tests {
     #[test]
     fn a_numbers_unit_comes_back_the_way_it_was_read() {
         use wick_core::metric::Reading as R;
-        for reading in [R::Dbm(-63), R::BitsPerSecond(270_000_000), R::PerMille(425), R::Count(3)] {
+        for reading in
+            [R::Dbm(-63), R::BitsPerSecond(270_000_000), R::PerMille(425), R::Count(3), R::MilliCelsius(-5_500), R::MilliCelsius(48_312)]
+        {
             let Some((Some(unit), Some(value))) = Unit::of(&reading) else { panic!("{reading:?}") };
             assert_eq!(unit.reading(value), reading);
         }

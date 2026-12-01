@@ -381,3 +381,18 @@ The basic networking words the course for young learners uses, each explained in
 | **link rate** (PHY rate, `rx bitrate`) | The speed two radios agreed to talk at, from `iw dev <if> link`; not how much traffic flows. The uplink's number `uplink_rate`. |
 | **auto check** | One fixed list of read-only checks of the whole router (road out, next router, names, internet, uplink signal and rate, addresses lent, Wi-Fi, wickd itself), started by the monitor on a drop, by the owner's button, by `wickd check` and by the MCP tool `check`. Changes nothing (`wick_router::monitoring`, `server/src/auto_check.rs`). |
 | **picture** (server-drawn SVG) | A drawing wickd makes itself with no script, coloured by theme classes: a history with its p50/p95/p99 beside it, or the drops timeline. A page leaves an anchor (`picture-...`) and the server draws after it (`server/src/pictures.rs`, `monitor::with_pictures`). |
+
+## Words added by the board member (2026-12-01)
+
+| Word | Expert term | Meaning |
+|---|---|---|
+| **this board** | hardware inventory (the `board` job) | The router's identity card and parts list: its name, Wi-Fi radios and antennas, cable ports, lights and heat sensors (`/c/board`; read by `packages/router/src/board/`, which any job may use). |
+| **board facts** | `board::Board` | What wick knows about the machine it runs on; each part that could not be read carries the reason, never an empty list. |
+| **known board** | board profile (`board/profiles.rs`) | A board in wick's short table, found by its device tree name, with the facts no chip reports (the antenna, the port's top speed) and the papers they came from. |
+| **device tree** | flattened device tree, `/proc/device-tree` (`model`, `compatible`) | The description an ARM board hands to Linux at start: its model in words and its short names, most exact first. |
+| **short names** | device tree `compatible` | `raspberrypi,4-model-b`, then the chip (`brcm,bcm2711`): what wick matches known boards by. |
+| **antenna mask** | `Available Antennas` / `Configured Antennas` (nl80211) | A radio's antennas as bits, one per antenna (`0x3` is two), as `iw phy` prints them; some drivers (brcmfmac) report none. |
+| **antenna choice** | `dtparam=ant1` / `ant2` / `noant` in `config.txt` | Which antenna a Compute Module uses, chosen when it starts; wick reads it, never writes it. |
+| **heat sensor** | thermal zone (`/sys/class/thermal/thermal_zone*`) | A sensor that says how warm a part of the board is, in thousandths of a degree Celsius. |
+| **little light** | LED class device (`/sys/class/leds`) | A board's small lamp (power, activity), with what makes it light up (its trigger). |
+| **temperature** (a reading) | `Reading::MilliCelsius` | A number's unit when it is a temperature: thousandths of a degree Celsius, as Linux counts, shown as "48.3 °C". |

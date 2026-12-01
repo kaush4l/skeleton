@@ -60,6 +60,9 @@
 //!
 //! - [`system`]: the router's own name, clock, status, logs and restart
 //!   (way: systemd's own tools).
+//! - [`board`]: what machine this is and the parts it was built with:
+//!   radios and antennas, cable ports, lights, heat sensors (way: the
+//!   kernel's own files, `iw` and `ip`; it changes nothing).
 //! - [`time_server`]: home devices set their clocks from the router (way:
 //!   chrony, which must be installed first).
 //! - [`software`]: fixes waiting and installing them (way: Ubuntu's apt).
@@ -77,6 +80,7 @@ pub mod address_sharing;
 pub mod admin_access;
 pub mod backup;
 pub mod blocklist;
+pub mod board;
 pub mod devices;
 pub mod diagnostics;
 pub mod door_forwarding;

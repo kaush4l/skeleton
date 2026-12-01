@@ -888,6 +888,21 @@ chapter says what each option does in full.
 | `log_lines_shown` | System log lines shown | number, 10 to 1000 lines | `200` | advanced | job | How many of the newest system log lines the page reads and shows. More is slower to read and longer to scroll. |
 | `change_lines_shown` | Change journal lines shown | number, 1 to 200 lines | `20` | advanced | job | How many of the newest lines of wickd's own journal of changes the page shows. |
 
+### This board (`board`)
+
+- **Expert term:** Hardware inventory: device tree or DMI identity, Wi-Fi radios (nl80211: bands, widths, antennas, interface combinations), Ethernet ports, LEDs, thermal zones
+- **Issue it solves:** What machine this is and the parts it was built with: radios and antennas, cable ports, lights and heat sensors.
+- **Code:** `packages/router/src/jobs/board/mod.rs`; **chapter:** [board.md](../manual/board.md)
+- **From wickd:** at restart: kept by the machine across a restart
+
+| Way | Id | Trade-off | Hands over | File |
+|---|---|---|---|---|
+| The kernel's own files, iw and ip | `kernel-files` | Needs nothing installed and changes nothing; without iw the radios are not known, and a port's top speed and an antenna's kind are known only for boards in wick's list. | no | `packages/router/src/jobs/board/kernel.rs` |
+
+| Key | Label | Kind | Default | Level | From | What it does |
+|---|---|---|---|---|---|---|
+| `hot_celsius` | Hot from | number, 40 to 120 °C | `80` | advanced | job | A heat sensor at or above this is marked hot on this page. A Raspberry Pi starts to slow itself down at 80 °C. It changes nothing on the router. |
+
 ### Time server (`time-server`)
 
 - **Expert term:** NTP server for the home network (chrony; RFC 5905)

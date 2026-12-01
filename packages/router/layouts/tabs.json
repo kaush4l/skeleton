@@ -665,6 +665,11 @@
               "job": "usage",
               "label": "IP Connections",
               "section": "conntrack"
+            },
+            {
+              "job": "board",
+              "label": "Router model and temperatures",
+              "section": "identity"
             }
           ]
         },

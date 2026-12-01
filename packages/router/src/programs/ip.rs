@@ -294,6 +294,67 @@ pub fn parse_link_stats(text: &str) -> Result<Vec<LinkStats>, String> {
     serde_json::from_str(text).map_err(|e| format!("Could not read the output of `ip -j -s link`: {e}."))
 }
 
+/// `ip -j link`: every interface with its kind and state, no addresses
+/// (added for the board facts, `packages/router/src/board/`).
+pub const READ_LINKS: Allow = Allow::Program { program: "ip", args: &["-j", "link"] };
+
+/// `ip -j link`: every interface, its kind (`link_type`) and its flags.
+pub fn links() -> Look {
+    Look::command("ip", &["-j", "link"])
+}
+
+/// One interface from `ip -j link`: what it is and whether a cable is in.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+pub struct LinkInfo {
+    /// `end0`.
+    pub ifname: String,
+    /// The kernel's flags: `UP`, `LOWER_UP` (a link: a cable in, or the
+    /// radio joined), `NO-CARRIER` (switched on, nothing at the other end).
+    #[serde(default)]
+    pub flags: Vec<String>,
+    /// `ether` (Ethernet and Wi-Fi), `loopback`, `none` (a tunnel).
+    #[serde(default)]
+    pub link_type: Option<String>,
+    /// The interface it is stacked on (a VLAN's port), if any.
+    #[serde(default)]
+    pub link: Option<String>,
+    /// The number of the interface it is paired or stacked with (a veth's
+    /// other end), if any.
+    #[serde(default)]
+    pub link_index: Option<u32>,
+}
+
+impl LinkInfo {
+    /// Is something at the other end? `Some(true)` with `LOWER_UP`,
+    /// `Some(false)` with `NO-CARRIER`, `None` when the interface is off
+    /// and the kernel says neither.
+    pub fn has_carrier(&self) -> Option<bool> {
+        let has = |flag: &str| self.flags.iter().any(|f| f == flag);
+        if has("LOWER_UP") {
+            Some(true)
+        } else if has("NO-CARRIER") {
+            Some(false)
+        } else {
+            None
+        }
+    }
+
+    /// Is it stacked on, or paired with, another interface (a VLAN, a
+    /// veth)? Such an interface is never a port of its own.
+    pub fn is_stacked(&self) -> bool {
+        self.link.is_some() || self.link_index.is_some()
+    }
+}
+
+/// Read `ip -j link`.
+///
+/// # Errors
+///
+/// A sentence naming the command when the text is not its JSON.
+pub fn parse_links(text: &str) -> Result<Vec<LinkInfo>, String> {
+    serde_json::from_str(text).map_err(|e| format!("Could not read the output of `ip -j link`: {e}."))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -388,5 +449,19 @@ mod tests {
         let routes = parse_routes(&fixture("ip4-route-all.json"), false).unwrap_or_default();
         assert_eq!(default_route(&routes).and_then(|r| r.dev.as_deref()), Some("wlx020000000a90"));
         assert_eq!(default_route(&[]), None);
+    }
+
+    #[test]
+    fn the_boards_links_say_which_have_a_cable_and_which_are_stacked() {
+        let links = match parse_links(&fixture("ip-link.json")) {
+            Ok(links) => links,
+            Err(why) => panic!("{why}"),
+        };
+        let find = |name: &str| links.iter().find(|l| l.ifname == name);
+        assert!(find("end0").is_some_and(|l| l.has_carrier() == Some(false) && !l.is_stacked()), "no cable in end0");
+        assert!(find("wlp3s0").is_some_and(|l| l.has_carrier() == Some(true)));
+        assert!(find("vethfa59ed0").is_some_and(LinkInfo::is_stacked), "a veth is paired with its other end");
+        assert_eq!(find("lo").and_then(|l| l.link_type.as_deref()), Some("loopback"));
+        assert!(parse_links("not json").is_err_and(|why| why.contains("ip -j link")));
     }
 }

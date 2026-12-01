@@ -112,6 +112,7 @@ usage. Thirteen concepts are **not planned** as jobs (1.28).
 | 26 | [backup](#backup) | Backup | save, restore, factory reset | T2 | built | low (restore proposes, A50) | 4 |
 | 27 | [admin-access](#admin-access) | Admin access | login, listen, HTTPS, SSH, MCP tokens | T1 | built | high | 4 |
 | 28 | [time-server](#time-server) | Time server | NTP server for the home (chrony) | T2 | built (needs chrony on the board) | high | 5 |
+| 29 | [board](#board) | This board | hardware inventory: identity, radios and antennas, ports, LEDs, thermal zones | T1 | built (swarm board member) | none (reads only) | swarm |
 
 Batch 0 = the writer already on these files (part 4).
 
@@ -624,6 +625,15 @@ How to read each job below: the bold line under its name gives its tier, status 
 - **DD-WRT today.** Services > Chronyd [dd-mod-chrony]. **OpenWrt today.** System > System > Time Synchronization ("Provide NTP server"); Services > Chrony [l-system-2410].
 - **Ways.** `chrony`: `/etc/chrony/conf.d/wick-serve.conf` with one `allow <subnet>` per named home network (never the uplink or link-local), `systemctl restart chrony.service`; needs `apt install chrony` (it replaces systemd-timesyncd). Never chrony's `local` directive: a board without a battery clock must not serve 1970.
 - **Status.** Built (row 84). Round 3 (NW3-05): the network's name is a comment line of its own above each `allow` line (chrony takes comments only at the start of a line), and wick reads the file back the way chronyd does, so the address pool adds DHCP option 42 pointing at the router while it serves that network; an older file, with the comment after the subnet, is written again. UDP 123 from home is the gatekeeper's. To confirm on the board once chrony is installed.
+
+### board
+
+**This board** · hardware inventory: device tree or DMI identity, nl80211 radio capabilities (bands, widths, antenna masks, interface combinations), Ethernet ports, LEDs, thermal zones · T1 · built · no impact (it changes nothing)
+
+- **Issue.** Every page and plan must know the real board's limits: what it is, its radios and antennas, its ports, and how warm it runs. Some facts no chip reports (an antenna printed on the board, a port behind USB 2.0).
+- **DD-WRT today.** Status > Router shows the router model, CPU and temperatures [dd-st-router] (exact words unverified). **OpenWrt today.** Status > Overview, "System": Model and Architecture [l-status-2410].
+- **Ways.** `kernel-files`: `/proc/device-tree/{model,compatible}`, `/sys/class/dmi/id/`, `iw phy`, `iw dev`, `ip -j link`, `/sys/class/{net,ieee80211,leds,thermal}/`, `config.txt` (read only). Needs nothing; without `iw` the radios say why they are not known.
+- **Status.** Built by the swarm board member (`docs/judging/swarm-board.md`): the shared module `packages/router/src/board/` (any job may use it, A23, A33), known boards in `board/profiles.rs` (Raspberry Pi 5, 4, 400, CM4, CM5, 3B+, Zero 2 W, with sources), a CM4/CM5's antenna read from `config.txt`, eleven metrics. In the layouts: a part of Status › Router (tabs), of Status › Overview (sidebar), and its own item in the simple layout. Raspberry Pi out of the box: `docs/boards/raspberry-pi.md`. Not yet: a port's top speed on an unknown board (ethtool), Wi-Fi 7 widths.
 
 ### guest-network
 

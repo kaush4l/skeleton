@@ -137,3 +137,23 @@ with short texts written in the programs' documented shapes, each marked
 jobs that use `resolvectl status`, `timedatectl show` and `tc -j qdisc show`
 read the real recordings `resolvectl.txt`, `timedatectl.txt` and
 `tc-qdisc.json`.
+
+## Written from documentation, not recorded (the board page)
+
+No Raspberry Pi was ever recorded for wick. The board module's tests answer as a Pi would,
+with texts **written from documentation, not recorded**; each is in the test that uses it,
+with its source in a comment, and none is a file here or in the simulated machine:
+
+| Where | Stands in for | Written from |
+|---|---|---|
+| `src/board/pi_tests.rs` | a Raspberry Pi 4 and a Compute Module 4: `/proc/device-tree/model` and `compatible` (with their zero bytes), `ip -j link` (`lo`, `eth0`, `wlan0`), `/sys/class/net/eth0/{uevent,device/uevent,speed}`, `/sys/class/net/wlan0/uevent`, the LED folder (`ACT`, `PWR`, `mmc0::`) and files, `thermal_zone0` (`cpu-thermal`), a CM4's `config.txt` | raspberrypi/linux rpi-6.12.y (`bcm2711-rpi-4-b.dts`, `bcm2711-rpi-cm4.dts`: model, compatible, `brcm,bcm2711-genet-v5`, the LED label `PWR`; `ACT` as the Pi 5's dts names it), the zone `cpu-thermal` (Linux's `bcm283x.dtsi`), Linux `Documentation/ABI/testing/sysfs-class-net`, `sysfs-class-thermal`, `Documentation/leds/leds-class.rst`, iproute2's JSON; the speed, temperature and which light is lit are made up. `iw phy` answers a failure: none was recorded |
+| `src/board/identity.rs` | a Pi 4's device tree root, a PC's `/sys/class/dmi/id/` | the same dts; the DMI shape |
+| `src/board/sensors.rs` | a Pi 4's lights and sensor | as `pi_tests.rs` |
+| `src/board/radios.rs` | a radio's device file on the SDIO bus (`DRIVER=brcmfmac`, `SDIO_ID=02D0:4345`) | the kernel's SDIO uevent keys (`drivers/mmc/core/sdio_bus.c`) |
+| `src/board/config_txt.rs` | `config.txt` antenna lines (`[cm4]`, `dtparam=ant2`) | raspberrypi.com/documentation/computers/compute-module.html, "Antenna (CM4 and CM5)"; config_txt.html, "Model filters" |
+| `src/board/ports.rs`, `src/programs/iw.rs` | a bridge's and a Wi-Fi device's `uevent`; a radio's `iw phy` with no antenna lines | the kernel's shapes (synthetic, marked so in the tests) |
+
+The recorded board's own `iw-phy.txt`, `iw-dev.txt` and `ip-link.json` are what the board page
+shows on the simulated machine; its sysfs files, LEDs and heat sensors were never recorded, so
+the page says they could not be read there (`simulated.rs`, `NOT_RECORDED_FOLDERS`).
+
