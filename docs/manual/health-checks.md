@@ -439,9 +439,11 @@ that are due, counts each result with the up/down rule, writes the results
 file (`write /var/lib/wick/health/state.json`, low impact), and writes a
 journal line when a verdict changes ("health check uplink-router: down, ...").
 These lines, and the monitor's lines about drops, are talk, not changes:
-while the journal is full they are counted, not written, so a link that
-goes up and down all night cannot use the room the journal keeps for
-logins and changes.
+while the journal is full they go to talk's own share (`journal.log.talk`,
+where the newest push out the oldest), so a link that goes up and down all
+night cannot use the room the journal keeps for logins and changes, and an
+agent's flood of proposals cannot silence the monitor. The Journal shows
+them among the other lines, by their time.
 
 ### Impact and what you will notice
 

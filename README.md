@@ -428,7 +428,7 @@ page:
 | `survey_kept_minutes` | 5 | 0 to 30 | How long a page still shows a radio's last survey after the kernel forgot it. |
 | `journal_most_kib` | 1024 | 64 to 65536 | The journal is put aside as `journal.log.1` at this size. |
 | `journal_files_kept` | 4 | 1 to 32 | Put-aside journal files kept. |
-| `journal_keep_days` | 30 | 0 to 3650 | A put-aside journal file is removed only once this old; until then, when the journal is full, lines about looking and asking are counted, not written, lines about logins and tokens may use half a file more, and changes a whole file more. |
+| `journal_keep_days` | 30 | 0 to 3650 | A put-aside journal file is removed only once this old; until then, when the journal is full, lines about looking and asking (agent calls, proposals, checks, the monitor's drops) go to a share of their own (`journal.log.talk`, two files of half `journal_most_kib`, the newest kept), lines about logins and tokens may use half a file more, and changes a whole file more. |
 | `recent_changes_shown` | 10 | 0 to 200 | Journal lines on the status page. |
 | `reauth_window_minutes` | 5 | 1 to 60 | A high-impact Apply from a page asks for the password again after this. |
 | `most_tokens` | 8 | 1 to 32 | Agent tokens that may exist at once. |
@@ -450,8 +450,8 @@ start; the ` #<64 hex>` at the end of each line), so a copy edited by someone wh
 read the key does not verify; the System page says whether the chain is whole and shows
 its newest hash. Lines written before the key existed are kept as
 `journal.before-key.log`. A flood of lines that record no change (wrong passwords, agent
-calls) cannot push out what changed, and the journal never grows past twice its files: see
-`journal_keep_days`. wickd also keeps
+calls) cannot push out what changed, and the journal never grows past twice its files and
+one file of talk: see `journal_keep_days`. wickd also keeps
 `schedule-approvals.json` there: what each timetable line was approved to run.
 
 ## The gates
