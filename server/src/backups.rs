@@ -28,7 +28,7 @@
 //! (RFC 7578), read here by [`form_parts`] for the two small fields and the
 //! one text file the form sends.
 
-use actix_web::http::header;
+use actix_web::http::{header, StatusCode};
 use actix_web::{web, HttpMessage, HttpRequest, HttpResponse};
 use wick_core::{Answer, Look, Node};
 use wick_router::jobs::backup::{self, BackupName, Kept, Kind};
@@ -59,9 +59,13 @@ fn owner(req: &HttpRequest) -> Option<Visitor> {
     req.extensions().get::<Visitor>().cloned().filter(|v| matches!(v, Visitor::Owner { .. }))
 }
 
-fn refused(says: &'static str) -> HttpResponse {
-    HttpResponse::Forbidden().content_type("text/plain; charset=utf-8").body(says)
+/// A refusal, on a page like every other (BB-L4): never a bare line.
+async fn refused(wick: &web::Data<Wick>, req: &HttpRequest, code: StatusCode, says: &str) -> HttpResponse {
+    let title = if code == StatusCode::NOT_FOUND { "Not found" } else { "Refused" };
+    crate::pages::message_with(wick, req, code, title, says).await
 }
+
+const ONLY_THE_OWNER: &str = "Only the logged-in owner may bring back a backup.";
 
 /// The card on the Backup page (`About::wickd.card`): a download link for
 /// each kept copy that can be shown as a file, and the way to bring one
@@ -87,10 +91,10 @@ pub fn card(life: &mut Lifecycle, job: &str, now: std::time::Duration) -> Node<w
 
 async fn download(req: HttpRequest, wick: web::Data<Wick>, name: web::Path<String>) -> HttpResponse {
     if owner(&req).is_none() {
-        return refused("Only the logged-in owner may download backups.");
+        return refused(&wick, &req, StatusCode::FORBIDDEN, "Only the logged-in owner may download backups.").await;
     }
     let Ok(name) = BackupName::parse(&name) else {
-        return HttpResponse::NotFound().content_type("text/plain; charset=utf-8").body("There is no backup with that name.");
+        return refused(&wick, &req, StatusCode::NOT_FOUND, "There is no backup with that name.").await;
     };
     let source = req.peer_addr().map(|a| a.ip().to_string()).unwrap_or_default();
     let shared = wick.clone();
@@ -118,9 +122,10 @@ async fn download(req: HttpRequest, wick: web::Data<Wick>, name: web::Path<Strin
             .insert_header((header::CONTENT_DISPOSITION, format!("attachment; filename=\"{file}\"")))
             .insert_header((header::CACHE_CONTROL, "no-store"))
             .body(text),
-        None => HttpResponse::NotFound()
-            .content_type("text/plain; charset=utf-8")
-            .body("There is no kept copy with that name that can be downloaded (a copy sealed before copies were text cannot)."),
+        None => {
+            let says = "There is no kept copy with that name that can be downloaded (a copy sealed before copies were text cannot).";
+            refused(&wick, &req, StatusCode::NOT_FOUND, says).await
+        }
     }
 }
 
@@ -142,8 +147,8 @@ impl Problems {
 /// the person did (chose a file), with no parser's message (docs/board UI-5).
 const NOT_A_BACKUP_FILE: &str = "This file is not a wick-router backup, or not all of it. A sealed backup is a .json.asc file that starts with -----BEGIN PGP MESSAGE-----; a plain one is the .json file the Backup page downloads. Choose the file again.";
 
-async fn upload_form(req: HttpRequest) -> HttpResponse {
-    let Some(owner) = owner(&req) else { return refused("Only the logged-in owner may bring back a backup.") };
+async fn upload_form(req: HttpRequest, wick: web::Data<Wick>) -> HttpResponse {
+    let Some(owner) = owner(&req) else { return refused(&wick, &req, StatusCode::FORBIDDEN, ONLY_THE_OWNER).await };
     form_page(&req, &owner, "", &Problems::default())
 }
 
@@ -183,15 +188,15 @@ fn form_page(req: &HttpRequest, owner: &Visitor, name: &str, problems: &Problems
 }
 
 async fn upload(req: HttpRequest, wick: web::Data<Wick>, body: web::Bytes) -> HttpResponse {
-    let Some(owner) = owner(&req) else { return refused("Only the logged-in owner may bring back a backup.") };
+    let Some(owner) = owner(&req) else { return refused(&wick, &req, StatusCode::FORBIDDEN, ONLY_THE_OWNER).await };
     let content_type = req.headers().get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or_default();
     let parts = boundary_of(content_type, FORM).and_then(|boundary| form_parts(&body, &boundary));
     let parts = match parts {
         Ok(parts) => parts,
-        Err(why) => return HttpResponse::BadRequest().content_type("text/plain; charset=utf-8").body(why),
+        Err(why) => return refused(&wick, &req, StatusCode::BAD_REQUEST, &why).await,
     };
     if !Guard::csrf_ok(&owner, &parts) {
-        return refused("The form was missing its security token. Reload the page and try again.");
+        return refused(&wick, &req, StatusCode::FORBIDDEN, crate::pages::FORGED).await;
     }
     let field = |key: &str| parts.iter().rev().find(|(k, _)| k == key).map(|(_, v)| v.clone()).unwrap_or_default();
     let name = field("name");
@@ -225,7 +230,7 @@ async fn upload(req: HttpRequest, wick: web::Data<Wick>, body: web::Bytes) -> Ht
             form_page(&req, &owner, &name, &problems)
         }
         Ok(Err(why)) => form_page(&req, &owner, &name, &Problems { other: vec![why], ..Problems::default() }),
-        Err(_) => HttpResponse::InternalServerError().body("wickd could not finish that request."),
+        Err(_) => refused(&wick, &req, StatusCode::INTERNAL_SERVER_ERROR, "wickd could not finish that request.").await,
     }
 }
 

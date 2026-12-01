@@ -422,7 +422,7 @@ async fn message_back(
 }
 
 /// A message page with an HTTP status other than 200 (404 for "not found").
-async fn message_with(wick: &web::Data<Wick>, req: &HttpRequest, code: StatusCode, title: &str, says: &str) -> HttpResponse {
+pub(crate) async fn message_with(wick: &web::Data<Wick>, req: &HttpRequest, code: StatusCode, title: &str, says: &str) -> HttpResponse {
     let mut response = message(wick, req, title, says, Status::Problem).await;
     *response.status_mut() = code;
     response
@@ -443,6 +443,15 @@ pub(crate) async fn nothing_here(req: HttpRequest, wick: web::Data<Wick>) -> Htt
         return HttpResponse::NotFound().json(serde_json::json!({ "error": SAYS }));
     }
     message_with(&wick, &req, StatusCode::NOT_FOUND, "Not found", SAYS).await
+}
+
+/// A refusal for a person before anyone is known (the guard's, BB-L4): a
+/// page without the frame, since the asker may not be logged in.
+pub(crate) fn bare_refusal(code: StatusCode, says: &str) -> HttpResponse {
+    let head = html::bare_page_start("Refused", None, "");
+    let says = escape(says);
+    let body = format!("{head}<div class=\"frame simple\"><main id=\"main\"><section class=\"card\"><h1>Refused</h1><p>{says}</p><p><a href=\"/\">Go to the start</a></p></section></main></div></body></html>");
+    HttpResponse::build(code).content_type("text/html; charset=utf-8").body(body)
 }
 
 /// What a form whose security token (CSRF) is missing or wrong is told: it

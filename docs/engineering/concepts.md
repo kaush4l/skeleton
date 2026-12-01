@@ -91,7 +91,7 @@ Every value here is passed in by the caller and returned by value or by borrow.
 | `FieldKind` | what may be typed | `Text`, `Secret`, `Number { min, max, unit }`, `Choice`, `Toggle`, `Lines` | `core/src/field.rs` |
 | `Level` | where a field sits | `Basic`, `Advanced` (a change to an advanced field is high impact) | `core/src/field.rs` |
 | `Choice` | one option of a choice field | value and label | `core/src/field.rs` |
-| `LONGEST_VALUE` | the longest any one typed value may be | 16 KiB | `core/src/field.rs` |
+| `LONGEST_LIST_LINE` | the longest one line of a list may be; every value is bounded by its own field | 4,096 bytes | `core/src/field.rs` |
 | `Changes` | the typed values, each checked against its field | `Changes::check`; `Debug` shows only the keys | `core/src/job.rs` |
 | `Parameter` | a named number that tunes behaviour | key, label, help, unit, default, min, max; `const` | `core/src/parameter.rs` |
 | `Tuning` | the values chosen for parameters; only those that differ from the default are stored | `BTreeMap<String, i64>`, `serde(transparent)` | `core/src/parameter.rs` |
@@ -208,7 +208,7 @@ a radio's noise. Each is named twice (plain words, and the expert term) and carr
 | Type | Plain meaning | Expert note | File |
 |---|---|---|---|
 | `Metric` | one number a job measures now | `id` (stable key), `plain`, `term`, `reading` | `core/src/metric.rs` |
-| `Reading` | the value with its unit; whole numbers only | `Count`, `Bytes`, `BitsPerSecond`, `PerMille` (tenths of a percent), `Dbm`, `Milliseconds`, `Seconds`, `Megahertz`, `State { words, good }`, `Unknown(why)` | `core/src/metric.rs` |
+| `Reading` | the value with its unit; whole numbers only | `Count`, `Bytes`, `BitsPerSecond`, `PerMille` (tenths of a percent), `Dbm`, `Microseconds` (shown in ms with decimals), `Milliseconds`, `Seconds`, `Megahertz`, `State { words, good }`, `Unknown(why)` | `core/src/metric.rs` |
 | `Job::metrics` | the numbers a job measures, from its settings and what it saw | default: none; a number it could not read is `Reading::Unknown` with the reason, never a zero | `core/src/job.rs` |
 
 `Reading::text` writes a value the way a person says it ("12.3 MB", "-41 dBm", "42.5 %"),
@@ -319,12 +319,12 @@ chapter says what each option does in full.
 | `name_servers` | Name servers | text, up to 50 bytes | (empty) | as default | basic | job | Only for a fixed address: who the router asks to turn names into addresses, separated by spaces. Your provider tells you which. |
 | `check_internet` | Check the internet | on or off | `off` | as default | basic | job | When on, each time this page is looked at the router asks the check address once through the uplink, to tell whether the internet works or a sign-in page is in the way. That address learns the router's public address. |
 | `check_address` | Check address | text, up to 200 bytes | `http://connectivitycheck.gstatic.com/generate_20` ... | as default | advanced | job | The web address the check asks. It must answer "204, no content". The default is the one Android phones use. Use one you run yourself if you prefer. |
-| `check_seconds` | Longest the internet check waits | number, 1 to 15 seconds | `5` | as default | advanced | job | How long the internet check waits for an answer before it says there is none. |
-| `join_seconds` | Longest the uplink may take to come up | number, 5 to 90 seconds | `15` | as default | advanced | job | After a change, NetworkManager must have the uplink up (joined and with an address) within this time, or the change counts as failed and is undone. Keep it below wickd's own time limit for one command (20 s unless wickd.json says otherwise). |
+| `check_seconds` | Longest the internet check waits | number, from 1 to 15 seconds | `5` | as default | advanced | job | How long the internet check waits for an answer before it says there is none. |
+| `join_seconds` | Longest the uplink may take to come up | number, from 5 to 90 seconds | `15` | as default | advanced | job | After a change, NetworkManager must have the uplink up (joined and with an address) within this time, or the change counts as failed and is undone. Keep it below wickd's own time limit for one command (20 s unless wickd.json says otherwise). |
 | `way` | Way | choice: `cable`, `pppoe`, `wifi-client` | `cable` | `wifi-client` | advanced | every way (handover) | Which program does this job. Choosing another makes one plan: the work of the way in use comes off, the new way's goes on, and if you do not press Keep in time, all of it goes back. |
 | `cable_mac` | Borrowed hardware address | text, up to 17 bytes | (empty) | (way not in use) | basic | cable | Empty: the port's own hardware address. Type another device's (the old router's, like 02:00:00:00:00:1a) only when the provider serves just the device it knew. |
-| `mtu` | Largest packet (MTU) | number, 0 to 9000 bytes | `0` | (way not in use) | advanced | cable, pppoe | The largest packet the uplink sends, in bytes. 0 leaves it to the port (1500 on almost every Ethernet port). Lower it only when the provider says so; from 1280, the least IPv6 allows. |
-| `vlan_id` | Provider VLAN (802.1Q) | number, 0 to 4094 VLAN id | `0` | (way not in use) | advanced | cable, pppoe | Some providers only answer packets that carry their VLAN number (7, 10, 101...). 0 means none: leave it unless the provider gave you a number. |
+| `mtu` | Largest packet (MTU) | number, from 0 to 9000 bytes | `0` | (way not in use) | advanced | cable, pppoe | The largest packet the uplink sends, in bytes. 0 leaves it to the port (1500 on almost every Ethernet port). Lower it only when the provider says so; from 1280, the least IPv6 allows. |
+| `vlan_id` | Provider VLAN (802.1Q) | number, a VLAN id from 0 to 4094 | `0` | (way not in use) | advanced | cable, pppoe | Some providers only answer packets that carry their VLAN number (7, 10, 101...). 0 means none: leave it unless the provider gave you a number. |
 | `pppoe_port` | Cable port of the line | text, up to 15 bytes | (empty) | (way not in use) | basic | pppoe | The router's Ethernet port the provider's box (DSL modem or fibre box) is plugged into, like end0. |
 | `pppoe_user` | Login name | text, up to 128 bytes | (empty) | (way not in use) | basic | pppoe | The name the provider gave you for the line, exactly as written, often like name@provider.example. |
 | `pppoe_password` | Login password | secret, up to 128 bytes, never shown | (none) | (way not in use) | basic | pppoe | The line's password from the provider. Leave empty to keep the current one. It is kept only in this router's own files, readable by their owner alone. |
@@ -351,9 +351,9 @@ chapter says what each option does in full.
 | `spanning_tree` | Protect against cable loops | on or off | `off` | `on` | basic | job | When on, the router switches off one path if cables make a loop. It makes every port wait about 30 s before it carries anything, which can make devices give up asking for an address. Leave off unless you plug switches into each other. |
 | `networks` | Other networks | list, up to 8 lines | (empty) | as default | basic | job | One network per line: a short name and the router's address on it with its size, like guest 10.78.0.1/24. Each gets its own bridge (br-guest), its own addresses and its own address pool. The guest network is the one called guest. |
 | `vlans` | VLAN ports | list, up to 16 lines | (empty) | as default | basic | job | One per line: the VLAN number, the cable port, and the network it joins (home, or another network's name), like 20 end0 cameras. A switch that understands VLANs must tag the same number. |
-| `widest_home_prefix` | Widest home network | number, 8 to 24 prefix length | `16` | as default | advanced | job | The largest home network this page accepts, as a prefix length: 16 allows up to 65,534 devices. Wider networks overlap other networks easily and slow every broadcast. |
-| `most_other_networks` | Most other networks | number, 1 to 32 networks | `8` | as default | advanced | job | How many networks this page makes besides the main one. Each is a bridge with its own address pool and name server, which costs memory on a small router. |
-| `most_vlans` | Most VLAN ports | number, 1 to 64 VLAN ports | `16` | as default | advanced | job | How many VLAN ports (a VLAN id on a cable port) the list may hold. |
+| `widest_home_prefix` | Widest home network | number, a prefix length from 8 to 24 | `16` | as default | advanced | job | The largest home network this page accepts, as a prefix length: 16 allows up to 65,534 devices. Wider networks overlap other networks easily and slow every broadcast. |
+| `most_other_networks` | Most other networks | number, from 1 to 32 networks | `8` | as default | advanced | job | How many networks this page makes besides the main one. Each is a bridge with its own address pool and name server, which costs memory on a small router. |
+| `most_vlans` | Most VLAN ports | number, from 1 to 64 VLAN ports | `16` | as default | advanced | job | How many VLAN ports (a VLAN id on a cable port) the list may hold. |
 | `way` | Way | choice: `nm-bridge`, `nm-routed` | `nm-bridge` | as default | advanced | every way (handover) | Which program does this job. Choosing another makes one plan: the work of the way in use comes off, the new way's goes on, and if you do not press Keep in time, all of it goes back. |
 
 ### Wireless network (`wireless-network`)
@@ -393,28 +393,28 @@ chapter says what each option does in full.
 | `fast_roaming` | Fast handover between access points | on or off | `off` | as default | advanced | job | Lets a phone move between access points of this network without logging in again. Off unless you choose it: it helps only with a second access point of the same name and password, and some older devices cannot join a network that offers it. |
 | `radius_server` | RADIUS server | text, up to 45 bytes | (empty) | as default | basic | job | With Enterprise security: the address of the server that checks each person's login. It is not on the router. |
 | `radius_secret` | RADIUS secret | secret, up to 128 bytes, never shown | (none) | (none) | basic | job | With Enterprise security: the secret the router and the RADIUS server share. Leave empty to keep the current one. Never shown. |
-| `radius_port` | RADIUS port | number, 1 to 65535 port | `1812` | as default | advanced | job | With Enterprise security: the server's port for logins. 1812 unless the server says otherwise. |
+| `radius_port` | RADIUS port | number, a port from 1 to 65535 | `1812` | as default | advanced | job | With Enterprise security: the server's port for logins. 1812 unless the server says otherwise. |
 | `radius_backup_server` | Second RADIUS server | text, up to 45 bytes | (empty) | as default | advanced | job | With Enterprise security: a second server, asked when the first does not answer. Same port and secret. Leave empty for none. |
 | `radius_accounting` | Tell the RADIUS servers who joined | on or off | `off` | as default | advanced | job | With Enterprise security: the servers are told when each person joins and leaves, and how much they sent, on port 1813 with the same secret. |
 | `country` | Country | text, up to 2 bytes | `US` | as default | advanced | job | The two letters of the country the router is in (US, DE, JP). Each country allows its own channels, power and radar waits. Change it on its own: the radio learns the new country's channels when the Wi-Fi restarts, and this page then offers them. |
 | `transmit_power` | Transmit power | choice: `auto`, `30`, `29`, `28`, `27`, `26`, ... (31 in all) | `auto` | as default | advanced | job | How loud the radio may send. As the radio decides is the most its legal limit allows on this channel. Lower reaches less far: fewer neighbours hear it, and devices at the far end may lose the Wi-Fi. |
-| `planner_faint_dbm` | Networks count from | number, -100 to -40 dBm | `-90` | as default | advanced | job | A network heard this faintly or fainter counts for nothing when channels are compared; louder ones count more, up to "Networks count fully from". |
-| `planner_loud_dbm` | Networks count fully from | number, -90 to -20 dBm | `-60` | as default | advanced | job | A network heard this loudly or louder counts fully when channels are compared (from -62 dBm a radio waits for any signal, IEEE 802.11 CCA). |
-| `planner_same_channel_points` | Points per network on the same channel | number, 0 to 100 points | `10` | as default | advanced | job | Points against a channel for each loud network whose main channel it is: the two take turns, so each gets less of the air. |
-| `planner_overlap_points` | Points per overlapping network | number, 0 to 100 points | `15` | as default | advanced | job | Points against a channel for each loud network that overlaps it without sharing its main channel. They do not take turns: each hears the other as noise, which is worse than sharing, so this is higher. |
-| `planner_busy_points` | Points for air that is always busy | number, 0 to 200 points | `40` | as default | advanced | job | Points against a channel whose air the radio found busy all the time it listened; half busy is half of this. |
-| `planner_quiet_noise_dbm` | Noise counts from | number, -120 to -50 dBm | `-95` | as default | advanced | job | Noise at or below this level costs nothing; each dB above it costs "Points per dB of noise". |
-| `planner_noise_points` | Points per dB of noise | number, 0 to 20 points per dB | `2` | as default | advanced | job | Points against a channel for each dB its noise is above "Noise counts from": more noise means slower rates. |
-| `planner_range_points` | Points per dB of range lost | number, 0 to 20 points per dB | `1` | as default | advanced | job | Points for each dB a channel reaches less far: the rules allow less power there than on the band's strongest channels, or a wider block spreads the same power thinner (3 dB each time the width doubles). |
-| `planner_2_4_ghz_points` | Points for the 2.4 GHz band | number, 0 to 200 points | `20` | as default | advanced | job | Points against every 2.4 GHz channel: only three do not overlap, older and slower devices share it, and so do Bluetooth and microwave ovens. It reaches further through walls. |
-| `planner_speed_width_points` | Speed: points won per doubling of width | number, 0 to 100 points | `15` | as default | advanced | job | With the speed goal: points taken off a channel each time its width doubles (40 MHz once, 80 twice, 160 three times), since twice as wide carries about twice as much. Stability gets none; balanced half. |
-| `planner_speed_radar_points` | Speed: points for a radar channel | number, 0 to 200 points | `5` | as default | advanced | job | With the speed goal: points against a channel shared with radar. Small: a clean wide radar channel is often the fastest. Balanced takes the middle of this and the stability one. |
-| `planner_stability_radar_points` | Stability: points for a radar channel | number, 0 to 200 points | `30` | as default | advanced | job | With the stability goal: points against a channel shared with radar. After every start the Wi-Fi waits at least 60 s, and when radar is heard it must leave within 10 s and stay off that channel for 30 minutes. |
-| `planner_better_by_points` | Suggest a move from | number, 0 to 100 points | `10` | as default | advanced | job | A move to another channel is suggested only when it is at least this many points better than the channel in use: every device must join again after a move, so a small gain is not worth it. |
+| `planner_faint_dbm` | Networks count from | number, from -100 to -40 dBm | `-90` | as default | advanced | job | A network heard this faintly or fainter counts for nothing when channels are compared; louder ones count more, up to "Networks count fully from". |
+| `planner_loud_dbm` | Networks count fully from | number, from -90 to -20 dBm | `-60` | as default | advanced | job | A network heard this loudly or louder counts fully when channels are compared (from -62 dBm a radio waits for any signal, IEEE 802.11 CCA). |
+| `planner_same_channel_points` | Points per network on the same channel | number, from 0 to 100 points | `10` | as default | advanced | job | Points against a channel for each loud network whose main channel it is: the two take turns, so each gets less of the air. |
+| `planner_overlap_points` | Points per overlapping network | number, from 0 to 100 points | `15` | as default | advanced | job | Points against a channel for each loud network that overlaps it without sharing its main channel. They do not take turns: each hears the other as noise, which is worse than sharing, so this is higher. |
+| `planner_busy_points` | Points for air that is always busy | number, from 0 to 200 points | `40` | as default | advanced | job | Points against a channel whose air the radio found busy all the time it listened; half busy is half of this. |
+| `planner_quiet_noise_dbm` | Noise counts from | number, from -120 to -50 dBm | `-95` | as default | advanced | job | Noise at or below this level costs nothing; each dB above it costs "Points per dB of noise". |
+| `planner_noise_points` | Points per dB of noise | number, from 0 to 20 points per dB | `2` | as default | advanced | job | Points against a channel for each dB its noise is above "Noise counts from": more noise means slower rates. |
+| `planner_range_points` | Points per dB of range lost | number, from 0 to 20 points per dB | `1` | as default | advanced | job | Points for each dB a channel reaches less far: the rules allow less power there than on the band's strongest channels, or a wider block spreads the same power thinner (3 dB each time the width doubles). |
+| `planner_2_4_ghz_points` | Points for the 2.4 GHz band | number, from 0 to 200 points | `20` | as default | advanced | job | Points against every 2.4 GHz channel: only three do not overlap, older and slower devices share it, and so do Bluetooth and microwave ovens. It reaches further through walls. |
+| `planner_speed_width_points` | Speed: points won per doubling of width | number, from 0 to 100 points | `15` | as default | advanced | job | With the speed goal: points taken off a channel each time its width doubles (40 MHz once, 80 twice, 160 three times), since twice as wide carries about twice as much. Stability gets none; balanced half. |
+| `planner_speed_radar_points` | Speed: points for a radar channel | number, from 0 to 200 points | `5` | as default | advanced | job | With the speed goal: points against a channel shared with radar. Small: a clean wide radar channel is often the fastest. Balanced takes the middle of this and the stability one. |
+| `planner_stability_radar_points` | Stability: points for a radar channel | number, from 0 to 200 points | `30` | as default | advanced | job | With the stability goal: points against a channel shared with radar. After every start the Wi-Fi waits at least 60 s, and when radar is heard it must leave within 10 s and stay off that channel for 30 minutes. |
+| `planner_better_by_points` | Suggest a move from | number, from 0 to 100 points | `10` | as default | advanced | job | A move to another channel is suggested only when it is at least this many points better than the channel in use: every device must join again after a move, so a small gain is not worth it. |
 | `resist_key_reinstallation` | Resist key reinstallation | on or off | `off` | as default | advanced | hostapd | Protects devices that never got the 2017 fix for the KRACK attack, by never resending the key messages. Most devices are fixed; a few join less reliably with it on. |
-| `most_devices` | Most devices at once | number, 1 to 2007 devices | `32` | as default | advanced | hostapd | How many devices may be joined at the same time. More are turned away. |
-| `beacon_interval` | Time between name announcements | number, 15 to 10000 time units (1.024 ms) | `100` | as default | advanced | hostapd | How often the radio announces the network name. 100 is the usual value; longer saves a little power but devices find the network more slowly. The kernel takes at most 10000. |
-| `dtim_period` | Wake-up interval for sleeping devices | number, 1 to 255 announcements | `2` | as default | advanced | hostapd | Every how many announcements sleeping phones wake to collect messages. Higher saves their battery but can delay messages. |
+| `most_devices` | Most devices at once | number, from 1 to 2007 devices | `32` | as default | advanced | hostapd | How many devices may be joined at the same time. More are turned away. |
+| `beacon_interval` | Time between name announcements | number, from 15 to 10000 time units (1.024 ms) | `100` | as default | advanced | hostapd | How often the radio announces the network name. 100 is the usual value; longer saves a little power but devices find the network more slowly. The kernel takes at most 10000. |
+| `dtim_period` | Wake-up interval for sleeping devices | number, from 1 to 255 announcements | `2` | as default | advanced | hostapd | Every how many announcements sleeping phones wake to collect messages. Higher saves their battery but can delay messages. |
 
 ### Guest network (`guest-network`)
 
@@ -452,8 +452,8 @@ chapter says what each option does in full.
 | `local_prefix` | Local prefix | text, up to 43 bytes | (empty) | `fd4a:7f13:c290::/48` | basic | job | The home's private IPv6 street name, made once at random. Keep it: devices, names and rules remember it. Type another only to keep the one an old router used. |
 | `delegated` | Public prefix from the uplink | on or off | `off` | as default | basic | job | When on, the router asks the uplink for a public IPv6 prefix and hands it to the home network, so devices reach the internet over IPv6. Only while the gatekeeper runs: public addresses can be reached from the whole internet. |
 | `dhcpv6` | Also answer DHCPv6 | choice: `off`, `stateless`, `addresses` | `off` | as default | basic | job | Every device makes its own IPv6 address from the announcement. Some also ask for one, or for the name server, over DHCPv6: say what the router answers them. |
-| `announce_every_seconds` | Time between announcements | number, 4 to 1800 seconds | `600` | as default | advanced | job | How often the router tells the home network its IPv6 street name. Devices that join ask at once anyway. |
-| `address_lifetime_seconds` | Address lifetime in announcements | number, 600 to 2700 seconds | `2700` | as default | advanced | job | How long devices may keep an address made from the local prefix without hearing from the router again. Short lifetimes let a changed prefix fade out sooner. |
+| `announce_every_seconds` | Time between announcements | number, from 4 to 1800 seconds | `600` | as default | advanced | job | How often the router tells the home network its IPv6 street name. Devices that join ask at once anyway. |
+| `address_lifetime_seconds` | Address lifetime in announcements | number, from 600 to 2700 seconds | `2700` | as default | advanced | job | How long devices may keep an address made from the local prefix without hearing from the router again. Short lifetimes let a changed prefix fade out sooner. |
 
 ### Tunnel (`tunnel`)
 
@@ -471,13 +471,13 @@ chapter says what each option does in full.
 | Key | Label | Kind | Default | First start (recorded board) | Level | From | What it does |
 |---|---|---|---|---|---|---|---|
 | `full_tunnel_allowed` | Allow carrying all internet traffic | on or off | `off` | as default | advanced | job | Off keeps a typo from sending everything through the tunnel. Turn it on only if you mean the router's whole internet to go out the other end. |
-| `most_peers` | Most other ends | number, 1 to 1024 peers | `64` | as default | advanced | job | How many other ends (phones, laptops, other routers) one WireGuard tunnel may list. |
+| `most_peers` | Most other ends | number, from 1 to 1024 peers | `64` | as default | advanced | job | How many other ends (phones, laptops, other routers) one WireGuard tunnel may list. |
 | `way` | Way | choice: `wireguard-nm`, `tailscale` | `wireguard-nm` | `tailscale` | advanced | every way (handover) | Which program does this job. Choosing another makes one plan: the work of the way in use comes off, the new way's goes on, and if you do not press Keep in time, all of it goes back. |
 | `wg_on` | Tunnel on | on or off | `off` | (way not in use) | basic | wireguard-nm | On brings the tunnel up now and whenever the router starts. |
 | `wg_address` | Tunnel address | text, up to 43 bytes | (empty) | (way not in use) | basic | wireguard-nm | This end's address inside the tunnel with the tunnel network's size, like 10.8.0.1/24. A private range no other network on the router uses. |
-| `wg_port` | Listen port | number, 1 to 65535 UDP port | `51820` | (way not in use) | basic | wireguard-nm | The port other ends knock on. 51820 is the usual one. |
+| `wg_port` | Listen port | number, a UDP port from 1 to 65535 | `51820` | (way not in use) | basic | wireguard-nm | The port other ends knock on. 51820 is the usual one. |
 | `wg_peers` | Other ends | list, up to 1024 lines | (empty) | (way not in use) | basic | wireguard-nm | One per line: a name, the other end's public key, the addresses it may use (comma-separated, like 10.8.0.2/32), and where to find it and how often to say hello, if the router calls it; psk at the end if it shares a pre-shared key. For a phone, write its name, new and its address (phone new 10.8.0.2/32): the router makes its keys and shows its config once. |
-| `wg_table` | Road map for the tunnel | number, 0 to 252 road map | `0` | (way not in use) | advanced | wireguard-nm | 0 puts the tunnel's routes in the main road map: an end that may use 0.0.0.0/0 then carries all of the router's internet. A number from 1 to 252 puts them in a road map of their own: only traffic a road rule sends there uses the tunnel (the TV, say), and nothing else ever does. |
+| `wg_table` | Road map for the tunnel | number, a road map from 0 to 252 | `0` | (way not in use) | advanced | wireguard-nm | 0 puts the tunnel's routes in the main road map: an end that may use 0.0.0.0/0 then carries all of the router's internet. A number from 1 to 252 puts them in a road map of their own: only traffic a road rule sends there uses the tunnel (the TV, say), and nothing else ever does. |
 | `wg_reached_at` | Reached at | text, up to 259 bytes | (empty) | (way not in use) | basic | wireguard-nm | Where other ends find this router from the internet, as name:port or address:port, like myhome.duckdns.org:51820 (a public name from the Hosting page). Needed to make a new end's config. |
 | `ts_exit_node` | Exit node | text, up to 63 bytes | (empty) | as default | basic | tailscale | Another Tailscale device to send the router's whole internet through, by its name or address. Empty: the router's own uplink. Local networks stay reachable directly. |
 | `ts_accept_routes` | Use networks other devices offer | on or off | `off` | as default | basic | tailscale | When on, the router can reach home networks other Tailscale devices offer (a friend's or an office's), through them. |
@@ -500,13 +500,13 @@ chapter says what each option does in full.
 |---|---|---|---|---|---|---|---|
 | `first` | First address to lend | text, up to 15 bytes | (empty) | as default | basic | job | Leave both empty for the program's own range. |
 | `last` | Last address to lend | text, up to 15 bytes | (empty) | as default | basic | job | Must not be lower than the first, and must leave out the router's own address. |
-| `lease_seconds` | How long an address is lent | number, 0 to 31536000 seconds | `0` | as default | basic | job | 0 means the program's own default. One hour (3600) suits most homes. |
+| `lease_seconds` | How long an address is lent | number, from 0 to 31536000 seconds | `0` | as default | basic | job | 0 means the program's own default. One hour (3600) suits most homes. |
 | `fixed` | Fixed addresses | list, up to 256 lines | (empty) | as default | basic | job | One device per line: its hardware (MAC) address, the address it should always get, and a name if you like. |
 | `options` | DHCP options | list, up to 32 lines | (empty) | as default | advanced | job | What the pool tells devices besides their address, one per line: the network's bridge, the option and its value, like br-wick ntp 10.77.0.5. Options: router, dns, domain, ntp, tftp-server, boot (file, server name, server address). Leave empty and the router names itself. |
-| `shortest_lease_seconds` | Shortest lease allowed | number, 120 to 86400 seconds | `120` | as default | advanced | job | The shortest time this page accepts for lending an address. Very short leases make devices ask again and again. |
-| `longest_lease_seconds` | Longest lease allowed | number, 3600 to 31536000 seconds | `604800` | as default | advanced | job | The longest time this page accepts for lending an address. Long leases keep addresses taken by devices that left. |
-| `most_fixed_addresses` | Most fixed addresses | number, 1 to 4096 addresses | `256` | as default | advanced | job | How many fixed addresses the list may hold. |
-| `most_dhcp_options` | Most DHCP options | number, 1 to 256 options | `32` | as default | advanced | job | How many lines the DHCP options list may hold. |
+| `shortest_lease_seconds` | Shortest lease allowed | number, from 120 to 86400 seconds | `120` | as default | advanced | job | The shortest time this page accepts for lending an address. Very short leases make devices ask again and again. |
+| `longest_lease_seconds` | Longest lease allowed | number, from 3600 to 31536000 seconds | `604800` | as default | advanced | job | The longest time this page accepts for lending an address. Long leases keep addresses taken by devices that left. |
+| `most_fixed_addresses` | Most fixed addresses | number, from 1 to 4096 addresses | `256` | as default | advanced | job | How many fixed addresses the list may hold. |
+| `most_dhcp_options` | Most DHCP options | number, from 1 to 256 options | `32` | as default | advanced | job | How many lines the DHCP options list may hold. |
 | `way` | Way | choice: `nm-shared`, `dnsmasq` | `nm-shared` | as default | advanced | every way (handover) | Which program does this job. Choosing another makes one plan: the work of the way in use comes off, the new way's goes on, and if you do not press Keep in time, all of it goes back. |
 
 ### Name lookup (`name-lookup`)
@@ -534,12 +534,12 @@ chapter says what each option does in full.
 | `forced_dns` | Send every name question to the router | on or off | `off` | as default | basic | job | A device on any home network (the guest network too) that asks its own name server (a television asking 8.8.8.8) gets the router's answer instead, so local names, the blocklist and encrypted DNS apply to it too. Over IPv6 such a question is refused, so the device asks again over IPv4. |
 | `refuse_dns_over_tls` | Refuse encrypted DNS on port 853 | on or off | `off` | as default | advanced | job | Devices that try encrypted DNS of their own on port 853 are refused and fall back to the router. Encrypted DNS over HTTPS uses port 443 like every web page and cannot be refused this way. |
 | `local_domain` | Local domain | text, up to 253 bytes | `home.arpa` | as default | advanced | job | The domain your local names live under. home.arpa is made for this (RFC 8375). |
-| `names_remembered` | Names remembered | number, 0 to 10000 names | `150` | as default | advanced | job | How many answers the router keeps, so the next device asking gets them at once. 0 remembers nothing. dnsmasq's own default is 150 and its hard limit 10000; with its own signature checks (DNSSEC) on, at least 150. |
-| `most_servers` | Most servers | number, 1 to 16 servers | `4` | as default | advanced | job | How many name servers the server list may hold. |
-| `most_local_names` | Most local names | number, 1 to 4096 names | `256` | as default | advanced | job | How many local names the list may hold. |
-| `most_rebinding_exceptions` | Most rebinding exceptions | number, 1 to 1024 domains | `32` | as default | advanced | job | How many domains may be let through the rebinding protection. |
-| `most_domain_servers` | Most servers for one domain | number, 1 to 256 lines | `16` | as default | advanced | job | How many lines the list of servers for one domain may hold. |
-| `most_records` | Most other records | number, 1 to 1024 records | `64` | as default | advanced | job | How many lines the list of other records (CNAME, MX, SRV, TXT) may hold. |
+| `names_remembered` | Names remembered | number, from 0 to 10000 names | `150` | as default | advanced | job | How many answers the router keeps, so the next device asking gets them at once. 0 remembers nothing. dnsmasq's own default is 150 and its hard limit 10000; with its own signature checks (DNSSEC) on, at least 150. |
+| `most_servers` | Most servers | number, from 1 to 16 servers | `4` | as default | advanced | job | How many name servers the server list may hold. |
+| `most_local_names` | Most local names | number, from 1 to 4096 names | `256` | as default | advanced | job | How many local names the list may hold. |
+| `most_rebinding_exceptions` | Most rebinding exceptions | number, from 1 to 1024 domains | `32` | as default | advanced | job | How many domains may be let through the rebinding protection. |
+| `most_domain_servers` | Most servers for one domain | number, from 1 to 256 lines | `16` | as default | advanced | job | How many lines the list of servers for one domain may hold. |
+| `most_records` | Most other records | number, from 1 to 1024 records | `64` | as default | advanced | job | How many lines the list of other records (CNAME, MX, SRV, TXT) may hold. |
 | `way` | Way | choice: `upstream`, `resolved-dot` | `upstream` | as default | advanced | every way (handover) | Which program does this job. Choosing another makes one plan: the work of the way in use comes off, the new way's goes on, and if you do not press Keep in time, all of it goes back. |
 
 ### Blocklist (`blocklist`)
@@ -575,13 +575,13 @@ chapter says what each option does in full.
 | `pause` | Pause blocking | choice: `keep`, `5`, `30`, `60`, `resume` | `keep` | as default | basic | job | Lets every name through for a while, for a site the lists break. Every device's name questions go to the name server below instead of the router, so it must be set; local names (printer.home.arpa) do not answer meanwhile. Blocking comes back by itself. Changing it is high impact. |
 | `fetch_now` | Fetch the chosen lists again now | on or off | `off` | as default | basic | job | Downloads every chosen list again in this plan. Use the new copies with the next Apply, or with "Use the downloaded lists now". |
 | `use_downloaded` | Use the downloaded lists now | on or off | `off` | as default | basic | job | Writes the blocked names from the lists downloaded last, even if nothing seems to have changed. A schedule can fetch with one line and use what it fetched with a later one. |
-| `largest_download_kib` | Largest list download | number, 64 to 65536 KiB | `4096` | as default | advanced | job | A list bigger than this is not downloaded (curl stops at this size). |
-| `most_list_text_kib` | Most list text held | number, 256 to 65536 KiB | `4096` | as default | advanced | job | The most the chosen lists may come to together, as downloaded (before a download, as the catalogue says they usually are). The default is the same as the largest download, so every list this page offers can be chosen on its own (the biggest, Phishing Army, is about 3,100 KiB). wickd itself never holds the lists: a short summary and the build read them, each in a process of its own that ends when it is done, and this limit bounds what those read at once. A list you turn off has its download removed. |
-| `fetch_seconds` | Longest a download may take | number, 5 to 300 seconds | `15` | as default | advanced | job | A download still running after this long is stopped and the old list stays in use. wickd's own command time limit (20 s unless changed) also applies. |
-| `most_blocked_names` | Most blocked names | number, 1000 to 2000000 names | `150000` | as default | advanced | job | The most names the blocklist may hold. dnsmasq keeps every name in its own memory (each about 24 bytes in each of the two files it reads, one for IPv4 answers and one for IPv6); about 150,000 names fit every list this page offers on its own. |
-| `most_own_names` | Most names in your own lists | number, 1 to 2000 names | `500` | as default | advanced | job | How many names your allow list and your block list may each hold. A form field also takes at most 16 KiB, about a thousand names. |
-| `most_own_lists` | Most lists of your own | number, 1 to 16 lists | `4` | as default | advanced | job | How many lists you may add by their address. Each is fetched from its site like the others, and adds its names to the blocked list. |
-| `query_lines_read` | Diary lines read for the count | number, 1000 to 50000 lines | `20000` | as default | advanced | job | With counting on, how many of today's newest dnsmasq lines the page reads (each question writes two or three). More lines count further back into the day; the page says when the count stops short of midnight. |
+| `largest_download_kib` | Largest list download | number, from 64 to 65536 KiB | `4096` | as default | advanced | job | A list bigger than this is not downloaded (curl stops at this size). |
+| `most_list_text_kib` | Most list text held | number, from 256 to 65536 KiB | `4096` | as default | advanced | job | The most the chosen lists may come to together, as downloaded (before a download, as the catalogue says they usually are). The default is the same as the largest download, so every list this page offers can be chosen on its own (the biggest, Phishing Army, is about 3,100 KiB). wickd itself never holds the lists: a short summary and the build read them, each in a process of its own that ends when it is done, and this limit bounds what those read at once. A list you turn off has its download removed. |
+| `fetch_seconds` | Longest a download may take | number, from 5 to 300 seconds | `15` | as default | advanced | job | A download still running after this long is stopped and the old list stays in use. wickd's own command time limit (20 s unless changed) also applies. |
+| `most_blocked_names` | Most blocked names | number, from 1000 to 2000000 names | `150000` | as default | advanced | job | The most names the blocklist may hold. dnsmasq keeps every name in its own memory (each about 24 bytes in each of the two files it reads, one for IPv4 answers and one for IPv6); about 150,000 names fit every list this page offers on its own. |
+| `most_own_names` | Most names in your own lists | number, from 1 to 2000 names | `500` | as default | advanced | job | How many names your allow list and your block list may each hold. The whole form is at most request_limit_kib (64 KiB unless changed), about three thousand names. |
+| `most_own_lists` | Most lists of your own | number, from 1 to 16 lists | `4` | as default | advanced | job | How many lists you may add by their address. Each is fetched from its site like the others, and adds its names to the blocked list. |
+| `query_lines_read` | Diary lines read for the count | number, from 1000 to 50000 lines | `20000` | as default | advanced | job | With counting on, how many of today's newest dnsmasq lines the page reads (each question writes two or three). More lines count further back into the day; the page says when the count stops short of midnight. |
 
 ### Hosting (`hosting`)
 
@@ -606,9 +606,9 @@ chapter says what each option does in full.
 | `ipv6_record` | IPv6 record | on or off | `off` | as default | basic | job | Also point the name at the router's IPv6 address: a second request goes over IPv6, and the provider takes the address it came from. |
 | `token` | Provider token | secret, up to 128 bytes, never shown | (none) | (none) | basic | job | The token the provider gave you. Leave empty to keep the one saved. |
 | `update_now` | Send an update now | on or off | `off` | as default | basic | job | Tells the provider your home's address in this plan. |
-| `most_services` | Most services | number, 1 to 1024 services | `64` | as default | advanced | job | How many named services the list may hold. |
-| `update_seconds` | Longest an update may take | number, 5 to 120 seconds | `15` | as default | advanced | job | A public-name update still running after this long is stopped. wickd's own command time limit (20 s unless changed) also applies. |
-| `wait_after_trouble_seconds` | Wait after the provider's trouble | number, 600 to 86400 seconds | `1800` | as default | advanced | job | After the provider answers that it has trouble of its own (911, dnserr), no update is sent until this long has passed. No-IP asks for 30 minutes, Dynu for 10. |
+| `most_services` | Most services | number, from 1 to 1024 services | `64` | as default | advanced | job | How many named services the list may hold. |
+| `update_seconds` | Longest an update may take | number, from 5 to 120 seconds | `15` | as default | advanced | job | A public-name update still running after this long is stopped. wickd's own command time limit (20 s unless changed) also applies. |
+| `wait_after_trouble_seconds` | Wait after the provider's trouble | number, from 600 to 86400 seconds | `1800` | as default | advanced | job | After the provider answers that it has trouble of its own (911, dnserr), no update is sent until this long has passed. No-IP asks for 30 minutes, Dynu for 10. |
 
 ### Road map (`road-map`)
 
@@ -626,8 +626,8 @@ chapter says what each option does in full.
 |---|---|---|---|---|---|---|---|
 | `roads` | Roads you added | list, up to 64 lines | (empty) | as default | basic | job | One road per line. Where it goes, then (if needed) via which next router, out through which connection, its cost and its table. The expert words dev and metric work too. |
 | `may_change_internet_road` | Allow changing the road to the internet | on or off | `off` | as default | advanced | job | Off keeps the road to the internet (the default road the uplink made) safe from a typo. Turn it on only if you mean to change it. |
-| `most_roads` | Most roads you can add | number, 1 to 1024 roads | `64` | as default | advanced | job | How many roads the list of added roads may hold. |
-| `rows_shown` | Roads shown per table | number, 10 to 5000 roads | `200` | as default | advanced | job | A router with a very large table (a full internet table) would make the page huge; show at most this many roads per table. |
+| `most_roads` | Most roads you can add | number, from 1 to 1024 roads | `64` | as default | advanced | job | How many roads the list of added roads may hold. |
+| `rows_shown` | Roads shown per table | number, from 10 to 5000 roads | `200` | as default | advanced | job | A router with a very large table (a full internet table) would make the page huge; show at most this many roads per table. |
 
 ### Road rules (`road-rules`)
 
@@ -644,9 +644,9 @@ chapter says what each option does in full.
 | Key | Label | Kind | Default | First start (recorded board) | Level | From | What it does |
 |---|---|---|---|---|---|---|---|
 | `rules` | Your road rules | list, up to 64 lines | (empty) | as default | basic | job | One rule per line: its number (lower is read first), what it matches (from, to, in, mark), which road map to use, and "else block" to stop the traffic when that map has no road. |
-| `first_rule_number` | First rule number wick may use | number, 1 to 32765 priority | `10000` | as default | advanced | job | wick's road rules use numbers from here to the last one below, and never any other: the kernel's own rules (0, 32766, 32767) and other programs' (Tailscale: 5210 to 5270) stay theirs. |
-| `last_rule_number` | Last rule number wick may use | number, 1 to 32765 priority | `19999` | as default | advanced | job | The end of wick's own range of rule numbers. |
-| `most_rules` | Most road rules | number, 1 to 1024 rules | `64` | as default | advanced | job | How many rules the list may hold. |
+| `first_rule_number` | First rule number wick may use | number, a priority from 1 to 32765 | `10000` | as default | advanced | job | wick's road rules use numbers from here to the last one below, and never any other: the kernel's own rules (0, 32766, 32767) and other programs' (Tailscale: 5210 to 5270) stay theirs. |
+| `last_rule_number` | Last rule number wick may use | number, a priority from 1 to 32765 | `19999` | as default | advanced | job | The end of wick's own range of rule numbers. |
+| `most_rules` | Most road rules | number, from 1 to 1024 rules | `64` | as default | advanced | job | How many rules the list may hold. |
 
 ### Load balancing (`load-balancing`)
 
@@ -666,12 +666,12 @@ chapter says what each option does in full.
 | `share` | Share new conversations | on or off | `off` | as default | advanced | job | Off: the first uplink carries everything and the next ones wait as spares. On: new conversations are spread over every uplink by weight; each one stays on its road. Needs two uplinks that work now. |
 | `check_uplinks` | Check each uplink's internet | on or off | `off` | as default | basic | job | When on, each time this page is looked at the router asks the check address once through each uplink, to show which ones really reach the internet. That address learns the router's public addresses. |
 | `check_address` | Uplink check address | text, up to 200 bytes | `http://connectivitycheck.gstatic.com/generate_20` ... | as default | advanced | job | The web address each check asks; it must answer "204, no content". |
-| `first_uplink_cost` | Cost of the first uplink | number, 1 to 30000 metric | `100` | as default | advanced | job | The route cost (metric) the uplink you prefer gets. The kernel uses the road with the lowest cost. |
-| `uplink_cost_step` | Cost added for each next uplink | number, 1 to 10000 metric | `100` | as default | advanced | job | The second uplink costs this much more than the first, the third twice as much more, and so on. |
-| `shared_road_cost` | Cost of the shared road | number, 1 to 30000 metric | `50` | as default | advanced | job | When sharing is on, the one road over every uplink gets this cost. It must be lower than every uplink's own, so it is used first while it exists. |
-| `uplink_check_seconds` | Longest each uplink check waits | number, 1 to 15 seconds | `5` | as default | advanced | job | How long the internet check through each uplink waits for an answer. |
-| `first_uplink_table` | Table of the first uplink | number, 100 to 240 table number | `201` | as default | advanced | job | With two or more uplinks, each gets a routing table of its own holding only its road out: the first uplink's has this number, the next one more. Pick numbers no other program uses (Tailscale uses 52; 253 to 255 are the kernel's own). |
-| `first_source_rule` | Rule number of the first uplink's road back | number, 5300 to 9900 rule number | `9001` | as default | advanced | job | Each uplink's road rule (from its own address, use its own table) has this number, the next uplink one more. It must come after Tailscale's rules (5210 to 5270) and before the road rules page's own (10000 and up). |
+| `first_uplink_cost` | Cost of the first uplink | number, a metric from 1 to 30000 | `100` | as default | advanced | job | The route cost (metric) the uplink you prefer gets. The kernel uses the road with the lowest cost. |
+| `uplink_cost_step` | Cost added for each next uplink | number, a metric from 1 to 10000 | `100` | as default | advanced | job | The second uplink costs this much more than the first, the third twice as much more, and so on. |
+| `shared_road_cost` | Cost of the shared road | number, a metric from 1 to 30000 | `50` | as default | advanced | job | When sharing is on, the one road over every uplink gets this cost. It must be lower than every uplink's own, so it is used first while it exists. |
+| `uplink_check_seconds` | Longest each uplink check waits | number, from 1 to 15 seconds | `5` | as default | advanced | job | How long the internet check through each uplink waits for an answer. |
+| `first_uplink_table` | Table of the first uplink | number, a table number from 100 to 240 | `201` | as default | advanced | job | With two or more uplinks, each gets a routing table of its own holding only its road out: the first uplink's has this number, the next one more. Pick numbers no other program uses (Tailscale uses 52; 253 to 255 are the kernel's own). |
+| `first_source_rule` | Rule number of the first uplink's road back | number, a rule number from 5300 to 9900 | `9001` | as default | advanced | job | Each uplink's road rule (from its own address, use its own table) has this number, the next uplink one more. It must come after Tailscale's rules (5210 to 5270) and before the road rules page's own (10000 and up). |
 
 ### Traffic shaping (`traffic-shaping`)
 
@@ -688,13 +688,13 @@ chapter says what each option does in full.
 
 | Key | Label | Kind | Default | First start (recorded board) | Level | From | What it does |
 |---|---|---|---|---|---|---|---|
-| `download_kbit` | Download speed | number, 0 to 10000000 kbit/s | `0` | as default | basic | job | A little below the download speed you measured, about nine tenths of it. 0 leaves downloads alone. |
-| `upload_kbit` | Upload speed | number, 0 to 10000000 kbit/s | `0` | as default | basic | job | A little below the upload speed you measured, about nine tenths of it. 0 leaves uploads alone. |
+| `download_kbit` | Download speed | number, from 0 to 10000000 kbit/s | `0` | as default | basic | job | A little below the download speed you measured, about nine tenths of it. 0 leaves downloads alone. |
+| `upload_kbit` | Upload speed | number, from 0 to 10000000 kbit/s | `0` | as default | basic | job | A little below the upload speed you measured, about nine tenths of it. 0 leaves uploads alone. |
 | `link` | Line type | choice: `ethernet`, `atm`, `ptm` | `ethernet` | as default | advanced | job | Ethernet for cable, fibre and Wi-Fi uplinks; ATM for ADSL; PTM for VDSL. |
 | `limits` | Device speed limits | list, up to 64 lines | (empty) | as default | basic | job | One device a line: its address, then its download and upload limit in kbit/s (0: none), like 10.77.0.50 20000 5000. Give the device a fixed address first. |
 | `priorities` | Priority rules | list, up to 64 lines | (empty) | as default | basic | job | One rule a line: voice, video or bulk, then a device's address or a door (udp 3478-3481). Voice and video go first; bulk waits. They sort uploads only: downloads are queued as they arrive, before the router labels them. |
-| `overhead_bytes` | Bytes added per packet | number, 0 to 256 bytes | `0` | as default | advanced | job | What the line adds to every packet on the way (PPPoE, VLAN tags, ATM cells). 0: the line type's usual (CAKE counts Ethernet's 38 bytes of preamble, gap and checksum on an Ethernet line). Set it only when you know the line's own (DOCSIS 18, PPPoE over VDSL 30). A value too small shapes small packets too late. |
-| `slowest_kbit` | Slowest speed allowed | number, 64 to 100000 kbit/s | `256` | as default | advanced | job | The lowest speed this page accepts, so a typo cannot make the internet unusable. |
+| `overhead_bytes` | Bytes added per packet | number, from 0 to 256 bytes | `0` | as default | advanced | job | What the line adds to every packet on the way (PPPoE, VLAN tags, ATM cells). 0: the line type's usual (CAKE counts Ethernet's 38 bytes of preamble, gap and checksum on an Ethernet line). Set it only when you know the line's own (DOCSIS 18, PPPoE over VDSL 30). A value too small shapes small packets too late. |
+| `slowest_kbit` | Slowest speed allowed | number, from 64 to 100000 kbit/s | `256` | as default | advanced | job | The lowest speed this page accepts, so a typo cannot make the internet unusable. |
 | `way` | Way | choice: `cake`, `htb-fq-codel` | `cake` | as default | advanced | every way (handover) | Which program does this job. Choosing another makes one plan: the work of the way in use comes off, the new way's goes on, and if you do not press Keep in time, all of it goes back. |
 | `priority_classes` | Priority classes | choice: `four`, `three`, `one` | `three` | `four` | basic | cake | How many queues CAKE sorts traffic into by its priority label: four puts calls and video before downloads and bulk last. |
 
@@ -741,18 +741,18 @@ chapter says what each option does in full.
 | `preset_no_ipv6_tunnels_out` | Preset: No IPv6 tunnels around the gate | on or off | `off` | as default | basic | job | Some devices wrap IPv6 inside IPv4 (6to4 and 6in4 as protocol 41, Teredo on door 3544) to get an internet address of their own. What comes back through such a tunnel reaches the device past the gatekeeper's IPv6 rules. RFC 7123 asks networks that do not use these tunnels to filter them. What might break: An IPv6 tunnel you set up on purpose (a tunnel broker), and party chat on older Xbox consoles, which uses Teredo. |
 | `log_drops` | Log what is turned away | on or off | `off` | as default | basic | job | On: the kernel writes a line, a few a minute at most, for each knock from the uplink and each packet a rule or the zones turn away; this page shows the newest. |
 | `fetch_lists` | Download the address lists again now | on or off | `off` | as default | basic | job | Downloads every downloaded list again in this plan; the next Apply uses the new copies. |
-| `tunnel_port` | The tunnel's own door | number, 0 to 65535 UDP port | `41641` | as default | advanced | job | The UDP door Tailscale listens on, opened on the uplink so other tunnel devices can reach this router directly. 0 keeps it closed; the tunnel then goes through Tailscale's relays, which is slower. |
-| `icmp_per_second` | Most error and ping answers per second | number, 1 to 100000 packets per second | `1000` | as default | advanced | job | How many error messages and pings from the uplink the router takes in each second; more are dropped, so nobody can flood it with them. firewall4 uses 1000. |
-| `new_connections_per_second` | Most new connections per second from the uplink | number, 1 to 100000 connections per second | `25` | as default | advanced | job | New connections from the internet to doors you opened, per second, before the rest are dropped (a SYN-flood shield). firewall4 uses 25. |
-| `new_connections_burst` | Burst of new connections allowed | number, 1 to 100000 connections | `50` | as default | advanced | job | How many new connections may arrive at once before the per-second limit starts. firewall4 uses 50. |
-| `senders_counted` | Most senders counted at once | number, 1024 to 1000000 senders | `65535` | as default | advanced | job | The new-connection limit from the uplink, and the open-connection limit for home devices, count each sender on its own, so one sender cannot use up everyone's share. This is how many senders each keeps count of at once; a sender past this many is let through uncounted. |
-| `flood_sender_forgotten_after` | Seconds before a quiet sender is forgotten | number, 1 to 3600 seconds | `60` | as default | advanced | job | A sender that opens no new connection for this long leaves the list of senders being counted, so the list never fills with old ones. |
-| `most_connections_per_home_device` | Most connections one home device may hold to the router | number, 16 to 65535 connections | `256` | as default | advanced | job | How many TCP connections one home device may have open to the router itself at once (its pages, names over TCP). More are refused at once, so one device cannot use up the router's room for everyone. A browser opens about six; traffic to the internet is not counted. |
-| `logged_drops_per_minute` | Most logged drops per minute | number, 1 to 600 lines per minute | `10` | as default | advanced | job | With logging on, at most this many lines a minute for each kind of drop; the rest are dropped without a line, so a flood cannot fill the log. The nftables wiki's example uses 10. |
-| `log_lines_read` | Kernel log lines read | number, 20 to 2000 lines | `200` | as default | advanced | job | How many of the newest kernel lines the page reads to find the logged drops. |
-| `most_list_addresses` | Most addresses in all lists | number, 100 to 150000 addresses | `20000` | as default | advanced | job | The most addresses and networks all address lists may hold together, typed and downloaded. Each costs about 20 bytes in the rules' file, which wickd writes at most answer_limit_kib (4096 KiB unless changed) of. |
-| `largest_list_download_kib` | Largest address list download | number, 16 to 4096 KiB | `1024` | as default | advanced | job | A downloaded list bigger than this is not downloaded (curl stops at this size). |
-| `list_download_seconds` | Longest an address list download may take | number, 5 to 120 seconds | `15` | as default | advanced | job | A download still running after this long is stopped, and the list in use stays as it was. |
+| `tunnel_port` | The tunnel's own door | number, a UDP port from 0 to 65535 | `41641` | as default | advanced | job | The UDP door Tailscale listens on, opened on the uplink so other tunnel devices can reach this router directly. 0 keeps it closed; the tunnel then goes through Tailscale's relays, which is slower. |
+| `icmp_per_second` | Most error and ping answers per second | number, from 1 to 100000 packets per second | `1000` | as default | advanced | job | How many error messages and pings from the uplink the router takes in each second; more are dropped, so nobody can flood it with them. firewall4 uses 1000. |
+| `new_connections_per_second` | Most new connections per second from the uplink | number, from 1 to 100000 connections per second | `25` | as default | advanced | job | New connections from the internet to doors you opened, per second, before the rest are dropped (a SYN-flood shield). firewall4 uses 25. |
+| `new_connections_burst` | Burst of new connections allowed | number, from 1 to 100000 connections | `50` | as default | advanced | job | How many new connections may arrive at once before the per-second limit starts. firewall4 uses 50. |
+| `senders_counted` | Most senders counted at once | number, from 1024 to 1000000 senders | `65535` | as default | advanced | job | The new-connection limit from the uplink, and the open-connection limit for home devices, count each sender on its own, so one sender cannot use up everyone's share. This is how many senders each keeps count of at once; a sender past this many is let through uncounted. |
+| `flood_sender_forgotten_after` | Seconds before a quiet sender is forgotten | number, from 1 to 3600 seconds | `60` | as default | advanced | job | A sender that opens no new connection for this long leaves the list of senders being counted, so the list never fills with old ones. |
+| `most_connections_per_home_device` | Most connections one home device may hold to the router | number, from 16 to 65535 connections | `256` | as default | advanced | job | How many TCP connections one home device may have open to the router itself at once (its pages, names over TCP). More are refused at once, so one device cannot use up the router's room for everyone. A browser opens about six; traffic to the internet is not counted. |
+| `logged_drops_per_minute` | Most logged drops per minute | number, from 1 to 600 lines per minute | `10` | as default | advanced | job | With logging on, at most this many lines a minute for each kind of drop; the rest are dropped without a line, so a flood cannot fill the log. The nftables wiki's example uses 10. |
+| `log_lines_read` | Kernel log lines read | number, from 20 to 2000 lines | `200` | as default | advanced | job | How many of the newest kernel lines the page reads to find the logged drops. |
+| `most_list_addresses` | Most addresses in all lists | number, from 100 to 150000 addresses | `20000` | as default | advanced | job | The most addresses and networks all address lists may hold together, typed and downloaded. Each costs about 20 bytes in the rules' file, which wickd writes at most answer_limit_kib (4096 KiB unless changed) of. |
+| `largest_list_download_kib` | Largest address list download | number, from 16 to 4096 KiB | `1024` | as default | advanced | job | A downloaded list bigger than this is not downloaded (curl stops at this size). |
+| `list_download_seconds` | Longest an address list download may take | number, from 5 to 120 seconds | `15` | as default | advanced | job | A download still running after this long is stopped, and the list in use stays as it was. |
 
 ### Door forwarding (`door-forwarding`)
 
@@ -772,7 +772,7 @@ chapter says what each option does in full.
 | `dmz` | Everything else to one device | text, up to 15 bytes | (empty) | as default | basic | job | The fixed address of one device that gets every knock no door takes. It then faces the whole internet: leave empty unless you must. |
 | `hairpin` | Reach doors from home by the outside address | on or off | `off` | as default | advanced | job | On: a home device may use a door by the router's outside address too, as a friend outside would. Off: use the device's own address at home. |
 | `pinholes` | IPv6 doors | list, up to 64 lines | (empty) | as default | basic | job | One door per line: a name, tcp, udp or both, the door number (or a range), and the device's own internet IPv6 address. Nothing is rewritten: the device answers on its own address. |
-| `most_doors` | Most doors | number, 1 to 1024 doors | `64` | as default | advanced | job | How many doors the list may hold. Every door is one more way in from the internet. |
+| `most_doors` | Most doors | number, from 1 to 1024 doors | `64` | as default | advanced | job | How many doors the list may hold. Every door is one more way in from the internet. |
 
 ### Address sharing (`address-sharing`)
 
@@ -812,8 +812,8 @@ chapter says what each option does in full.
 |---|---|---|---|---|---|---|---|
 | `rules` | Devices off the internet | list, up to 64 lines | (empty) | as default | basic | job | One rule per line: a name, the device's hardware (MAC) address, then always, or the days (daily, weekdays, mon-fri, sat,sun) and the time span. 21:00-07:00 runs past midnight. |
 | `sites` | Sites kept from one device | list, up to 32 lines | (empty) | as default | basic | job | One line per device: a name, its hardware (MAC) address, then sites (example.com covers every name under it). Caught once the device looks the site up through the router. |
-| `most_rules` | Most rules | number, 1 to 1024 rules | `64` | as default | advanced | job | How many rules the list may hold. |
-| `site_address_seconds` | How long a site's address is kept | number, 600 to 604800 seconds | `86400` | as default | advanced | job | After a site is looked up, its addresses stay in the device's blocked set this long, then are forgotten until the next lookup. |
+| `most_rules` | Most rules | number, from 1 to 1024 rules | `64` | as default | advanced | job | How many rules the list may hold. |
+| `site_address_seconds` | How long a site's address is kept | number, from 600 to 604800 seconds | `86400` | as default | advanced | job | After a site is looked up, its addresses stay in the device's blocked set this long, then are forgotten until the next lookup. |
 
 ### Devices (`devices`)
 
@@ -830,9 +830,9 @@ chapter says what each option does in full.
 | Key | Label | Kind | Default | First start (recorded board) | Level | From | What it does |
 |---|---|---|---|---|---|---|---|
 | `wake` | Wake these devices now | list, up to 16 lines | (empty) | as default | basic | job | One hardware address a line. Apply sends each a wake-up packet on the home network; the device wakes if its network card is set to listen for one. Not remembered: it runs once. |
-| `strong_signal_dbm` | Strong signal from | number, -100 to 0 dBm | `-60` | as default | advanced | job | A Wi-Fi signal at or above this is called strong. Signals are negative numbers; closer to zero is stronger. |
-| `weak_signal_dbm` | Weak signal below | number, -100 to 0 dBm | `-70` | as default | advanced | job | A Wi-Fi signal below this is called weak: the device is far away or behind walls, and will be slow. |
-| `most_devices_shown` | Most devices listed | number, 16 to 10000 devices | `512` | as default | advanced | job | A flood of made-up devices must not make this page endless; list at most this many. |
+| `strong_signal_dbm` | Strong signal from | number, from -100 to 0 dBm | `-60` | as default | advanced | job | A Wi-Fi signal at or above this is called strong. Signals are negative numbers; closer to zero is stronger. |
+| `weak_signal_dbm` | Weak signal below | number, from -100 to 0 dBm | `-70` | as default | advanced | job | A Wi-Fi signal below this is called weak: the device is far away or behind walls, and will be slow. |
+| `most_devices_shown` | Most devices listed | number, from 16 to 10000 devices | `512` | as default | advanced | job | A flood of made-up devices must not make this page endless; list at most this many. |
 
 ### Usage (`usage`)
 
@@ -853,9 +853,9 @@ chapter says what each option does in full.
 | `networks` | Counted networks | text, up to 256 bytes | (empty) | `br-wick` | basic | job | The home networks whose devices are counted, by connection name, separated by spaces (br-wick). |
 | `list_connections` | Show the connection list | on or off | `off` | as default | advanced | job | On: this page lists every conversation passing the router now: which device talks to which address. It is personal, so it is off until you turn it on; nothing is stored. Changing it is high impact, so an agent's change waits for your approval. |
 | `snapshot` | Add the counters to the history now | on or off | `off` | as default | basic | job | Adds every connection's counters to the monthly history once. A timetable line on the Schedules page can do it each night. |
-| `most_devices_counted` | Most device addresses counted | number, 16 to 65536 addresses | `1024` | as default | advanced | job | How many device addresses the per-device table holds (IPv4 and IPv6 each). A device with several addresses takes several places; once full, new addresses are not counted. |
-| `history_months` | Months of history kept | number, 1 to 120 months | `13` | as default | advanced | job | How many months of the connections' counters the history keeps; each snapshot forgets what is older. |
-| `most_connections_listed` | Most connections listed | number, 10 to 5000 connections | `200` | as default | advanced | job | The connection list shows at most this many conversations, so a busy router still shows a short page. |
+| `most_devices_counted` | Most device addresses counted | number, from 16 to 65536 addresses | `1024` | as default | advanced | job | How many device addresses the per-device table holds (IPv4 and IPv6 each). A device with several addresses takes several places; once full, new addresses are not counted. |
+| `history_months` | Months of history kept | number, from 1 to 120 months | `13` | as default | advanced | job | How many months of the connections' counters the history keeps; each snapshot forgets what is older. |
+| `most_connections_listed` | Most connections listed | number, from 10 to 5000 connections | `200` | as default | advanced | job | The connection list shows at most this many conversations, so a busy router still shows a short page. |
 | `way` | Way | choice: `nft-counters`, `link-counters` | `nft-counters` | as default | advanced | every way (handover) | Which program does this job. Choosing another makes one plan: the work of the way in use comes off, the new way's goes on, and if you do not press Keep in time, all of it goes back. |
 
 ### Diagnostics (`diagnostics`)
@@ -874,9 +874,9 @@ chapter says what each option does in full.
 |---|---|---|---|---|---|---|---|
 | `tool` | Tool | choice: `none`, `ping`, `trace`, `lookup` | `none` | as default | basic | job | What to run besides the network doctor. It runs each time this page is opened. |
 | `target` | Place to test | text, up to 253 bytes | (empty) | as default | basic | job | A name like example.com or an address like 9.9.9.9. |
-| `pings` | Pings sent | number, 1 to 10 pings | `3` | as default | advanced | job | How many pings one run sends, one a second. |
-| `ping_seconds` | Longest a ping run may take | number, 1 to 15 seconds | `5` | as default | advanced | job | ping stops after this long, answered or not. wickd's own command time limit (20 s unless changed) also applies. |
-| `most_hops` | Most hops traced | number, 1 to 30 hops | `15` | as default | advanced | job | How far down the road a trace goes. Each silent hop costs time; wickd stops a trace after its command time limit. |
+| `pings` | Pings sent | number, from 1 to 10 pings | `3` | as default | advanced | job | How many pings one run sends, one a second. |
+| `ping_seconds` | Longest a ping run may take | number, from 1 to 15 seconds | `5` | as default | advanced | job | ping stops after this long, answered or not. wickd's own command time limit (20 s unless changed) also applies. |
+| `most_hops` | Most hops traced | number, from 1 to 30 hops | `15` | as default | advanced | job | How far down the road a trace goes. Each silent hop costs time; wickd stops a trace after its command time limit. |
 
 ### Health checks (`health-checks`)
 
@@ -893,27 +893,27 @@ chapter says what each option does in full.
 | Key | Label | Kind | Default | First start (recorded board) | Level | From | What it does |
 |---|---|---|---|---|---|---|---|
 | `checks` | Checks | list, up to 16 lines | (empty) | as default | basic | job | One check per line: a name, what kind of test, and what to test. For example: internet ping 1.1.1.1, or wifi service hostapd@wlp3s0. |
-| `test_every_seconds` | Test every | number, 5 to 3600 seconds | `10` | as default | advanced | job | How often each check knocks. Shorter notices trouble sooner but sends more tests to the places you check. |
-| `wait_for_answer_seconds` | Wait for an answer | number, 1 to 30 seconds | `4` | as default | advanced | job | How long one whole test may take, from the first byte sent to the last byte read, before it counts as no answer. It must be shorter than "Test every". |
-| `down_after_failures` | Down after failures in a row | number, 1 to 100 failures | `3` | as default | advanced | job | How many failed tests in a row mean the thing is down. Higher is calmer but slower to notice. |
-| `up_after_successes` | Up after successes in a row | number, 1 to 100 successes | `2` | as default | advanced | job | How many passed tests in a row mean the thing is working again. |
-| `history_kept` | Results remembered per check | number, 10 to 1000 results | `60` | as default | advanced | job | How many of each check's latest results are kept (in memory) and shown. Older ones are forgotten. |
-| `most_checks` | Most checks | number, 1 to 64 checks | `16` | as default | advanced | job | How many checks the list may hold. Every check sends a test every interval, so keep it modest. |
-| `detail_minutes` | Full detail kept for | number, 10 to 120 minutes | `60` | as default | advanced | job | How far back every single answer time is kept (in memory). The page's p50, p95 and p99 for the last hour are read from these. |
-| `day_history_hours` | Day history covers | number, 1 to 48 hours | `24` | as default | advanced | job | How far back the coarser history reaches: one number per step (below) for each check, and the uplink's signal and link rate. |
-| `day_pace_seconds` | Day history step | number, 60 to 900 seconds | `60` | as default | advanced | job | The day history keeps one number per step: the p99 of the step's answers (the answer time 99 in 100 answers beat), or a miss when no test in it got a good answer. Tests lost in a step are judged on their own ("Lossy when tests lost"). |
-| `drop_minutes` | A drop lasts at least | number, 2 to 60 minutes | `5` | as default | advanced | job | A slowdown or a speed drop is only called one when it holds for most of this many minutes, so one slow answer or one weak reading is not. |
-| `learn_minutes` | Learn what is usual for | number, 10 to 1440 minutes | `30` | as default | advanced | job | Nothing is called slow or dropped until the monitor has read this long: it first learns what is usual. A restart of wickd starts learning again. |
-| `slower_percent` | Slow when answers take | number, 150 to 2000 % of usual | `300` | as default | advanced | job | A check is slow when its recent p99 is this share of its usual p99 or more: 300 % means three times as long as usual. |
-| `slower_by_ms` | Slow only if longer by | number, 5 to 5000 ms | `50` | as default | advanced | job | And it must be longer than usual by at least this much, so a 1 ms answer that becomes 3 ms on the home network is not called slow. |
-| `lossy_percent` | Lossy when tests lost | number, 1 to 90 % of tests | `10` | as default | advanced | job | A check that is up counts as slow too when, over the last "A drop lasts at least" minutes, this share of its tests or more got no good answer. 10 % is 3 tests in 30 (a test every 10 s for 5 minutes): a healthy link almost never loses that many by chance, a bad one does. |
-| `signal_drop_db` | Signal drop | number, 3 to 40 dB | `10` | as default | advanced | job | The uplink's Wi-Fi signal has dropped when it is this many decibels below its usual strength. Every 3 dB is half the power; 10 dB is a tenth. |
-| `rate_drop_percent` | Link rate drop | number, 10 to 90 % of usual | `50` | as default | advanced | job | The uplink's link rate (the speed the two radios agreed, not the traffic) has dropped when it falls to this share of its usual value or below. Little traffic is never a drop. |
-| `sample_every_seconds` | Read the watched numbers every | number, 10 to 900 seconds | `60` | as default | advanced | job | How often wickd reads the numbers a speed drop is judged on (the uplink's Wi-Fi signal and link rate) by looking at the job that measures them, the same look its page uses. It runs even when no check is armed. |
-| `weak_signal_dbm` | Weak signal below | number, -95 to -40 dBm | `-75` | as default | advanced | job | The auto check calls the uplink's signal weak below this. -50 dBm is very strong, -67 good, -75 weak, -85 barely usable. |
-| `auto_check_gap_minutes` | Auto check at most once per | number, 1 to 1440 minutes | `15` | as default | advanced | job | When the monitor sees a drop start, it runs the auto check (read-only tests of the whole router), but not again within this many minutes. The button and wickd check are not limited by it. |
-| `wickd_memory_most_mb` | wickd's memory is high above | number, 8 to 512 MB | `20` | as default | advanced | job | The auto check warns when wickd itself uses more memory than this (its resident set). wickd is built to stay under 20 MB when idle. |
-| `history_memory_most_kib` | History memory at most | number, 256 to 8192 KiB | `2048` | as default | advanced | job | The most memory the monitor's histories may take when they are full. Settings that would need more are refused: keep fewer checks, less detail or a shorter day. |
+| `test_every_seconds` | Test every | number, from 5 to 3600 seconds | `10` | as default | advanced | job | How often each check knocks. Shorter notices trouble sooner but sends more tests to the places you check. |
+| `wait_for_answer_seconds` | Wait for an answer | number, from 1 to 30 seconds | `4` | as default | advanced | job | How long one whole test may take, from the first byte sent to the last byte read, before it counts as no answer. It must be shorter than "Test every". |
+| `down_after_failures` | Down after failures in a row | number, from 1 to 100 failures | `3` | as default | advanced | job | How many failed tests in a row mean the thing is down. Higher is calmer but slower to notice. |
+| `up_after_successes` | Up after successes in a row | number, from 1 to 100 successes | `2` | as default | advanced | job | How many passed tests in a row mean the thing is working again. |
+| `history_kept` | Results remembered per check | number, from 10 to 1000 results | `60` | as default | advanced | job | How many of each check's latest results are kept (in memory) and shown. Older ones are forgotten. |
+| `most_checks` | Most checks | number, from 1 to 64 checks | `16` | as default | advanced | job | How many checks the list may hold. Every check sends a test every interval, so keep it modest. |
+| `detail_minutes` | Full detail kept for | number, from 10 to 120 minutes | `60` | as default | advanced | job | How far back every single answer time is kept (in memory). The page's p50, p95 and p99 for the last hour are read from these. |
+| `day_history_hours` | Day history covers | number, from 1 to 48 hours | `24` | as default | advanced | job | How far back the coarser history reaches: one number per step (below) for each check, and the uplink's signal and link rate. |
+| `day_pace_seconds` | Day history step | number, from 60 to 900 seconds | `60` | as default | advanced | job | The day history keeps one number per step: the p99 of the step's answers (the answer time 99 in 100 answers beat), or a miss when no test in it got a good answer. Tests lost in a step are judged on their own ("Lossy when tests lost"). |
+| `drop_minutes` | A drop lasts at least | number, from 2 to 60 minutes | `5` | as default | advanced | job | A slowdown or a speed drop is only called one when it holds for most of this many minutes, so one slow answer or one weak reading is not. |
+| `learn_minutes` | Learn what is usual for | number, from 10 to 1440 minutes | `30` | as default | advanced | job | Nothing is called slow or dropped until the monitor has read this long: it first learns what is usual. A restart of wickd starts learning again. |
+| `slower_percent` | Slow when answers take | number, from 150 to 2000 % of usual | `300` | as default | advanced | job | A check is slow when its recent p99 is this share of its usual p99 or more: 300 % means three times as long as usual. |
+| `slower_by_ms` | Slow only if longer by | number, from 5 to 5000 ms | `50` | as default | advanced | job | And it must be longer than usual by at least this much, so a 1 ms answer that becomes 3 ms on the home network is not called slow. |
+| `lossy_percent` | Lossy when tests lost | number, from 1 to 90 % of tests | `10` | as default | advanced | job | A check that is up counts as slow too when, over the last "A drop lasts at least" minutes, this share of its tests or more got no good answer. 10 % is 3 tests in 30 (a test every 10 s for 5 minutes): a healthy link almost never loses that many by chance, a bad one does. |
+| `signal_drop_db` | Signal drop | number, from 3 to 40 dB | `10` | as default | advanced | job | The uplink's Wi-Fi signal has dropped when it is this many decibels below its usual strength. Every 3 dB is half the power; 10 dB is a tenth. |
+| `rate_drop_percent` | Link rate drop | number, from 10 to 90 % of usual | `50` | as default | advanced | job | The uplink's link rate (the speed the two radios agreed, not the traffic) has dropped when it falls to this share of its usual value or below. Little traffic is never a drop. |
+| `sample_every_seconds` | Read the watched numbers every | number, from 10 to 900 seconds | `60` | as default | advanced | job | How often wickd reads the numbers a speed drop is judged on (the uplink's Wi-Fi signal and link rate) by looking at the job that measures them, the same look its page uses. It runs even when no check is armed. |
+| `weak_signal_dbm` | Weak signal below | number, from -95 to -40 dBm | `-75` | as default | advanced | job | The auto check calls the uplink's signal weak below this. -50 dBm is very strong, -67 good, -75 weak, -85 barely usable. |
+| `auto_check_gap_minutes` | Auto check at most once per | number, from 1 to 1440 minutes | `15` | as default | advanced | job | When the monitor sees a drop start, it runs the auto check (read-only tests of the whole router), but not again within this many minutes. The button and wickd check are not limited by it. |
+| `wickd_memory_most_mb` | wickd's memory is high above | number, from 8 to 512 MB | `20` | as default | advanced | job | The auto check warns when wickd itself uses more memory than this (its resident set). wickd is built to stay under 20 MB when idle. |
+| `history_memory_most_kib` | History memory at most | number, from 256 to 8192 KiB | `2048` | as default | advanced | job | The most memory the monitor's histories may take when they are full. Settings that would need more are refused: keep fewer checks, less detail or a shorter day. |
 
 ### System (`system`)
 
@@ -935,8 +935,8 @@ chapter says what each option does in full.
 | `log_server` | Send the system log to | text, up to 261 bytes | (empty) | as default | basic | job | Another computer at home that keeps a copy of every log line, like 192.168.1.20 or nas.home.arpa:514. Empty: the log stays on the router only. |
 | `log_protocol` | Log server protocol | choice: `udp`, `tcp` | `udp` | as default | basic | job | UDP is what most log servers take; TCP does not lose lines when the network is busy, and rsyslog keeps up to 10000 lines while the server is away. |
 | `reboot` | Restart the router now | on or off | `off` | as default | basic | job | Switches the router off and on again. Everyone is cut off for about a minute. It is not remembered: after the restart this is off again. |
-| `log_lines_shown` | System log lines shown | number, 10 to 1000 lines | `200` | as default | advanced | job | How many of the newest system log lines the page reads and shows. More is slower to read and longer to scroll. |
-| `change_lines_shown` | Change journal lines shown | number, 1 to 200 lines | `20` | as default | advanced | job | How many of the newest lines of wickd's own journal of changes the page shows. |
+| `log_lines_shown` | System log lines shown | number, from 10 to 1000 lines | `200` | as default | advanced | job | How many of the newest system log lines the page reads and shows. More is slower to read and longer to scroll. |
+| `change_lines_shown` | Change journal lines shown | number, from 1 to 200 lines | `20` | as default | advanced | job | How many of the newest lines of wickd's own journal of changes the page shows. |
 
 ### This board (`board`)
 
@@ -952,7 +952,7 @@ chapter says what each option does in full.
 
 | Key | Label | Kind | Default | First start (recorded board) | Level | From | What it does |
 |---|---|---|---|---|---|---|---|
-| `hot_celsius` | Hot from | number, 40 to 120 °C | `80` | as default | advanced | job | A heat sensor at or above this is marked hot on this page. A Raspberry Pi starts to slow itself down at 80 °C. It changes nothing on the router. |
+| `hot_celsius` | Hot from | number, from 40 to 120 °C | `80` | as default | advanced | job | A heat sensor at or above this is marked hot on this page. A Raspberry Pi starts to slow itself down at 80 °C. It changes nothing on the router. |
 
 ### Time server (`time-server`)
 
@@ -990,8 +990,8 @@ chapter says what each option does in full.
 | `upgrade` | Packages to upgrade | list, up to 64 lines | (empty) | as default | basic | job | One package name per line, from the list above. Only packages that already have a newer version waiting can be chosen. |
 | `security_by_itself` | Security fixes install by themselves | choice: `as-found`, `on`, `off` | `as-found` | `on` | basic | job | Once a day, Ubuntu fetches the lists and installs security fixes by itself, without asking. A program being replaced may restart then. Off: only what you upgrade here is installed. |
 | `update_wickd` | Update wickd itself | on or off | `off` | as default | basic | job | Fetch the newest wickd release, check its signature against the key built into this wickd, and install it with the old one kept. Refused until releases are signed. |
-| `most_packages_per_upgrade` | Most packages in one upgrade | number, 1 to 2000 packages | `64` | as default | advanced | job | How many packages one upgrade may replace. Fewer at a time make it easier to see which one caused a problem. |
-| `most_upgradable_shown` | Most waiting packages listed | number, 10 to 5000 packages | `200` | as default | advanced | job | The page lists at most this many packages with a newer version; the rest are counted. |
+| `most_packages_per_upgrade` | Most packages in one upgrade | number, from 1 to 2000 packages | `64` | as default | advanced | job | How many packages one upgrade may replace. Fewer at a time make it easier to see which one caused a problem. |
+| `most_upgradable_shown` | Most waiting packages listed | number, from 10 to 5000 packages | `200` | as default | advanced | job | The page lists at most this many packages with a newer version; the rest are counted. |
 
 ### Backup (`backup`)
 
@@ -1010,11 +1010,11 @@ chapter says what each option does in full.
 |---|---|---|---|---|---|---|---|
 | `task` | What to do | choice: `nothing`, `save`, `add-pasted`, `open`, `restore`, `close`, ... (8 in all) | `nothing` | as default | basic | job | Make a copy of the settings, add one you pasted, open one to check it, restore the opened one, close it, or forget restored settings. Nothing runs until you see the plan. |
 | `name` | Backup name | text, up to 48 bytes | (empty) | as default | basic | job | The name of a new or pasted copy, or of the copy to open, as listed on this page: lower-case letters, digits and -, like 2026-12-01. |
-| `pasted` | Paste a backup | list, up to 50000 lines | (empty) | as default | basic | job | To bring back a copy you kept off the router: paste its whole text here, give it a name above, and choose "Add the backup pasted below". It is then kept with the others, ready to open. |
+| `pasted` | Paste a backup | list, up to 50000 lines | (empty) | as default | basic | job | To bring back a copy you kept off the router: paste its whole text here, give it a name above, and choose "Add the backup pasted below". It is then kept with the others, ready to open. The whole form must fit in the server's request_limit_kib first (64 KiB unless raised in wickd.json); that cuts before the line count or Largest backup does. |
 | `shown` | Point to this backup | text, up to 48 bytes | (empty) | as default | basic | job | The name of a kept copy to point to at the bottom of this page, with the link that downloads it as a file to your own computer (only you, logged in, can follow it). Leave it empty to point to none. |
-| `most_backups` | Most backups kept | number, 1 to 100 backups | `10` | as default | advanced | job | How many copies may be kept on the router. A new one is refused when there are this many; remove an old one first. |
-| `largest_backup_kib` | Largest backup | number, 64 to 10240 KiB | `2048` | as default | advanced | job | The biggest copy this page makes, takes in or opens. A bigger one is refused, so a broken or hostile file cannot fill the router's memory. |
-| `shortest_passphrase` | Shortest passphrase | number, 8 to 128 characters | `15` | as default | advanced | job | The fewest characters a passphrase that seals a backup may have. A few unrelated words make a long one that is easy to remember. |
+| `most_backups` | Most backups kept | number, from 1 to 100 backups | `10` | as default | advanced | job | How many copies may be kept on the router. A new one is refused when there are this many; remove an old one first. |
+| `largest_backup_kib` | Largest backup | number, from 64 to 10240 KiB | `2048` | as default | advanced | job | The biggest copy this page makes, takes in or opens. A bigger one is refused, so a broken or hostile file cannot fill the router's memory. |
+| `shortest_passphrase` | Shortest passphrase | number, from 8 to 128 characters | `15` | as default | advanced | job | The fewest characters a passphrase that seals a backup may have. A few unrelated words make a long one that is easy to remember. |
 | `passphrase` | Passphrase | secret, up to 256 bytes, never shown | (none) | (none) | basic | gpg | Seals a new backup, or opens a sealed one. Choose a few unrelated words and keep them somewhere safe: without it, nobody can open the backup. |
 | `passphrase_again` | Passphrase again | secret, up to 256 bytes, never shown | (none) | (none) | basic | gpg | The same passphrase once more, when making a backup, so a typing mistake cannot lock the backup for ever. |
 
@@ -1034,8 +1034,8 @@ chapter says what each option does in full.
 | Key | Label | Kind | Default | First start (recorded board) | Level | From | What it does |
 |---|---|---|---|---|---|---|---|
 | `entries` | Timetable | list, up to 32 lines | (empty) | as default | basic | job | One change per line: a name, the days (daily, weekdays, weekends or mon,tue,...), a time or a window like 23:00-07:00, the page's job id, and the settings to change, as that page's form keys. A window needs the value to put back at its end after a /. |
-| `most_entries` | Most timetable entries | number, 1 to 256 entries | `32` | as default | advanced | job | How many lines the timetable may hold. Each line is a change that runs when nobody watches, so keep the list short enough to read. |
-| `most_settings_per_entry` | Most settings per entry | number, 1 to 32 settings | `8` | as default | advanced | job | How many key=value pairs one line may change at once. |
+| `most_entries` | Most timetable entries | number, from 1 to 256 entries | `32` | as default | advanced | job | How many lines the timetable may hold. Each line is a change that runs when nobody watches, so keep the list short enough to read. |
+| `most_settings_per_entry` | Most settings per entry | number, from 1 to 32 settings | `8` | as default | advanced | job | How many key=value pairs one line may change at once. |
 
 ### Admin access (`admin-access`)
 
@@ -1055,6 +1055,6 @@ chapter says what each option does in full.
 | `ssh_user` | SSH account | text, up to 32 bytes | (empty) | as default | basic | job | The account you log in to the router's shell with, like ubuntu. Not root: log in as yourself and use sudo. |
 | `ssh_keys` | SSH keys | list, up to 32 lines | (empty) | as default | advanced | job | One public key a line: the whole line of a .pub file from your computer, like ssh-ed25519 AAAA... you@laptop. Never the private key. |
 | `ssh_passwords` | SSH password login | on or off | `on` | as default | advanced | job | Off: only the keys above may log in, so guessing a password is useless. It can only be turned off while a key is in the list. |
-| `most_listeners_shown` | Most listening programs listed | number, 8 to 1024 sockets | `64` | as default | advanced | job | The page lists at most this many listening sockets, so a machine running many services still shows a short page. |
+| `most_listeners_shown` | Most listening programs listed | number, from 8 to 1024 sockets | `64` | as default | advanced | job | The page lists at most this many listening sockets, so a machine running many services still shows a short page. |
 
 <!-- end of the jobs -->

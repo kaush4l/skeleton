@@ -60,16 +60,13 @@ pub fn routes(config: &mut web::ServiceConfig) {
 /// the Status page's auto check card.
 async fn run_by_owner(req: HttpRequest, wick: web::Data<Wick>, form: Form) -> HttpResponse {
     let visitor = req.extensions().get::<Visitor>().cloned();
-    let owner = visitor.as_ref().is_some_and(|v| matches!(v, Visitor::Owner { .. }) && Guard::csrf_ok(v, &form));
-    if !owner {
-        let body = wick_core::screen::message_screen(
-            "Refused",
-            "This form needs a logged-in owner and its security token. Reload the page and try again.",
-            Status::Problem,
-        );
-        let mut response = crate::pages::show(&wick, &req, "Refused", None, body).await;
-        *response.status_mut() = actix_web::http::StatusCode::FORBIDDEN;
-        return response;
+    let refused = match visitor {
+        Some(ref v @ Visitor::Owner { .. }) if Guard::csrf_ok(v, &form) => None,
+        Some(Visitor::Owner { .. }) => Some(crate::pages::FORGED),
+        _ => Some("Only the logged-in owner may run the auto check from this page."),
+    };
+    if let Some(says) = refused {
+        return crate::pages::message_with(&wick, &req, actix_web::http::StatusCode::FORBIDDEN, "Refused", says).await;
     }
     let shared = wick.clone();
     let _ = web::block(move || auto_check::run_in_server(&shared, "the owner pressed the button")).await;
@@ -111,7 +108,7 @@ fn how_it_has_been(wick: &Wick, now: u64) -> Node<Action> {
         Node::anchor("monitor"),
         Node::heading("How the network has been"),
         Node::muted(format!(
-            "The last {hours} h (or since wickd started): outages (a check was down), slowdowns (answers took much longer than usual) and speed drops (the uplink's signal or link rate fell well below usual). The monitor only watches; it changes nothing."
+            "The last {hours} h (or since wickd started): outages (a check was down), slowdowns (answers took much longer than usual, or many tests got no answer) and speed drops (the uplink's signal or link rate fell well below usual). The monitor only watches; it changes nothing."
         )),
         Node::anchor("picture-timeline"),
     ];

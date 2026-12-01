@@ -251,6 +251,14 @@ pub fn admin_names(text: Option<&str>) -> Vec<String> {
         .collect()
 }
 
+/// Is `name` (alone, or under the local `domain`) one of the names wickd's
+/// own pages answer to (architecture A43)? Name lookup's local names and
+/// hosting's services both keep this one rule.
+pub fn is_an_admin_name(admin_names: &[String], name: &str, domain: &str) -> bool {
+    let with_domain = format!("{name}.{domain}").to_ascii_lowercase();
+    admin_names.iter().any(|admin| admin.eq_ignore_ascii_case(name) || *admin == with_domain)
+}
+
 /// The longest name from the network that a page shows (a device's name
 /// from its lease, a listen address from a file); anything longer is cut.
 pub const LONGEST_NAME_SHOWN: usize = 63;
@@ -504,6 +512,18 @@ impl From<DomainName> for String {
 
 #[cfg(test)]
 mod tests {
+    /// A43: a name alone or under the local domain, in any case, is one of
+    /// wickd's own names; another name, or one under another domain, is not.
+    #[test]
+    fn an_admin_name_is_known_alone_or_under_the_local_domain() {
+        let names = vec!["router.home.arpa".to_string(), "wick".to_string()];
+        assert!(super::is_an_admin_name(&names, "router", "home.arpa"));
+        assert!(super::is_an_admin_name(&names, "Wick", "home.arpa"));
+        assert!(!super::is_an_admin_name(&names, "router", "lan.internal"));
+        assert!(!super::is_an_admin_name(&names, "printer", "home.arpa"));
+        assert!(!super::is_an_admin_name(&[], "wick", "home.arpa"), "no file, no names");
+    }
+
     use super::*;
 
     #[test]

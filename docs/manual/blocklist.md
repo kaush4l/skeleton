@@ -476,8 +476,8 @@ to 2000000.
 ### Most names in your own lists
 
 How many names your allow list and your block list may each hold (and how
-many devices may skip it). A form field also takes at most 16 KiB, about a
-thousand names. Unit: names. Default 500, range 1 to 2000.
+many devices may skip it). The whole form is at most request_limit_kib (64
+KiB unless changed), about three thousand names. Unit: names. Default 500, range 1 to 2000.
 
 ### Most lists of your own
 

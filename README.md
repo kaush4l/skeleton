@@ -332,7 +332,7 @@ the rest by hand (and keep the file `chmod 600`).
 | `hostnames` | Names browsers may use for the router; any other Host is refused. |
 | `admin_password_hash` | Written by `wickd password`. |
 | `mcp_tokens` | Named agent tokens (the Admin access page lists, makes and revokes them; `wickd token --name` adds one): each its name, first characters, Argon2id hash, scope and when it was made. The scope is what it may do: `read` (look, and the read-only auto check `check`; the default), `plan` (look, propose), `apply` (also apply, keep and undo its own changes). |
-| `people_tokens` | The tokens the owner let see who is at home: only these are shown the Devices and Usage pages (MCP `look`, `/api/jobs/…`); every such read is journaled. Set when a token is made with "may see who is at home", gone when it is revoked. Default: none. |
+| `people_tokens` | The tokens the owner let see who is at home: only these are shown the Devices and Usage pages (MCP `look`, `/api/jobs/…`); every such read is journaled. Set when a token is made with "May see who is at home" (or `wickd token --people`), gone when it is revoked. Default: none. |
 | `mcp_token_hash`, `mcp_scope` | The one unnamed token older versions wrote, with its scope; it keeps working, listed as `first-token`, until revoked. |
 | `mcp_autonomy` | Plans the token may apply without the owner: `low` (default: low-impact only) or `none`. |
 | `helper` | The root helper's socket (`/run/wick/helper.sock`): wickd runs unprivileged and asks the helper for everything that needs root. `--helper` (which the units pass) wins over it. Unset: wickd does it itself (a laptop, tests). |

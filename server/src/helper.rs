@@ -112,7 +112,11 @@ impl Options {
         })?;
         let number: i64 = value.parse().map_err(|_| format!("{key} takes a whole number, not \"{value}\"."))?;
         if !self.tuning.set(parameter, number) {
-            return Err(format!("{} must be from {} to {} {}.", parameter.key, parameter.min, parameter.max, parameter.unit));
+            return Err(format!(
+                "{} must be {}.",
+                parameter.key,
+                wick_core::field::range_words(parameter.min, parameter.max, parameter.unit)
+            ));
         }
         Ok(())
     }
@@ -589,7 +593,8 @@ mod tests {
         let mut options = Options::default();
         assert!(options.set("command_time_limit_seconds=30").is_ok());
         assert_eq!(options.tuning.get(&TIME_LIMIT), 30);
-        assert!(options.set("helper_requests_at_once=0").is_err(), "out of range");
+        let range = wick_core::field::range_words(AT_ONCE.min, AT_ONCE.max, AT_ONCE.unit);
+        assert_eq!(options.set("helper_requests_at_once=0"), Err(format!("helper_requests_at_once must be {range}.")), "out of range");
         assert!(options.set("login_tries=3").is_err(), "not one of the helper's");
         assert!(options.set("journal_keep_days").is_err(), "key=value");
         assert!(!crate::config::PARAMETERS.iter().any(|p| p.key == AT_ONCE.key), "wickd.json does not hold the helper's own limit");

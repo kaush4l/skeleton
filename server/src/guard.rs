@@ -256,14 +256,18 @@ impl Refusal {
         }
     }
 
-    /// The response for a request to `path`: an agent at `/mcp` gets every
-    /// refusal as a JSON-RPC error (its client reads JSON), and a 429 says
+    /// The response for a request to `path`, in the asker's shape (BB-L4):
+    /// an agent at `/mcp` gets every refusal as a JSON-RPC error (its client
+    /// reads JSON), the API `{"error"}`, a person a page; and a 429 says
     /// when to try again (`Retry-After`, the rate window's minute), as the
     /// black-box research found missing.
     pub fn response_to(&self, path: &str) -> HttpResponse {
+        let api = path == "/api" || path.starts_with("/api/");
         let mut response = match (self, path) {
             (Refusal::Plain(status, says), "/mcp") => HttpResponse::build(*status)
                 .json(serde_json::json!({"jsonrpc": "2.0", "id": null, "error": {"code": -32000, "message": says}})),
+            (Refusal::Plain(status, says), _) if api => HttpResponse::build(*status).json(serde_json::json!({ "error": says })),
+            (Refusal::Plain(status, says), _) => crate::pages::bare_refusal(*status, says),
             (Refusal::ToLogin, asked) => HttpResponse::SeeOther().insert_header((header::LOCATION, login_then(asked))).finish(),
             _ => self.response(),
         };
@@ -1487,9 +1491,9 @@ mod tests {
     fn a_token_that_is_not_shaped_like_one_is_refused_without_hashing() {
         let g = guard(false);
         let h = headers(&[("host", "127.0.0.1:8088"), ("authorization", "Bearer short")]);
-        let started = Instant::now();
         assert_eq!(g.admit(&Method::POST, "/mcp", "", &h, None, HERE), Err(Refusal::Unauthorised("The MCP token is missing or wrong.")));
-        assert!(started.elapsed() < Duration::from_millis(5), "no Argon2 hash ran");
+        // Counted, not timed: a clock bound failed on a busy machine.
+        assert_eq!(g.token_hashes.load(Ordering::Relaxed), 0, "no Argon2 hash ran");
     }
 
     #[test]

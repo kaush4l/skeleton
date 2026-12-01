@@ -274,6 +274,14 @@ The token's scope. `read`: look only. `plan`: look and propose. `apply`:
 also apply low-impact plans it proposed, and keep or undo its own change.
 High-impact plans always wait for you, whatever the scope (D-07).
 
+### May see who is at home
+
+Default: off. On: the token may read the Devices and Usage pages (the
+device list and each device's usage: names, addresses and how much each
+used), and every such read is journaled. Off: the agent never sees them.
+Its name goes into `people_tokens` in `wickd.json` (A99, D-10); revoking
+the token takes it out.
+
 ### Your password
 
 Making a token is a high-impact change: the password is asked again.
@@ -313,7 +321,8 @@ came from:
 - **Sign out everywhere**: end every login, this browser's too.
 
 On the router itself, `wickd password` sets the password and
-`wickd token --name <name> --scope <scope>` makes a token, as before.
+`wickd token --name <name> --scope <scope> [--people]` makes a token, as
+before; `--people` is the form's "May see who is at home".
 
 ## Safety notes
 

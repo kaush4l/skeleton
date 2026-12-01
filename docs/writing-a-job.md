@@ -479,7 +479,7 @@ details". Every field has plain `help` (shown behind its `?`) and an `expert` no
 | `Number { min, max, unit }` | whole numbers | in range |
 | `Choice { options }` | one of a list | one of the options |
 | `Toggle` | on/off | becomes `on` or `off` |
-| `Lines { example, max_lines }` | lists, one per line | line count, no control characters |
+| `Lines { example, max_lines }` | lists, one per line | line count, each line at most 4,096 bytes (`LONGEST_LIST_LINE`), no control characters |
 
 Basic fields are what most people change; advanced ones are fine tuning and parameters. Labels
 must match the `### <label>` headings in your guide exactly (section 12).
@@ -568,7 +568,7 @@ fn metrics(&self, _settings: &Settings, seen: &Seen) -> Vec<Metric> {
 ```
 
 - **Pick the unit, not a string.** `Reading` has `Count`, `Bytes`, `BitsPerSecond`, `PerMille`
-  (tenths of a percent: `425` is 42.5 %), `Dbm`, `Milliseconds`, `Seconds`, `Megahertz`, `State
+  (tenths of a percent: `425` is 42.5 %), `Dbm`, `Microseconds`, `Milliseconds`, `Seconds`, `Megahertz`, `State
   { words, good }` and `Unknown(why)`. Whole numbers only, so a reading compares and stores
   exactly; `Reading::text` writes it the way a person says it ("12.3 MB", SI prefixes,
   k = 1000).
