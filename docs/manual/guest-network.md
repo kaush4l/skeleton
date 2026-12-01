@@ -96,9 +96,22 @@ the guest network itself and its Wi-Fi name come from other jobs.
 
 ## What this job measures
 
-Nothing yet. A metric is one number a job measures now, with its plain name, its expert term and its unit (`Job::metrics`, `core/src/metric.rs`): a count, an amount of data, a speed, a share, a signal strength or a time. This job does not report one in this version; when it does, each one is listed here with its key, what it counts, its unit and where it is read from.
+Each number below is read by the same look as the page and drawn in its **Numbers now**
+card, on the concepts page and in MCP's `look`. One that could not be read says "not known"
+and why, never a zero. The table is made from the code by the concept test
+(`every_chapter_names_each_number_its_job_reports`); its unit is the one read on the
+recorded board.
 
-Until then, its page shows these as facts: the five parts a guest network takes, each there or missing.
+<!-- numbers: made by numbers_part() in packages/router/tests/every_concept_is_explained.rs; a test checks this part -->
+| Key | Plain name | Expert term | Unit |
+|---|---|---|---|
+| `guest_wall` | The wall | nftables table inet wick_guest | a state, in words |
+| `guest_room` | Room for guests | usable IPv4 host addresses on the guest bridge | a state, in words |
+| `guest_pool` | Hands out addresses | DHCP on the guest bridge | a state, in words |
+| `guest_wifi` | Guest Wi-Fi networks | access points in the guest bridge | count |
+<!-- end of the numbers -->
+
+Beside them, the page shows these as facts: the five parts a guest network takes, each there or missing.
 
 ## Settings
 

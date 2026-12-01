@@ -48,7 +48,7 @@ outputs recorded on the board and records the commands it is asked to run.
 ## 2. Start: from `main` to a listening server
 
 `serve_forever` does the start in two parts, cheap first, so the doors open within a moment
-even on a first start that must look at all 28 jobs (judging BD-06).
+even on a first start that must look at every job (judging BD-06).
 
 **The cheap part, `prepare`:**
 
@@ -79,7 +79,7 @@ the kernel's queue.
 4. `Pending::in_file`: where the undo record of a change in flight lives
    (`<state>/pending-apply.json`).
 5. `Lifecycle::start` (`server/src/lifecycle.rs`), which calls `Lifecycle::begin`:
-   - `registry::built` makes the 28 `Concept`s, each a job with its ways
+   - `registry::built` makes one `Concept` per job, each a job with its ways
      (`packages/router/src/registry.rs`);
    - `applier::recover` undoes a change a crash left un-kept (section 7), and
      `Lifecycle::after_recovery` turns applying off when that could not be done fully;
@@ -126,7 +126,7 @@ sequenceDiagram
     M->>S: start_prepared
     S->>S: load_layouts, Rules, open_journal, Pending::in_file
     S->>LC: Lifecycle::start
-    LC->>R: 28 Concepts
+    LC->>R: one Concept per job
     LC->>A: undo a change nobody kept
     LC->>LC: Concept::probe, read_own, Concept::load (or unadopted)
     M->>M: tls::served, Guard::new, Wick in web::Data
@@ -392,7 +392,8 @@ back.
 ## 6. One agent's change, through MCP
 
 An agent speaks JSON-RPC to `POST /mcp` with a bearer token. Its token has a **scope**
-(`read`: `look`; `plan`: also `propose`; `apply`: also `apply`, `keep`, `undo`), and
+(`read`: `look` and `check`; `plan`: also `propose` and `import_dd_wrt`; `apply`: also
+`apply`, `keep`, `undo`; the one list is `scope_needed`, GLOSSARY **MCP**), and
 `wickd.json` sets its **autonomy** (by default it may apply low-impact plans itself).
 
 ```mermaid

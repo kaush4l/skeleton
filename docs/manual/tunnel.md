@@ -151,9 +151,22 @@ and never changes them.
 
 ## What this job measures
 
-Nothing yet. A metric is one number a job measures now, with its plain name, its expert term and its unit (`Job::metrics`, `core/src/metric.rs`): a count, an amount of data, a speed, a share, a signal strength or a time. This job does not report one in this version; when it does, each one is listed here with its key, what it counts, its unit and where it is read from.
+Each number below is read by the same look as the page and drawn in its **Numbers now**
+card, on the concepts page and in MCP's `look`. One that could not be read says "not known"
+and why, never a zero. The table is made from the code by the concept test
+(`every_chapter_names_each_number_its_job_reports`); its unit is the one read on the
+recorded board.
 
-Until then, its page shows these numbers as facts: the WireGuard listen port, and each other end's addresses.
+<!-- numbers: made by numbers_part() in packages/router/tests/every_concept_is_explained.rs; a test checks this part -->
+| Key | Plain name | Expert term | Unit |
+|---|---|---|---|
+| `tunnel_up` | Tunnel up | tunnel interface state (WireGuard or Tailscale) | a state, in words |
+| `tunnel_peers` | Other ends | peers | count |
+| `tunnel_addresses` | Addresses in the tunnel | this end's tunnel addresses | count |
+| `tunnel_carries` | Networks it carries | allowed IPs and routes through the tunnel | count |
+<!-- end of the numbers -->
+
+Beside them, the page shows these facts: the WireGuard listen port, and each other end's addresses.
 
 ## Settings
 

@@ -107,12 +107,16 @@ bits for the street, 10 for houses, so 1024 addresses, from `192.168.8.0` to
    press **Check and show the plan**. Nothing is planned. The problem says
    "192.168.9.0/24 (the home network) overlaps 192.168.8.0/22 used by the uplink
    (wlx020000000a90). Two networks cannot share addresses; choose another range."
-   Can you see why? `192.168.9.x` is inside `192.168.8.0` to `192.168.11.255`.
-4. Try `100.64.5.1/24`. Two problems: it "is not a private address", and it overlaps
-   the shared address space "which Tailscale also uses for its devices".
+   Can you see why? `192.168.9.x` is inside `192.168.8.0` to `192.168.11.255`. A
+   second problem comes with it: "The address pool gives fixed addresses outside
+   192.168.9.0/24: 10.77.0.150". The printer's fixed address would be left outside
+   the new network. You will see that second problem in the next two steps too.
+4. Try `100.64.5.1/24`. Two problems about the address itself: it "is not a private
+   address", and it overlaps the shared address space "which Tailscale also uses for
+   its devices". (And the printer's problem again: three in all.)
 5. Try `8.8.8.1/24`: "8.8.8.1 is not a private address. A home network uses
    10.0.0.0/8, 172.16.0.0/12 or 192.168.0.0/16 (RFC 1918), so it never hides a real
-   place on the internet."
+   place on the internet." (And the printer's problem: two in all.)
 6. Now leave the main address alone and add an other home network: under **Other
    networks** type `guest 10.78.0.1/24`. The plan's step is "Make the network guest
    on br-guest with the router at 10.78.0.1/24", and **You will notice** says "A new

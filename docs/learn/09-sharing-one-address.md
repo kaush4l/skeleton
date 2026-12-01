@@ -1,17 +1,17 @@
 # Lesson 9: Sharing one address
 
-You will learn: how a whole family of devices shares one internet address, what
-doors (ports) are, how the router remembers who asked for what, how a friend
-outside can reach one device at home (port forwarding), and why that sometimes
-cannot work at all (double NAT).
+You will learn how a whole family of devices shares one internet address. You will
+learn what doors (ports) are, and how the router remembers who asked for what. You
+will see how a friend outside can reach one device at home (port forwarding), and
+why that sometimes cannot work at all (double NAT).
 
 ## The story
 
 Imagine a block of flats with one street address. The postman knows only the
-block's address, never the flats inside. When someone in flat 7 posts a letter to
-the bakery, the caretaker at the front desk crosses out "flat 7", writes the block's
-address as the sender, and notes in a notebook: "letter to the bakery came from
-flat 7". When the bakery answers to the block's address, the caretaker looks in
+block's address, never the flats inside. Someone in flat 7 posts a letter to the
+bakery. The caretaker at the front desk crosses out "flat 7" and writes the block's
+address as the sender. Then the caretaker notes in a notebook: "letter to the bakery
+came from flat 7". When the bakery answers to the block's address, the caretaker looks in
 the notebook and carries the answer up to flat 7.
 
 The router is that caretaker. The internet gives your home one address; the router
@@ -53,8 +53,9 @@ behind a hotel's router.
   the internet works, but knocks from outside never arrive. When the router in front
   belongs to the internet company and shares one address among many homes, it is
   called **carrier-grade NAT**, and its addresses come from `100.64.0.0/10`.
-- The **door mark** (**`ct mark` bit `0x08000000`**) is the bit door forwarding puts
-  on an IPv6 conversation it lets in; you meet it in Lesson 11.
+- The **door mark** is a sign door forwarding puts on an IPv6 conversation it lets
+  in, so the gatekeeper knows to let it pass. (Expert: a bit of the connection's
+  mark, `ct mark` `0x08000000`.) You meet it in Lesson 11.
 
 ## A picture: one conversation through the caretaker
 
@@ -77,17 +78,25 @@ hotel's caretaker first, who has no line for it, and stops there.
 
 ## How it really works
 
+New words first. The router's firewall program on Linux is **nftables**; its rules
+are written as text, and `nft -c` checks a rules file without loading it. A
+**hook** is a moment in a packet's trip through the router where rules run:
+`prerouting` as it arrives, `postrouting` as it leaves. A **chain** is a list of
+rules run at one hook. The **gatekeeper** is wick's job for the firewall. A **way**
+is one program that can do a job. Lesson 10 says more about all of them.
+
 - **Sharing** happens as a packet leaves (the `postrouting` hook). `masquerade` uses
   the uplink's address at that moment, so a new address from the provider needs no
-  change; `snat to` would fix one address.
+  change. A rewriting rule (`snat to`) would always write one fixed address instead.
 - **How long the notebook remembers.** RFC 5382 asks that a quiet TCP conversation
   be remembered for at least 2 hours 4 minutes (7440 s); RFC 4787 asks for at least 2
   minutes for UDP, and recommends 5. Linux's own numbers (TCP established: 5 days;
   UDP with answers: 120 s; UDP one way only: 30 s) live in
   `/proc/sys/net/netfilter/`. wick reads them and never sets them.
-- **The packet-size fix** (**MSS clamping**). When the uplink carries smaller
-  packets than the home network (PPPoE's 1492, a tunnel), the router tells each new
-  TCP conversation the largest piece the route carries, so pages do not stall.
+- **The packet-size fix** (**MSS clamping**; MSS is the maximum segment size, the
+  largest piece of a TCP conversation). Sometimes the uplink carries smaller packets
+  than the home network (PPPoE's 1492, a tunnel). Then the router tells each new TCP
+  conversation the largest piece the route carries, so pages do not stall.
 - **Doors** are rewritten as a packet arrives (the `prerouting` hook): a knock on the
   uplink for TCP 8080 gets the destination `10.77.0.50:80`. The rewritten packet then
   passes the gatekeeper's `forward` chain, which accepts what door forwarding
@@ -96,8 +105,9 @@ hotel's caretaker first, who has no line for it, and stops there.
 - A door must point at a **fixed address** (Lesson 6): a device that borrows a
   different address next week would leave the door pointing at a stranger.
 - **IPv6 is never shared**: every IPv6 device has its own address (Lesson 11).
-- **No helpers.** IPsec and WireGuard pass as they are; a PPTP helper is not planned
-  (PPTP's encryption is broken).
+- **No helpers.** IPsec and WireGuard (two kinds of private tunnel, Lesson 12) pass
+  as they are. PPTP is an old kind of tunnel whose encryption is broken; a helper
+  for it is not planned.
 
 ## Try it in the lab
 
@@ -125,8 +135,11 @@ hotel's caretaker first, who has no line for it, and stops there.
 6. Now type `printer tcp 8080 10.77.0.150:80` (the printer has a fixed address) and
    check. Refused again, for another reason: `table ip nm-shared-br-wick` "turns away
    every new connection into br-wick that did not start there", so no door could
-   ever open. The page leads you through the three plans that take the home network
-   out of NetworkManager's shared mode.
+   ever open. Its link opens the **Home network** page, which leads you through the
+   three plans that take the home network out of NetworkManager's shared mode, in
+   this order: the **address pool** moves to a dnsmasq of its own, **address
+   sharing** moves to wick's own table, then the **home network** moves to its
+   routed way.
 7. Open **Usage** and find **Conversations through the router now**: "4 of at most
    262144 (the kernel's connection tracking table). When it is full, new
    conversations are refused." That is the caretaker's notebook, counted.
@@ -203,8 +216,8 @@ give it the uplink's address." The second line is its comment.
 
 ## For grown-ups
 
-- Traditional NAT and NAPT: RFC 3022, section 3 (3.1 Basic NAT, 3.2 NAPT). Terms
-  (static address assignment, 1:1): RFC 2663, section 4.1.1.
+- Traditional NAT and NAPT: RFC 3022, section 2 (2.1 Overview of Basic NAT, 2.2
+  Overview of NAPT). Terms (static address assignment, 1:1): RFC 2663, section 3.1.1.
 - NAT behaviour: RFC 4787 (UDP), section 4.3 REQ-5 (mapping timer at least 2 minutes,
   5 recommended) and section 6 REQ-9 (hairpinning); RFC 5382 (TCP), section 5 REQ-5
   (established idle timeout at least 2 h 4 min) and section 7.2 REQ-8 (hairpinning

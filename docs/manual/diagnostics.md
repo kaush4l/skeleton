@@ -70,9 +70,22 @@ lookups and show nothing a stranger's name server chose.
 
 ## What this job measures
 
-Nothing yet. A metric is one number a job measures now, with its plain name, its expert term and its unit (`Job::metrics`, `core/src/metric.rs`): a count, an amount of data, a speed, a share, a signal strength or a time. This job does not report one in this version; when it does, each one is listed here with its key, what it counts, its unit and where it is read from.
+Each number below is read by the same look as the page and drawn in its **Numbers now**
+card, on the concepts page and in MCP's `look`. One that could not be read says "not known"
+and why, never a zero. The table is made from the code by the concept test
+(`every_chapter_names_each_number_its_job_reports`); its unit is the one read on the
+recorded board.
 
-Until then, its page shows these numbers as facts: how many pings were answered and in about how many milliseconds, and how many hops a trace went (and how many were silent).
+<!-- numbers: made by numbers_part() in packages/router/tests/every_concept_is_explained.rs; a test checks this part -->
+| Key | Plain name | Expert term | Unit |
+|---|---|---|---|
+| `checks_fine` | Checks that pass | doctor findings: ok | count |
+| `checks_to_watch` | Checks to watch | doctor findings: warning | count |
+| `checks_failing` | Checks that fail | doctor findings: problem | count |
+| `last_tool_run` | Last tool run | ping, tracepath or a name lookup | a state, in words |
+<!-- end of the numbers -->
+
+Beside them, the page shows these facts: how many pings were answered and in about how many milliseconds, and how many hops a trace went (and how many were silent).
 
 ## Settings
 
