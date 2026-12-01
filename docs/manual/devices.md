@@ -14,14 +14,17 @@ and speaker on the home network, and for each one it tells you a few things.
   network they join, so they are harder to follow from place to place. The
   page marks those as **private**.
 
-This page mostly looks. Beside each device are three buttons. **Wake**
+This page mostly looks. Beside each device are five buttons. **Wake**
 writes the device into this page's "Wake these devices now" box: apply it,
 and the router sends a sleeping computer a wake-up call over the network
 (it starts if its network card is set to listen). **Pause** (Access rules:
-keep it off the internet) and **Fixed address** (Address pool: always give
-it the same address) take you to another page with the device already
-written in. There you read the line, check the plan and apply it, like any
-change.
+keep it off the internet), **Skip ad block** (Blocklist: let this one device
+see every name), **Fixed address** (Address pool: always give it the same
+address) and **Open a door** (Door forwarding: let a friend outside reach
+it) take you to another page with the device already written in. There you
+read the line, check the plan and apply it, like any change. A door still
+needs one thing from you: which door number to open outside, because only
+you know which game or program is waiting behind it.
 
 ## How it really works
 
@@ -97,12 +100,20 @@ the first number is only the devices really there.
 | signal | RSSI | strong, ok or weak, beside the number in dBm |
 | hardware address | MAC address | With a **private** badge when made up |
 | address lent until | lease expiry (UTC) | When the lease runs out |
-| on other pages | actions | **Wake**, **Pause** and, when it has an IPv4 address, **Fixed address** |
+| on other pages | actions | **Wake**, **Pause**, **Skip ad block** and, when it has an IPv4 address, **Fixed address** and **Open a door** |
 
 **Pause** opens Access rules with one line added to "Devices off the
-internet": `<name> <MAC address> always`. **Fixed address** opens the
-Address pool with one line added to "Fixed addresses": `<MAC address>
-<address> <name>`. The name is the device's own name in lower case, with
+internet": `<name> <MAC address> always`. **Skip ad block** opens the
+Blocklist with the device's MAC address added to "Devices that skip the
+blocklist"; the first time, that page also asks for "Name server for those
+devices". **Fixed address** opens the Address pool with one line added to
+"Fixed addresses": `<MAC address> <address> <name>`. **Open a door** opens
+Door forwarding with one door added: `<name> tcp ? <address>`. The `?` is
+the outside door number, which wick never guesses: the page refuses the
+door (`"?" is not a door number from 1 to 65535.`) until you write the
+number, and change tcp to udp or both if the program needs it. A door also
+wants the device's address to be a fixed one, so press **Fixed address**
+first if you have not. The name is the device's own name in lower case, with
 letters, digits and `-` only (at most 32 characters), or `device-` and the
 last six digits of its hardware address when it gave no usable name.
 Nothing changes until you press "Check and show the plan" there and apply
