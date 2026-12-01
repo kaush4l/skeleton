@@ -1,0 +1,74 @@
+#!/bin/sh
+# Every gate, in order, the same on a laptop and in CI (docs/judging DP-01):
+#
+#   1. formatting           cargo fmt --all --check
+#   2. lints                cargo clippy --workspace --all-targets -- -D warnings
+#   3. tests                cargo test --workspace --locked
+#   4. the board binary     cargo build --release --locked -p wickd --target aarch64-unknown-linux-musl
+#                           (and its size, against the budget below)
+#   5. supply chain         cargo deny check (advisories, licences, bans, sources)
+#                           cargo audit (RustSec advisories)
+#
+# Steps 1 to 4 must pass. Step 5 runs when cargo-deny or cargo-audit is
+# installed and says plainly when it is not (it never pretends to have
+# checked). Set WICK_REQUIRE_SUPPLY_CHAIN=1 (CI does) to fail when either
+# is missing. Exit code 0 means every gate that ran passed.
+set -eu
+
+cd "$(dirname "$0")/.."
+
+# The largest the board binary may be, in bytes (it was 4,572,368 before
+# the round-2 fixes; TLS and the root helper add to it).
+BOARD_BINARY_MOST=6000000
+BOARD_TARGET=aarch64-unknown-linux-musl
+
+say() { printf '\n== %s\n' "$1"; }
+
+say "1. formatting"
+cargo fmt --all --check
+
+say "2. lints"
+cargo clippy --workspace --all-targets -- -D warnings
+
+say "3. tests"
+cargo test --workspace --locked
+
+say "4. the board binary ($BOARD_TARGET)"
+if ! rustup target list --installed 2>/dev/null | grep -qx "$BOARD_TARGET"; then
+    echo "The $BOARD_TARGET target is not installed for this toolchain."
+    echo "Install it once: rustup target add $BOARD_TARGET"
+    exit 1
+fi
+cargo build --release --locked -p wickd --target "$BOARD_TARGET"
+binary="target/$BOARD_TARGET/release/wickd"
+size=$(wc -c < "$binary" | tr -d ' ')
+echo "$binary: $size bytes (budget $BOARD_BINARY_MOST)"
+if [ "$size" -gt "$BOARD_BINARY_MOST" ]; then
+    echo "The board binary is larger than its budget."
+    exit 1
+fi
+if strings "$binary" 2>/dev/null | grep -q "example-passphrase"; then
+    echo "The board binary holds the simulated machine's fixtures; it must not (WB2-16)."
+    exit 1
+fi
+
+say "5. supply chain"
+missing=0
+if cargo deny --version >/dev/null 2>&1; then
+    cargo deny check
+else
+    echo "NOT CHECKED: cargo-deny is not installed (cargo install --locked cargo-deny)."
+    missing=1
+fi
+if cargo audit --version >/dev/null 2>&1; then
+    cargo audit --deny warnings
+else
+    echo "NOT CHECKED: cargo-audit is not installed (cargo install --locked cargo-audit)."
+    missing=1
+fi
+if [ "$missing" -ne 0 ] && [ "${WICK_REQUIRE_SUPPLY_CHAIN:-0}" = "1" ]; then
+    echo "The supply-chain check is required here and could not run."
+    exit 1
+fi
+
+say "done"

@@ -106,7 +106,7 @@ pub const SHORTEST_PASSPHRASE: Parameter = Parameter {
 };
 
 /// The folder every job's settings file is in, on the board.
-pub const SETTINGS_FOLDER: &str = "/etc/wick";
+pub const SETTINGS_FOLDER: &str = crate::machine::SETTINGS_FOLDER;
 
 /// Where copies are kept. Made owner-only (mode 700) before each new copy.
 pub const BACKUPS_FOLDER: &str = "/var/lib/wick/backups";

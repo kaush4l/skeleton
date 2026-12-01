@@ -3,6 +3,7 @@ name = "wickd"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+rust-version.workspace = true
 description = "The program that runs on the router: pages, the JSON API, the MCP endpoint, login and the keep timer."
 
 [dependencies]
@@ -20,3 +21,12 @@ argon2 = { workspace = true }
 blake2 = { workspace = true }
 # Comparing secrets in constant time (already in the build, A27).
 subtle = { workspace = true }
+
+[features]
+# The simulated machine (fixtures recorded on the board) and --dev, which
+# needs it. Built in everywhere except the board's static musl build, where
+# it is left out unless this feature asks for it (docs/judging WB2-16).
+simulated = []
+
+[lints]
+workspace = true

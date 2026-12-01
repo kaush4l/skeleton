@@ -68,8 +68,7 @@ use wick_router::applier::Pending;
 use wick_router::journal::{Journal, JOURNAL_KEEP_DAYS, JOURNAL_KEPT, JOURNAL_MOST, NO_PLAN};
 use wick_router::layout::{self, Layout};
 use wick_router::linux::{Linux, Powers};
-use wick_router::machine::{bytes_from_kib, Machine, ANSWER_LIMIT, TIME_LIMIT};
-use wick_router::simulated::Simulated;
+use wick_router::machine::{bytes_from_kib, Machine, ANSWER_LIMIT, SETTINGS_FOLDER, STATE_FOLDER, TIME_LIMIT};
 use wick_router::{files, registry};
 
 use cli::{Command, MachineKind, Serve};
@@ -220,7 +219,7 @@ fn main() {
 fn settings_folder(given: Option<PathBuf>, machine: MachineKind) -> PathBuf {
     match (given, machine) {
         (Some(folder), _) => folder,
-        (None, MachineKind::Linux) => PathBuf::from("/etc/wick"),
+        (None, MachineKind::Linux) => PathBuf::from(SETTINGS_FOLDER),
         (None, MachineKind::Simulated) => std::env::temp_dir().join("wickd-simulated"),
     }
 }
@@ -280,9 +279,12 @@ fn start(serve: &Serve) -> Result<Started, String> {
         None => config.mode,
     };
     let state = config.state.clone().unwrap_or_else(|| match serve.machine {
-        MachineKind::Linux => PathBuf::from("/var/lib/wick"),
+        MachineKind::Linux => PathBuf::from(STATE_FOLDER),
         MachineKind::Simulated => settings.join("state"),
     });
+    if let Some(problem) = folders_problem(serve.machine, &settings, &state) {
+        return Err(problem);
+    }
     if let Some(warning) = state_folder_problem(mode, &state)? {
         eprintln!("wickd: {warning}");
     }
@@ -295,7 +297,7 @@ fn start(serve: &Serve) -> Result<Started, String> {
             let powers = config.helper.clone().map_or(Powers::Own, Powers::Helper);
             Box::new(Linux::new(powers, seconds(&TIME_LIMIT), answer_limit))
         }
-        MachineKind::Simulated => Box::new(Simulated::new()),
+        MachineKind::Simulated => simulated_machine()?,
     };
     let layouts = load_layouts(&settings)?;
     let rules = Rules {
@@ -351,6 +353,22 @@ fn put_aside_unkeyed(path: &Path) {
             let _ = std::fs::rename(entry.path(), folder.join(format!("journal.before-key.log{rest}")));
         }
     }
+}
+
+/// The simulated machine, when this wickd was built with it: everywhere
+/// but the board's static build (`aarch64-unknown-linux-musl`), unless
+/// that build asks for it with `--features simulated` (docs/judging
+/// WB2-16). The board binary then holds no recorded fixtures and cannot
+/// start without a login (`--dev` needs the simulated machine).
+#[cfg(any(feature = "simulated", not(target_env = "musl")))]
+fn simulated_machine() -> Result<Box<dyn Machine>, String> {
+    Ok(Box::new(wick_router::simulated::Simulated::new()))
+}
+
+#[cfg(not(any(feature = "simulated", not(target_env = "musl"))))]
+fn simulated_machine() -> Result<Box<dyn Machine>, String> {
+    Err("This wickd was built for the router: it has no simulated machine (and so no --dev). Build with --features simulated for one."
+        .into())
 }
 
 /// `wickd apply-kept`: put back what the owner kept, once, then exit
@@ -492,6 +510,25 @@ fn tokens(config: &Config) -> Vec<Token> {
     tokens
 }
 
+/// On the router, the settings and state folders are the ones the jobs
+/// keep their files in (`machine::SETTINGS_FOLDER`, `STATE_FOLDER`):
+/// backups copy the settings folder, the health results and the timetable
+/// live in the state folder. Moving either would split wickd's state in two
+/// (docs/judging CD-02), so on the real machine it is refused, with why.
+/// The simulated machine keeps its files in memory, so any folder works.
+fn folders_problem(machine: MachineKind, settings: &Path, state: &Path) -> Option<String> {
+    if machine == MachineKind::Simulated {
+        return None;
+    }
+    let moved = [(settings, SETTINGS_FOLDER, "settings"), (state, STATE_FOLDER, "state")];
+    moved.iter().find(|(given, wanted, _)| *given != Path::new(wanted)).map(|(given, wanted, which)| {
+        format!(
+            "On the router the {which} folder is {wanted}, not {}: the jobs keep their files there (backups, health results, the timetable), so moving it would split wickd's state. Use {wanted}, or the simulated machine.",
+            given.display()
+        )
+    })
+}
+
 /// Can wickd write its journal and undo record in `state`? Apply mode needs
 /// both, so it refuses to start without them; observe mode starts and the
 /// returned sentence says what is missing.
@@ -550,6 +587,36 @@ fn announce(serve: &Serve, settings: &Path, state: &Path, listen: &[SocketAddr],
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn on_the_router_the_settings_and_state_folders_cannot_move() {
+        let (etc, var) = (Path::new(SETTINGS_FOLDER), Path::new(STATE_FOLDER));
+        assert_eq!(folders_problem(MachineKind::Linux, etc, var), None);
+        let moved = folders_problem(MachineKind::Linux, Path::new("/srv/wick"), var);
+        assert!(moved.is_some_and(|why| why.contains("settings folder is /etc/wick") && why.contains("split")));
+        assert!(folders_problem(MachineKind::Linux, etc, Path::new("/srv/state")).is_some());
+        assert_eq!(folders_problem(MachineKind::Simulated, Path::new("/tmp/x"), Path::new("/tmp/y")), None);
+    }
+
+    #[test]
+    fn every_file_the_jobs_keep_for_wickd_is_in_its_two_folders() {
+        use wick_router::jobs::{admin_access, backup, health_checks, schedules, system};
+        for path in [admin_access::wickd::WICKD_JSON, backup::SETTINGS_FOLDER] {
+            assert!(path.starts_with(SETTINGS_FOLDER), "{path}");
+        }
+        let state_files = [
+            system::CHANGE_JOURNAL,
+            health_checks::ARMED,
+            health_checks::STATE,
+            schedules::TIMETABLE,
+            backup::BACKUPS_FOLDER,
+            backup::OPENED,
+        ];
+        for path in state_files {
+            assert!(path.starts_with(STATE_FOLDER), "{path}");
+        }
+        assert_eq!(backup::settings_path("gatekeeper"), format!("{SETTINGS_FOLDER}/gatekeeper.json"));
+    }
 
     #[test]
     fn apply_mode_refuses_to_start_without_a_writable_state_folder() {

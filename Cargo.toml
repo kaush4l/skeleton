@@ -6,6 +6,8 @@ members = ["core", "packages/router", "server"]
 version = "0.1.0"
 edition = "2021"
 license = "MIT OR Apache-2.0"
+# The compiler the gates run with (rust-toolchain.toml pins the same).
+rust-version = "1.100.0"
 
 # Exact pins (checked on crates.io 2026-11-30). Cargo.lock pins the rest.
 #
@@ -45,6 +47,16 @@ x25519-dalek = { version = "=3.0.0", default-features = false }
 # careful loop back into an early exit, which a home-made loop cannot
 # promise (A27).
 subtle = { version = "=2.6.1", default-features = false }
+
+# Rules every crate here follows, enforced by the compiler and clippy
+# rather than by care (docs/judging CD-11): no unsafe code at all, and no
+# unwrap or expect (a bad value is a sentence, never a crash).
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
 
 # The board binary: small and fast. `panic` stays "unwind" on purpose: a
 # panic in one request then ends that request, not the daemon (and with it
