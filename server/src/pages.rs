@@ -413,11 +413,14 @@ const APPLIED: &str = "apply ";
 
 /// The newest undo the owner did not ask for (the keep window ran out, an
 /// agent undid its own change, wickd undid it at start), from the journal's
-/// lines (oldest first, as [`Lifecycle::recent`] gives them).
+/// lines (oldest first, as [`Lifecycle::recent`] gives them). None once a
+/// later change was kept or saved: the owner has moved on, and a banner
+/// about the old one would read as if the new one was lost (research M4).
 fn last_undo_by_itself(lines: &[String]) -> Option<Undone> {
     let parsed: Vec<(String, String, String)> = lines.iter().filter_map(|l| journal_parts(l)).collect();
     let by_itself = |what: &str| what.starts_with(UNDONE) && !what.starts_with(UNDONE_BY_OWNER);
-    let newest = parsed.iter().rev().find(|(_, plan, what)| plan.starts_with("p-") && by_itself(what))?;
+    let ends = |what: &str| by_itself(what) || what.starts_with(KEPT) || what.contains(SAVED);
+    let newest = parsed.iter().rev().find(|(_, plan, what)| plan.starts_with("p-") && ends(what))?;
     let (when, plan, what) = newest;
     let why = what.strip_prefix(UNDONE).filter(|_| by_itself(what))?.to_string();
     let job = applied_job(&parsed, plan)?;
@@ -2024,6 +2027,19 @@ mod tests {
                 why: "nobody pressed Keep within 90 seconds".into()
             })
         );
+    }
+
+    #[test]
+    fn the_undone_banner_goes_once_a_later_change_was_kept_or_saved() {
+        let undone = [
+            "2026-12-01T05:11:18Z p-aa apply system (hostname way): 1 step #00",
+            "2026-12-01T05:12:48Z p-aa undo, because nobody pressed Keep within 90 seconds #01",
+        ];
+        let with = |more: &str| undone.iter().map(|l| l.to_string()).chain([more.to_string()]).collect::<Vec<_>>();
+        assert!(last_undo_by_itself(&with("2026-12-01T05:13:00Z p-bb apply system (hostname way): 1 step #02")).is_some());
+        assert_eq!(last_undo_by_itself(&with("2026-12-01T05:14:00Z p-bb kept by the owner #03")), None, "kept after it");
+        let saved = "2026-12-01T05:14:00Z p-cc the owner saved settings for system; nothing on the machine changed #04";
+        assert_eq!(last_undo_by_itself(&with(saved)), None, "saved after it");
     }
 
     #[test]
