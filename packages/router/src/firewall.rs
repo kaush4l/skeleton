@@ -325,14 +325,26 @@ pub fn guards_inbound(ruleset: &Ruleset) -> bool {
     ruleset.has_table("inet", GUARD_TABLE) && drops("input") && drops("forward")
 }
 
+/// The bits of a packet's mark that Tailscale uses (its `fwmark` rules
+/// 5210 to 5270 match `0x80000/0xff0000`): never wick's.
+pub const TAILSCALE_MARK_MASK: u32 = 0x00ff_0000;
+
 /// The bits of a packet's mark (`meta mark`, and the connection's
-/// `ct mark`) that wick may use. In plain words: a mark is a small number
-/// stuck on a packet so a later rule, or the road map, can treat it
-/// differently. Other programs use marks too, so wick keeps to its own
-/// bits: Tailscale uses `0x00ff0000` (its `fwmark` rules 5210 to 5270),
-/// and wick uses only the four bits above it. Every job that sets or
-/// matches a mark takes it from here (architecture O17).
-pub const WICK_MARK_MASK: u32 = 0x0f00_0000;
+/// `ct mark`) that wick may use: the top byte. In plain words: a mark is a
+/// small number stuck on a packet so a later rule, or the road map, can
+/// treat it differently. Other programs use marks too, so wick keeps to
+/// its own bits, clear of Tailscale's ([`TAILSCALE_MARK_MASK`]). Every
+/// mark wick sets or matches is one of [`WICK_MARKS`], named here and
+/// nowhere else; a test reads every job's code and fails on a mark of its
+/// own, a mark outside this mask, or two marks that share a bit
+/// (architecture O17, A84; integration of round 3).
+///
+/// | bits         | name    | who sets it                                  |
+/// |--------------|---------|----------------------------------------------|
+/// | `0x07000000` | road    | gatekeeper's marks chain, read by road rules |
+/// | `0x08000000` | pinhole | door forwarding (IPv6), read by gatekeeper   |
+/// | `0xf0000000` | arrival | load balancing (`ct mark`, replies' road)    |
+pub const WICK_MARK_MASK: u32 = 0xff00_0000;
 
 /// The bits of [`WICK_MARK_MASK`] that say which road a packet takes
 /// (road rules: "games on line 2", "only the TV through the tunnel"). The
@@ -345,6 +357,17 @@ pub const ROAD_MARK_MASK: u32 = 0x0700_0000;
 /// connections through). IPv4 forwarded doors need no mark: the
 /// gatekeeper already lets through what door forwarding rewrote.
 pub const PINHOLE_MARK: u32 = 0x0800_0000;
+
+/// The connection-mark bits that say which uplink a conversation arrived
+/// by (load balancing's arrival marks, round-3 NW3-10): the uplink's place
+/// in the list plus one (`0x10000000` for the first), kept on the
+/// connection and copied to the packets of its replies, so they leave by
+/// the same uplink.
+pub const ARRIVAL_MARK_MASK: u32 = 0xf000_0000;
+
+/// Every mark wick uses, by name, with its bits. Together they fill
+/// [`WICK_MARK_MASK`] and none shares a bit with another.
+pub const WICK_MARKS: [(&str, u32); 3] = [("road", ROAD_MARK_MASK), ("pinhole", PINHOLE_MARK), ("arrival", ARRIVAL_MARK_MASK)];
 
 /// Which road a marked packet takes: 1 to 7 (0 means "no road chosen").
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -480,12 +503,73 @@ mod tests {
         assert!(serde_json::from_str::<IfName>("\"br wick\"").is_err(), "a hand-edited file cannot carry a bad name");
     }
 
+    /// Every `.rs` file under `src/`, with its code up to its tests.
+    fn production_code() -> Vec<(String, String)> {
+        let mut found = Vec::new();
+        let mut folders = vec![std::path::PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/src"))];
+        while let Some(folder) = folders.pop() {
+            for entry in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
+                let path = entry.path();
+                let name = path.display().to_string();
+                if path.is_dir() {
+                    folders.push(path);
+                } else if name.ends_with(".rs") && !name.ends_with("tests.rs") {
+                    let text = std::fs::read_to_string(&path).unwrap_or_default();
+                    let code = text.split("#[cfg(test)]").next().unwrap_or_default().to_string();
+                    found.push((name, code));
+                }
+            }
+        }
+        found
+    }
+
+    /// Mark bits (integration of round 3): every mark a job sets or
+    /// matches is one of [`WICK_MARKS`]. This reads the code of every file
+    /// and fails on a number-valued mark constant declared anywhere but
+    /// here, a mark mask by a name that is not one of these, or a mark
+    /// written as a number in a rule instead of through these constants.
+    #[test]
+    fn every_mark_any_job_uses_is_one_of_wicks_named_marks_inside_its_mask() {
+        let known = ["TAILSCALE_MARK_MASK", "WICK_MARK_MASK", "ROAD_MARK_MASK", "PINHOLE_MARK", "ARRIVAL_MARK_MASK", "WICK_MARKS"];
+        let rule_with_a_mark = |line: &str| ["meta mark", "ct mark", "fwmark", "mark set"].iter().any(|m| line.contains(m));
+        let hex_number = |line: &str| line.match_indices("0x").any(|(at, _)| line[at + 2..].starts_with(|c: char| c.is_ascii_hexdigit()));
+        let mut used = std::collections::BTreeSet::new();
+        let files = production_code();
+        assert!(files.len() > 100, "the walk found the code: {}", files.len());
+        for (path, code) in &files {
+            let here = path.ends_with("/firewall.rs");
+            for line in code.lines().map(str::trim).filter(|l| !l.starts_with("//")) {
+                let words: Vec<&str> = line.split(|c: char| !c.is_ascii_alphanumeric() && c != '_').filter(|w| !w.is_empty()).collect();
+                if !here && (line.starts_with("pub const") || line.starts_with("const")) {
+                    let is_mark = words.get(if line.starts_with("pub") { 2 } else { 1 }).is_some_and(|name| name.contains("MARK"));
+                    assert!(!(is_mark && line.contains(": u32")), "{path}: a mark of its own; name it in firewall.rs: {line}");
+                }
+                for word in words.iter().filter(|w| w.ends_with("_MARK_MASK") || **w == "PINHOLE_MARK" || **w == "WICK_MARKS") {
+                    assert!(known.contains(word), "{path}: {word} is not one of wick's named marks");
+                    used.insert(*word);
+                }
+                if !here && rule_with_a_mark(line) {
+                    assert!(!hex_number(line), "{path}: a mark written as a number; use firewall.rs's constants: {line}");
+                }
+            }
+        }
+        for (name, _) in WICK_MARKS {
+            let constant = known.iter().find(|k| k.starts_with(&name.to_uppercase())).copied().unwrap_or_default();
+            assert!(used.contains(constant), "{name} ({constant}) is named but no code uses it");
+        }
+    }
+
     #[test]
     fn wicks_mark_bits_stay_clear_of_tailscales_and_hold_every_road() {
-        const TAILSCALE_MARK_MASK: u32 = 0x00ff_0000;
         assert_eq!(WICK_MARK_MASK & TAILSCALE_MARK_MASK, 0);
-        assert_eq!(ROAD_MARK_MASK | PINHOLE_MARK, WICK_MARK_MASK);
-        assert_eq!(ROAD_MARK_MASK & PINHOLE_MARK, 0);
+        assert_eq!(WICK_MARKS.iter().fold(0, |all, (_, bits)| all | bits), WICK_MARK_MASK, "the named marks fill wick's mask");
+        for (i, (name, bits)) in WICK_MARKS.iter().enumerate() {
+            assert_ne!(*bits, 0, "{name}");
+            assert_eq!(bits & !WICK_MARK_MASK, 0, "{name} stays inside wick's mask");
+            for (other, other_bits) in &WICK_MARKS[i + 1..] {
+                assert_eq!(bits & other_bits, 0, "{name} and {other} share no bit");
+            }
+        }
         for n in 1..=RoadMark::MOST {
             let mark = RoadMark::try_from(n).map(RoadMark::value).unwrap_or_default();
             assert_eq!(mark & !ROAD_MARK_MASK, 0, "road {n} leaves its bits");

@@ -119,7 +119,8 @@ like "else block":
 The words: `from <range>` (who sends), `to <range>` (where to), `in
 <interface>` (arriving on), `mark road <1-7>` (a road the gatekeeper marks)
 or `mark <value/mask>` (marked by another firewall rule; it may not use
-wick's bits `0x0f000000` nor Tailscale's `0x00ff0000`),
+wick's bits `0xff000000`, which hold its road, door and arrival marks,
+nor Tailscale's `0x00ff0000`),
 `use <map>` (main, or 1 to 252), `else block`, and `ipv6` for an IPv6 rule
 that names no address. The expert words `iif`, `fwmark`, `lookup` and
 `table` work too. Ranges are whole networks (`10.77.0.50/32`, not

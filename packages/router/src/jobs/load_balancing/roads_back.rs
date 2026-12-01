@@ -45,22 +45,13 @@
 use wick_core::{Command, Step};
 
 use super::MOST_UPLINKS;
-use crate::firewall::nft_strings;
+use crate::firewall::{nft_strings, ARRIVAL_MARK_MASK};
 use crate::programs::ip::{Route, Rule};
 use crate::programs::nft::{NewChain, OwnTable};
 
 /// This job's own table: the arrival marks (A22).
 pub const TABLE: OwnTable =
     OwnTable { name: "wick_balance", file: "/etc/wick/nftables/wick_balance.nft", check_file: "/etc/wick/nftables/wick_balance.check" };
-
-/// The connection-mark bits that say which uplink a conversation arrived
-/// by: the uplink's place in the list plus one, in the top four bits
-/// (`0x10000000` for the first). Clear of wick's road and door marks
-/// (`0x0f000000`) and Tailscale's (`0x00ff0000`).
-pub const ARRIVAL_MARK_MASK: u32 = 0xf000_0000;
-
-/// How far the uplink's number is shifted into [`ARRIVAL_MARK_MASK`].
-const ARRIVAL_MARK_SHIFT: u32 = 28;
 
 /// One uplink's road back, as wanted or as found.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -111,7 +102,7 @@ impl Numbers {
 
 /// The mark of the uplink at this place in the list.
 fn arrival_mark(place: u32) -> u32 {
-    (place + 1) << ARRIVAL_MARK_SHIFT
+    (place + 1) << ARRIVAL_MARK_MASK.trailing_zeros()
 }
 
 /// One listed uplink as the machine shows it: its next router and its

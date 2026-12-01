@@ -64,8 +64,9 @@ Never packet by packet: that would scramble every conversation.
   never matches it. So this job also keeps a table of its own,
   `table inet wick_balance`: each new conversation that arrives through a
   listed uplink is marked with that uplink's number in the connection
-  (`ct mark`, in the bits `0xf0000000`, clear of wick's road and door marks
-  and of Tailscale's), and every packet of it coming from inside carries the
+  (`ct mark`, in the bits `0xf0000000`, part of wick's own mask
+  `0xff000000` and clear of its road and door marks and of Tailscale's;
+  every mark wick uses is named in `packages/router/src/firewall.rs`), and every packet of it coming from inside carries the
   number as its own mark; a road rule per uplink (`fwmark 0x20000000/0xf0000000
   lookup 202`, rule 9009, 9010...) sends it out that uplink, as mwan3 does
   with its connection marks. The marking chain runs at `mangle - 5`, before

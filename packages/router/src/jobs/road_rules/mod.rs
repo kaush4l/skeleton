@@ -709,6 +709,10 @@ mod tests {
         assert!(parse_rule("10030 mark road").is_err());
         assert_eq!(says("10030 mark road 2 use 100"), "");
         assert!(says("10030 mark 0x1000000/0xf000000 use 100").contains("the bits wick keeps for its own marks"));
+        assert!(
+            says("10030 mark 0x10000000/0xf0000000 use 100").contains("the bits wick keeps for its own marks"),
+            "load balancing's arrival marks are wick's too"
+        );
     }
 
     #[test]
