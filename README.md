@@ -172,7 +172,7 @@ again only the helper and wickd (never a running first guard: it would load over
 rules you kept; a changed guard file takes effect at the next boot). A unit, guard file or
 drop-in whose text differs from what the new binary ships (your own edit, or an older
 wick's) is kept beside it as `<file>.wick-old` (mode 0600) before it is replaced, and the
-plan says so first. Install runs every program by its full path with a clean environment,
+plan says so first. A unit you masked (`systemctl mask`) is left as it is and said so: install never writes, enables or starts it, `--first-guard-on` unmasks the first guard, and the boot never loads a masked first guard. Any other link there is said to differ, and the text it points at is kept as `.wick-old`. Install runs every program by its full path with a clean environment,
 and never writes through a link. It never asks for,
 reads or prints the admin password or a token. Until the password is set nobody can log
 in; the pages answer on `http://127.0.0.1:8088/` (this machine only) until you put a
