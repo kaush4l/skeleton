@@ -59,7 +59,8 @@ reason. The full map of every DD-WRT menu item is in
 - An image to flash onto a DD-WRT router: proposed only
   ([docs/dropin/dd-wrt.md](../dropin/dd-wrt.md), sections 2 and 7).
   `wickd install`, which puts wickd on a Linux machine with systemd, is built,
-  but not yet run on Linux or on the board.
+  but not yet run on Linux or on the board; `wickd uninstall` takes it off
+  again.
 - Ways for a router image without NetworkManager and systemd: listed per job in
   the drop-in plan, section 6.5.
 - The DD-WRT items not planned, each with its reason: the drop-in plan,

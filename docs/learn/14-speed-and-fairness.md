@@ -139,6 +139,7 @@ still finishes almost as fast, and your call never waits behind it.
 7. Open **Diagnostics**: under **Not here**, "A speed test: not built." It would send
    tens of megabytes to a stranger's server, even on a metered or hotel line; this
    page asks you for the line's speed instead.
+   <!-- lab: diagnostics -->
 
 ## Look at the code
 

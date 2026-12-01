@@ -93,12 +93,13 @@ today's size), with every job, TLS and the root helper included, at `opt-level =
 simulated machine and `--dev` are left out of this build. The binary has a **budget**: `scripts/check.sh`
 refuses one larger than 12,000,000 bytes (`BOARD_BINARY_MOST`; it says so above
 10,000,000, `BOARD_BINARY_AIM`; A153), so growing it is a decision someone writes
-down, not an accident:
+down, not an accident. Build it as `scripts/check.sh` does (its step 4): the script adds
+three `--remap-path-prefix` entries to the board target's rustflags, because a published
+binary must not name whoever built it, and the gate counts the strings that do (SEC-17).
 
 ```sh
 rustup target add aarch64-unknown-linux-musl
-cargo build --release --locked -p wickd --target aarch64-unknown-linux-musl \
-  --config "target.aarch64-unknown-linux-musl.rustflags = ['--remap-path-prefix=$HOME=~']"
+scripts/check.sh      # every gate; step 4 builds the board binary
 scp target/aarch64-unknown-linux-musl/release/wickd board:   # then wickd install, below
 ```
 
@@ -416,11 +417,13 @@ page:
 | `agent_apply_pause_seconds` | 300 | 0 to 86400 | After an agent's change ends, the wait before it may apply another. |
 | `most_connections` | 256 | 8 to 4096 | Connections served at once (per worker). |
 | `connections_per_address` | 8 | 1 to 256 | Connections one address may hold open; more are closed at once. |
-| `connections_kept_free` | 4 | 1 to 64 | The last places under `most_connections`, kept for addresses that hold no connection yet: an address that already holds one gets no more there. |
+| `connections_kept_free` | 4 | 1 to 64 | The last places under `most_connections`, kept for addresses that hold no connection yet: an address that already holds one gets no more there. It must be at most `most_connections` less 2, or wickd does not start. |
 | `request_timeout_seconds` | 3 | 1 to 60 | A connection that has not sent its first line and headers by then is closed. |
 | `body_timeout_seconds` | 5 | 1 to 60 | A request whose body has not arrived whole by then is refused (408). |
 | `disconnect_timeout_seconds` | 2 | 1 to 60 | How long a closing connection may take. |
 | `answer_send_seconds` | 30 | 5 to 600 | An answer not taken this long after it was ready (a client that stopped reading) has its connection closed. |
+| `answer_send_crowded_seconds` | 2 | 1 to 30 | While all but `connections_kept_free` of `most_connections` are open, an answer not taken this long after it was ready has its connection closed. |
+| `answers_held_most_mib` | 32 | 4 to 512 | While answers not yet taken by their clients hold more than this, a new page, API or MCP request is answered 503 before it is made. |
 | `keep_alive_seconds` | 5 | 1 to 300 | How long an idle connection is kept. |
 | `workers` | 1 | 1 to 16 | Threads answering requests. |
 | `look_cache_seconds` | 2 | 0 to 60 | How long a look is reused. |
@@ -428,7 +431,7 @@ page:
 | `survey_kept_minutes` | 5 | 0 to 30 | How long a page still shows a radio's last survey after the kernel forgot it. |
 | `journal_most_kib` | 1024 | 64 to 65536 | The journal is put aside as `journal.log.1` at this size. |
 | `journal_files_kept` | 4 | 1 to 32 | Put-aside journal files kept. |
-| `journal_keep_days` | 30 | 0 to 3650 | A put-aside journal file is removed only once this old; until then, when the journal is full, lines about looking and asking are counted, not written, lines about logins and tokens may use half a file more, and changes a whole file more. |
+| `journal_keep_days` | 30 | 0 to 3650 | A put-aside journal file is removed only once this old; until then, when the journal is full, lines about looking and asking (agent calls, proposals, checks, the monitor's drops) go to a share of their own (`journal.log.talk`, two files of half `journal_most_kib`, the newest kept), lines about logins and tokens may use half a file more, and changes a whole file more. |
 | `recent_changes_shown` | 10 | 0 to 200 | Journal lines on the status page. |
 | `reauth_window_minutes` | 5 | 1 to 60 | A high-impact Apply from a page asks for the password again after this. |
 | `most_tokens` | 8 | 1 to 32 | Agent tokens that may exist at once. |
@@ -450,8 +453,8 @@ start; the ` #<64 hex>` at the end of each line), so a copy edited by someone wh
 read the key does not verify; the System page says whether the chain is whole and shows
 its newest hash. Lines written before the key existed are kept as
 `journal.before-key.log`. A flood of lines that record no change (wrong passwords, agent
-calls) cannot push out what changed, and the journal never grows past twice its files: see
-`journal_keep_days`. wickd also keeps
+calls) cannot push out what changed, and the journal never grows past twice its files and
+one file of talk: see `journal_keep_days`. wickd also keeps
 `schedule-approvals.json` there: what each timetable line was approved to run.
 
 ## The gates

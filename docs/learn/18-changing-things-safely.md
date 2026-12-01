@@ -155,12 +155,12 @@ declaration.
 2. Open <http://127.0.0.1:8199/c/wireless-network> and scroll to the bottom. **What
    this page may read and change on the machine** is the hostapd way's declaration.
    **What was read just now to draw this page** lists every look and its answer
-   (one says the simulated board has no recording of `hostapd_cli`: an honest "not
-   recorded").
+   (two say "The simulated board has no recording of" a `hostapd_cli` question: the
+   page says so rather than guess).
 3. In the form, set **Hide the network name** to on and press **Check and show the
    plan**. Read the plan page from the top:
-   - **What changes**: "Hide the network name: off → on", and in
-     `/etc/hostapd/wlp3s0.conf` the line `- ignore_broadcast_ssid=0` taken out and
+   - **What changes**: the row "Hide the network name", off now and on after Apply;
+     and in `/etc/hostapd/wlp3s0.conf` the line `- ignore_broadcast_ssid=0` taken out and
      `+ ignore_broadcast_ssid=1` added.
    - **Step 1**: "Write the new Wi-Fi settings to /etc/hostapd/wlp3s0.conf and restart
      the access point", with a **high impact** badge.
@@ -171,22 +171,27 @@ declaration.
      hostapd@wlp3s0.service`. **Undo, if needed**: put back the old file, restart
      again.
    - At the very end: **apply is off**. The lab is in observe mode.
+   <!-- lab: wireless-network | hidden=on -->
 4. Make a problem on purpose: on **Address pool**, set the first address to
    `10.77.0.1` and the last to `10.77.0.50`. The page says "Problems: nothing was
    planned", keeps what you typed, and puts "The pool must leave out the router's own
    address 10.77.0.1." under the setting.
+   <!-- lab: address-pool | first=10.77.0.1 | last=10.77.0.50 -->
 5. Make a low-impact plan: on **System**, set the router's name to `wick-lab`. The
    step is "Rename the router from wick-board to wick-lab", **low impact**, and its
    undo is `hostnamectl set-hostname wick-board`.
+   <!-- lab: system | hostname=wick-lab -->
 6. Make a handover: on **Address pool**, open **Advanced details**, choose **Way**:
    "dnsmasq of its own", give the first address `10.77.0.100`, the last
    `10.77.0.199` and a lease of `3600`, and check the plan. Step 1 starts with "Old
    way (NetworkManager shared mode (dnsmasq))", step 2 with "New way (dnsmasq of its
    own)", and the notice promises "devices keep their addresses".
+   <!-- lab: address-pool | way=dnsmasq | first=10.77.0.100 | last=10.77.0.199 | lease_seconds=3600 -->
 7. Make a timetable: on **Schedules**, write the line
    `night-hide daily 23:00-07:00 wireless-network hidden=on/off`. The plan writes two
    timers, one with `OnCalendar=*-*-* 23:00:00` and one with
    `OnCalendar=*-*-* 07:00:00`, then starts them.
+   <!-- lab: schedules | entries=night-hide daily 23:00-07:00 wireless-network hidden=on/off -->
 8. On the **status page**, "Waiting for you" lists changes waiting for Keep and
    agents' plans waiting for your approval (none in the lab), and "Recent changes"
    shows the journal's newest lines, such as "first start: 29 jobs adopted from the

@@ -44,7 +44,11 @@
 //!    before it; one not wholly taken `answer_send_seconds` after it was
 //!    ready has its connection closed and counted ([`Connection`]). So a
 //!    client that stops reading holds one answer, for a bounded time, and a
-//!    crowd of them cannot keep every connection.
+//!    crowd of them cannot keep every connection. While wickd is nearly
+//!    full (all but `connections_kept_free` places taken), the limit is
+//!    `answer_send_crowded_seconds` instead, so a reading client does not
+//!    wait out the never-reading ones; and while answers not taken hold
+//!    more than `answers_held_most_mib`, no new page is made: 503 (RUN-12).
 //! 7. **A body never read.** A request that sent a body the guard did not
 //!    read to its end (refused before it, or a chunked body that never
 //!    ends) has its connection shut `disconnect_timeout_seconds` after its
@@ -74,7 +78,7 @@ use std::future::Future;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::pin::Pin;
 use std::rc::{Rc, Weak};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Once, OnceLock};
 use std::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -85,11 +89,15 @@ use actix_web::http::header::{self, HeaderValue};
 use actix_web::http::{Method, StatusCode};
 use actix_web::middleware::Next;
 use actix_web::{web, Error, HttpMessage, HttpResponse, ResponseError};
+use wick_core::state::{At, Cap, Column, Counted, Held, Row as StateRow, Shown, Table, Touch};
 use wick_core::{Action, ColumnName, History, Metric, Node, Reading, Status, Summary, Tuning};
 use wick_router::journal::{Journal, NO_PLAN};
 use wick_router::machine::bytes_from_kib;
 
-use crate::config::{ANSWER_TIME, ANSWER_TIMES_KEPT, DISCONNECT_TIMEOUT, HEADER_LIMIT, MOST_HEADERS, REQUEST_LIMIT};
+use crate::config::{
+    ANSWERS_HELD_MOST, ANSWER_SEND_CROWDED, ANSWER_TIME, ANSWER_TIMES_KEPT, CONNECTIONS_KEPT_FREE, DISCONNECT_TIMEOUT, HEADER_LIMIT,
+    MOST_CONNECTIONS, MOST_HEADERS, REQUEST_LIMIT,
+};
 use crate::refused::Asker;
 
 /// How often each worker's lateness is sampled: once a second costs one
@@ -197,6 +205,18 @@ pub struct Steady {
     /// read is shut (`disconnect_timeout_seconds`): time for the answer to
     /// leave (BB-13).
     pub goodbye: Duration,
+    /// The send limit while wickd is nearly full (`answer_send_crowded_seconds`).
+    pub answer_send_crowded: Duration,
+    /// Nearly full: this many connections open (`most_connections` less
+    /// `connections_kept_free`; one worker's, so it holds early, never late).
+    pub crowded_at: usize,
+    /// Connections open now, across workers.
+    open: AtomicUsize,
+    /// Bytes of answers ready and not yet handed to their connections.
+    held: Arc<AtomicUsize>,
+    /// Above this, a new page is refused 503 before it is made
+    /// (`answers_held_most_mib`).
+    pub held_most: usize,
     /// How many answer times each kind keeps (`answer_times_kept`).
     pub kept: usize,
     /// Each kind's newest answer times, in microseconds.
@@ -236,6 +256,13 @@ impl Steady {
             body_most: bytes_from_kib(tuning.get(&REQUEST_LIMIT)),
             answer_send: Duration::from_secs(tuning.get(&crate::config::ANSWER_SEND).unsigned_abs()),
             goodbye: Duration::from_secs(tuning.get(&DISCONNECT_TIMEOUT).unsigned_abs()),
+            answer_send_crowded: Duration::from_secs(tuning.get(&ANSWER_SEND_CROWDED).unsigned_abs()),
+            crowded_at: usize::try_from(tuning.get(&MOST_CONNECTIONS).saturating_sub(tuning.get(&CONNECTIONS_KEPT_FREE)))
+                .unwrap_or(1)
+                .max(1),
+            open: AtomicUsize::new(0),
+            held: Arc::new(AtomicUsize::new(0)),
+            held_most: bytes_from_kib(tuning.get(&ANSWERS_HELD_MOST).saturating_mul(1024)),
             kept,
             times: Mutex::new(KINDS.iter().map(|_| History::new(kept)).collect()),
             counts: Default::default(),
@@ -320,6 +347,17 @@ impl Steady {
     }
 
     /// Connections closed because an answer was not taken in time.
+    /// Nearly full: all but `connections_kept_free` of `most_connections`
+    /// are open, so an answer not taken gets the shorter limit (RUN-12).
+    pub fn is_crowded(&self) -> bool {
+        self.open.load(Ordering::Relaxed) >= self.crowded_at
+    }
+
+    /// Bytes of answers ready and not yet handed to their connections.
+    pub fn held_bytes(&self) -> usize {
+        self.held.load(Ordering::Relaxed)
+    }
+
     pub fn not_taken(&self) -> u64 {
         self.not_taken.load(Ordering::Relaxed)
     }
@@ -416,6 +454,8 @@ enum Refused {
     BodyTooBig,
     /// A DD-WRT import longer than the importer reads (BB-15).
     ImportTooBig,
+    /// Answers not taken hold more than `answers_held_most_mib` (RUN-12).
+    TooBusy,
     TooSlow,
     Bug,
 }
@@ -427,6 +467,7 @@ impl Refused {
             Refused::HeadTooBig => "This request has too many header lines, or they are too long, for wickd (most_headers, header_limit_kib). Nothing was done.",
             Refused::BodyTooBig => "This request says it is larger than wickd reads (request_limit_kib). Nothing was done.",
             Refused::ImportTooBig => crate::gate::IMPORT_TOO_BIG_SAYS,
+            Refused::TooBusy => "wickd holds many answers that their clients have not taken yet (answers_held_most_mib), so it makes no new page now. Nothing was done; try again in a moment.",
             Refused::TooSlow => "wickd did not finish this answer in time (answer_time_seconds). Work it had started, such as a change being applied, goes on; the journal and the page say how it ended. Try again in a moment.",
             Refused::Bug => "wickd hit a bug while answering this. The journal says where; other pages keep working.",
         }
@@ -435,7 +476,7 @@ impl Refused {
     /// The title a person's page has.
     fn title(self) -> &'static str {
         match self {
-            Refused::TooSlow => "Try again in a moment",
+            Refused::TooSlow | Refused::TooBusy => "Try again in a moment",
             Refused::Bug => "A bug in wickd",
             _ => "Refused",
         }
@@ -446,7 +487,7 @@ impl Refused {
             Refused::AddressTooLong => StatusCode::URI_TOO_LONG,
             Refused::HeadTooBig => StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE,
             Refused::BodyTooBig | Refused::ImportTooBig => StatusCode::PAYLOAD_TOO_LARGE,
-            Refused::TooSlow => StatusCode::SERVICE_UNAVAILABLE,
+            Refused::TooSlow | Refused::TooBusy => StatusCode::SERVICE_UNAVAILABLE,
             Refused::Bug => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }
@@ -459,7 +500,7 @@ impl Refused {
             Asker::Person => crate::refused::bare_message(self.status(), self.title(), self.says()),
             other => crate::refused::plain_for(other, self.status(), self.says()),
         };
-        if self == Refused::TooSlow {
+        if matches!(self, Refused::TooSlow | Refused::TooBusy) {
             response.headers_mut().insert(header::RETRY_AFTER, HeaderValue::from_static(TRY_AGAIN_SECONDS));
         }
         crate::guard::harden(response.headers_mut());
@@ -580,7 +621,10 @@ pub async fn steady(
     let asset = (kind == Kind::Files).then(|| AssetAsk::of(&req));
     let asker = Asker::of(req.path());
     let sends_a_body = sends_a_body(req.headers());
-    let answer = match steady.head_problem(&req) {
+    // Answers not taken hold too much: make no new page until they are
+    // taken or cut (RUN-12). Static files are small and refusals need them.
+    let too_busy = (kind != Kind::Files && steady.held_bytes() > steady.held_most).then_some(Refused::TooBusy);
+    let answer = match steady.head_problem(&req).or(too_busy) {
         // Refused before anything else ran: an ordinary answer.
         Some(refused) => Ok(req.into_response(refused.answer_to(asker)).map_into_right_body()),
         None => {
@@ -628,7 +672,7 @@ pub async fn steady(
     steady.record(kind, arrived.elapsed(), status, unix_seconds());
     let connection = answer.as_ref().ok().and_then(|r| r.request().conn_data::<Rc<Connection>>().cloned());
     let end = unread.then_some(steady.goodbye);
-    answer.map(|response| response.map_body(|_, body| Sent::new(body, connection, steady.answer_send).then_end(end)))
+    answer.map(|response| response.map_body(|_, body| Sent::new(body, connection, steady.answer_send).then_end(end).holding(&steady.held)))
 }
 
 /// Does this request say it sends a body: chunked, or a length above 0?
@@ -672,6 +716,9 @@ pub struct Connection {
     steady: Arc<Steady>,
     /// The answer in hand must be wholly taken by then.
     due: Cell<Option<Instant>>,
+    /// When the answer in hand was ready: while wickd is nearly full it must
+    /// be taken within `answer_send_crowded` of it (RUN-12).
+    ready: Cell<Option<Instant>>,
     /// Which answer `due` is for (each new answer counts one up).
     answer: Cell<u64>,
     /// The watch has been started.
@@ -692,10 +739,12 @@ pub fn on_connect(io: &dyn Any, extensions: &mut Extensions, steady: &Arc<Steady
     };
     use std::os::fd::AsFd;
     if let Ok(copy) = stream.as_fd().try_clone_to_owned() {
+        steady.open.fetch_add(1, Ordering::Relaxed);
         extensions.insert(Rc::new(Connection {
             socket: std::net::TcpStream::from(copy),
             steady: Arc::clone(steady),
             due: Cell::new(None),
+            ready: Cell::new(None),
             answer: Cell::new(0),
             watched: Cell::new(false),
             idle_watch: RefCell::new(None),
@@ -708,6 +757,7 @@ impl Connection {
     fn answer_ready(self: &Rc<Self>, due: Instant) -> u64 {
         let answer = self.answer.get().wrapping_add(1);
         self.answer.set(answer);
+        self.ready.set(Some(Instant::now()));
         self.due.set(Some(due));
         if !self.watched.replace(true) {
             actix_web::rt::spawn(watch(Rc::downgrade(self)));
@@ -746,8 +796,9 @@ impl Connection {
 }
 
 impl Drop for Connection {
-    /// Let the watch see the connection is gone, and end.
+    /// Let the watch see the connection is gone, and end; and count it gone.
     fn drop(&mut self) {
+        self.steady.open.fetch_sub(1, Ordering::Relaxed);
         if let Some(waker) = self.idle_watch.get_mut().take() {
             waker.wake();
         }
@@ -771,9 +822,16 @@ async fn watch(connection: Weak<Connection>) {
         })
         .await;
         let Some(due) = due else { return };
-        actix_web::rt::time::sleep_until(due.into()).await;
+        // Wake at the send limit, or sooner to see whether wickd is nearly
+        // full, when an answer not taken has a shorter limit (RUN-12).
+        let Some(crowded) = connection.upgrade().map(|held| held.steady.answer_send_crowded) else { return };
+        actix_web::rt::time::sleep_until(due.min(Instant::now() + crowded).into()).await;
         let Some(held) = connection.upgrade() else { return };
-        if held.due.get().is_some_and(|due| due <= Instant::now()) {
+        let now = Instant::now();
+        let late = held.due.get().is_some_and(|due| due <= now);
+        let late_while_crowded =
+            held.steady.is_crowded() && held.due.get().is_some() && held.ready.get().is_some_and(|ready| ready + crowded <= now);
+        if late || late_while_crowded {
             held.close();
             return;
         }
@@ -794,6 +852,9 @@ pub struct Sent<B> {
     /// Shut the connection this long after the answer was handed over: its
     /// request's body was not read (BB-13).
     end_after: Option<Duration>,
+    /// The web layer's count of bytes ready and not handed over, and this
+    /// answer's part of it (RUN-12).
+    held: Option<(Arc<AtomicUsize>, usize)>,
 }
 
 impl<B> Sent<B> {
@@ -802,7 +863,29 @@ impl<B> Sent<B> {
             let answer = c.answer_ready(Instant::now() + limit);
             (c, answer)
         });
-        Sent { body, rest: web::Bytes::new(), connection, end_after: None }
+        Sent { body, rest: web::Bytes::new(), connection, end_after: None, held: None }
+    }
+
+    /// Count this answer's bytes in `held` until they are handed over.
+    fn holding(mut self, held: &Arc<AtomicUsize>) -> Sent<B>
+    where
+        B: MessageBody,
+    {
+        if let BodySize::Sized(size) = self.body.size() {
+            let size = usize::try_from(size).unwrap_or(usize::MAX);
+            held.fetch_add(size, Ordering::Relaxed);
+            self.held = Some((Arc::clone(held), size));
+        }
+        self
+    }
+
+    /// `bytes` more of the answer were handed over (or it was let go).
+    fn handed(&mut self, bytes: usize) {
+        if let Some((held, left)) = &mut self.held {
+            let gone = bytes.min(*left);
+            *left -= gone;
+            held.fetch_sub(gone, Ordering::Relaxed);
+        }
     }
 
     fn then_end(mut self, after: Option<Duration>) -> Sent<B> {
@@ -823,6 +906,7 @@ impl<B> Sent<B> {
 impl<B> Drop for Sent<B> {
     fn drop(&mut self) {
         self.taken();
+        self.handed(usize::MAX);
     }
 }
 
@@ -846,6 +930,7 @@ impl<B: MessageBody + Unpin> MessageBody for Sent<B> {
             }
         }
         let piece = this.rest.split_to(this.rest.len().min(PIECE));
+        this.handed(piece.len());
         Poll::Ready(Some(Ok(piece)))
     }
 }
@@ -1131,6 +1216,43 @@ pub fn routes(config: &mut web::ServiceConfig) {
 
 async fn own_numbers(steady: web::Data<Steady>) -> HttpResponse {
     HttpResponse::Ok().json(serde_json::json!({ "metrics": steady.metrics(), "answer_times_kept": steady.kept }))
+}
+
+// ------------------------------------------------- the state view (ST-4)
+
+/// wickd's own answer times, by kind, and each worker's lateness.
+pub static ANSWER_TIMES: Table = Table {
+    id: "answer-times",
+    plain: "How fast wickd answered",
+    expert: "answer times by route group",
+    row: "one kind of answer, with its newest times",
+    columns: &[
+        Column { key: "kind", plain: "Kind", expert: "route group", shown: Shown::Open },
+        Column { key: "kept", plain: "Times kept", expert: "samples", shown: Shown::Open },
+        Column { key: "usual", plain: "Usual", expert: "p50", shown: Shown::Open },
+    ],
+    held: Held::Memory,
+    cap: Cap::Parameter(&crate::config::ANSWER_TIMES_KEPT),
+    steps: &[Touch { at: At::Request, writes: true, function: "Steady::record" }],
+    source: file!(),
+};
+
+impl Steady {
+    /// The answer-times table, each history counted under its lock, with
+    /// at most `rows` rows.
+    pub fn answer_times_state(&self, rows: usize) -> (Counted, Vec<StateRow>) {
+        let sample = std::mem::size_of::<wick_core::history::Sample>();
+        let held: Vec<(Kind, usize, Summary)> = KINDS.iter().map(|k| (*k, self.history(*k).samples().count(), self.summary(*k))).collect();
+        let samples: usize = held.iter().map(|(_, n, _)| n).sum::<usize>() + lock(&self.waits).samples().count();
+        let mut counted = Counted::new(&ANSWER_TIMES, KINDS.len() + 1, samples * sample);
+        counted.fullest = Some((KINDS.len() + 1) * self.kept * sample);
+        counted.cap_in_use = i64::try_from(self.kept).ok();
+        let shown = held
+            .into_iter()
+            .take(rows)
+            .map(|(k, n, s)| StateRow::new().cell("kind", k.plain()).cell("kept", n.to_string()).cell("usual", ms(s.p50)));
+        (counted, shown.collect())
+    }
 }
 
 #[cfg(test)]

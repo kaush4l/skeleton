@@ -98,11 +98,13 @@ bits for the street, 10 for houses, so 1024 addresses, from `192.168.8.0` to
    network now**: **Router's address** `10.77.0.1`, **Network** `10.77.0.0/24`,
    **Room for** `253 devices`. That is 256 - 2 (network and broadcast) - 1 (the
    router).
+   <!-- lab: home-network -->
 2. Scroll to **Other networks on this router**. The address plan lists every block in
    use: `100.64.0.10/32` (Tailscale), three Docker bridges (`172.17.0.0/16`,
    `172.18.0.0/16`, `172.19.0.0/16`) and `192.168.8.0/22` (the uplink). It says: "No
    home network may share a single address with any of these, nor with
    100.64.0.0/10 (Tailscale and carrier-grade NAT)."
+   <!-- lab: home-network -->
 3. In the form, change **Router address and network size** to `192.168.9.1/24` and
    press **Check and show the plan**. Nothing is planned. The problem says
    "192.168.9.0/24 (the home network) overlaps 192.168.8.0/22 used by the uplink
@@ -111,24 +113,31 @@ bits for the street, 10 for houses, so 1024 addresses, from `192.168.8.0` to
    second problem comes with it: "The address pool gives fixed addresses outside
    192.168.9.0/24: 10.77.0.150". The printer's fixed address would be left outside
    the new network. You will see that second problem in the next two steps too.
+   <!-- lab: home-network | address=192.168.9.1/24 -->
 4. Try `100.64.5.1/24`. Two problems about the address itself: it "is not a private
    address", and it overlaps the shared address space "which Tailscale also uses for
    its devices". (And the printer's problem again: three in all.)
+   <!-- lab: home-network | address=100.64.5.1/24 -->
 5. Try `8.8.8.1/24`: "8.8.8.1 is not a private address. A home network uses
    10.0.0.0/8, 172.16.0.0/12 or 192.168.0.0/16 (RFC 1918), so it never hides a real
    place on the internet." (And the printer's problem: two in all.)
+   <!-- lab: home-network | address=8.8.8.1/24 -->
 6. Now leave the main address alone and add an other home network: under **Other
    networks** type `guest 10.78.0.1/24`. The plan's step is "Make the network guest
    on br-guest with the router at 10.78.0.1/24", and **You will notice** says "A new
    network br-guest (10.78.0.0/24) appears, with nothing in it yet". Then try
    `guest 10.77.0.129/25`: refused, because "guest (10.77.0.128/25) overlaps the
    main home network 10.77.0.0/24".
+   <!-- lab: home-network | networks=guest 10.78.0.1/24 -->
+   <!-- lab: home-network | networks=guest 10.77.0.129/25 -->
 7. Open **Devices** (<http://127.0.0.1:8199/c/devices>). The phone `pixel-9` has the
    hardware address `02:00:00:00:00:0d` with a **private** badge: its first byte,
    `02`, is `00000010` in bits, and that second-lowest bit is on.
+   <!-- lab: devices -->
 8. Open **Road map** (<http://127.0.0.1:8199/c/road-map>) and look at **Table
    local**: `10.77.0.1` is marked `local` (the router's own) and `10.77.0.255` is
    marked `broadcast`.
+   <!-- lab: road-map -->
 
 ## Look at the code
 

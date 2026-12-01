@@ -85,8 +85,9 @@ pub use catalogue::{
     OISD_SMALL_URL, PHISHING_ARMY_URL, STEVENBLACK_URL,
 };
 
-use crate::net::{Cidr, DomainName, Mac};
+use crate::net::{DomainName, Mac};
 use crate::programs::dnsmasq_log::TurnedAway;
+use crate::programs::fetch_pin;
 use crate::programs::stat::age_words;
 
 pub const ABOUT: wick_core::About = wick_core::About {
@@ -349,23 +350,15 @@ impl OwnList {
     /// Where to fetch it from (round-5 SEC-15): the first address its name
     /// had when the router looked, as curl's `--resolve` pins it, so the
     /// check and the fetch see the same address. Refused (and why) when any
-    /// answer is not on the internet, is the router's own, or is on a home
-    /// network: a site's name can point anywhere (127.0.0.1.nip.io).
-    pub fn pinned(&self, addresses: &[IpAddr], router: &[IpAddr], inside: &[Cidr]) -> Result<String, String> {
-        let first = addresses.first().ok_or_else(|| format!("{} has no address the router could find.", self.host()))?;
-        for address in addresses {
-            let home = inside.iter().find(|n| n.contains(*address)).map(|n| format!(" (a home network, {}/{})", n.address, n.prefix));
-            let why = home.or_else(|| router.contains(address).then(|| " (the router's own)".to_string()));
-            if let Some(why) = why.or_else(|| (!on_the_internet(*address)).then(|| " (not on the internet)".to_string())) {
-                return Err(format!(
-                    "{} points at {address}{why}: lists are fetched from the internet only, never from the router or a device at home.",
-                    self.host()
-                ));
-            }
-        }
-        Ok(match first {
-            IpAddr::V4(v4) => format!("{}:443:{v4}", self.host()),
-            IpAddr::V6(v6) => format!("{}:443:[{v6}]", self.host()),
+    /// answer is near the router ([`fetch_pin::Near`]): a site's name can
+    /// point anywhere (127.0.0.1.nip.io).
+    pub fn pinned(&self, addresses: &[IpAddr], near: &fetch_pin::Near) -> Result<String, String> {
+        near.pin(self.host(), fetch_pin::HTTPS_PORT, addresses, |_| true).map_err(|refused| match refused {
+            fetch_pin::Refused::NoAnswer => format!("{} has no address the router could find.", self.host()),
+            fetch_pin::Refused::Near { address, why } => format!(
+                "{} points at {address} ({why}): lists are fetched from the internet only, never from the router or a device at home.",
+                self.host()
+            ),
         })
     }
 
@@ -935,22 +928,6 @@ fn group_address(address: std::net::IpAddr) -> bool {
     match address {
         std::net::IpAddr::V4(v4) => v4.is_broadcast() || v4.is_multicast(),
         std::net::IpAddr::V6(v6) => v6.is_multicast(),
-    }
-}
-
-/// Is this address one a site on the internet may have? Not private,
-/// shared (100.64.0.0/10), loopback, link-local, unspecified, broadcast,
-/// multicast or reserved (IPv4); for IPv6 only global unicast, 2000::/3
-/// (so no ULA, link-local, loopback or IPv4-mapped address).
-fn on_the_internet(address: IpAddr) -> bool {
-    match address {
-        IpAddr::V4(v4) => {
-            let [first, second, ..] = v4.octets();
-            let shared = first == 100 && (64..128).contains(&second);
-            let special = v4.is_private() || v4.is_loopback() || v4.is_link_local() || v4.is_unspecified() || v4.is_broadcast();
-            !(special || v4.is_multicast() || shared || first == 0 || first >= 240)
-        }
-        IpAddr::V6(v6) => (v6.segments()[0] & 0xe000) == 0x2000,
     }
 }
 

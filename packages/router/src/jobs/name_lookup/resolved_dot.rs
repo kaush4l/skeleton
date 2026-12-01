@@ -220,7 +220,10 @@ impl Way<NameLookup> for ResolvedDot {
         problems
     }
 
-    fn plan(&self, _old: &Settings, new: &Settings, _own: &Own, _seen: &Seen, facts: &Facts) -> Plan {
+    fn plan(&self, old: &Settings, new: &Settings, _own: &Own, _seen: &Seen, facts: &Facts) -> Plan {
+        if common::nothing_asked(old, new, &facts.dnsmasq) {
+            return Plan::empty();
+        }
         let mut steps = Vec::new();
         let file = resolved_text(&new.servers, new.dnssec);
         let anchors = new.dnssec.then(anchors_text);

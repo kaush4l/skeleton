@@ -342,7 +342,11 @@ the copy holds every secret (Wi-Fi passwords, the PPPoE login, tokens),
 sealed with the passphrase given, so whoever knows that passphrase reads
 them all. An agent may propose one, but it waits for your approval (with
 your password asked again), and the approval names the agent: approve only
-if you want that agent to be able to read every secret. `install -d -m 700` makes each folder readable
+if you want that agent to be able to read every secret. The step's notice says both halves:
+nothing anyone uses changes (no device is cut off), but the copy holds every secret, which is why
+it is high impact. The other backup actions are low impact, and an agent may run them by itself:
+a plain copy (no secrets), adding a pasted copy, opening, closing, restoring (it only leaves
+settings waiting, each for its job's own plan, which that job rates) and forgetting. `install -d -m 700` makes each folder readable
 by wickd's user only (GNU `install` sets the mode whether or not the folder
 was there). Undo removes the sealed copy and both staging files again (the
 applier first puts back the files the step removed, so undo removes them
@@ -370,7 +374,9 @@ install -d -m 700 /var/lib/wick/backups
 write /var/lib/wick/backups/<name>.json.asc
 ```
 
-Undo removes it.
+Undo removes it. Text that is not a backup gets one problem under the box, saying what is
+wrong with it (a sealed copy starts with `-----BEGIN PGP MESSAGE-----`, a plain one with `{`);
+an empty box is asked for the whole text of the backup.
 
 ### Open a backup (low impact)
 

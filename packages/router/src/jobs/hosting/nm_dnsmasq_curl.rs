@@ -15,15 +15,19 @@
 //! **The public name.** An update is one HTTPS request to the provider. The
 //! token must never be on a command line (other users of the router could
 //! read `/proc/<pid>/cmdline`), so the plan writes a curl configuration file
-//! of mode 0600, `/etc/wick-hosting/ddns.curl`, holding the address (and,
-//! for deSEC, the user and token), and runs
+//! of mode 0600, `/etc/wick-hosting/ddns.curl`, holding the address and,
+//! for every provider but DuckDNS, `user = "<user>:<token>"` (DuckDNS takes
+//! the token in the address), and runs
 //!
 //! ```text
-//! curl --disable --config /etc/wick-hosting/ddns.curl --proto =https --tlsv1.2 --fail --silent --show-error --max-time <s> --create-dirs --output /var/lib/wick-hosting/ddns-answer.txt --write-out '%output{/var/lib/wick-hosting/ddns-status.txt}%{http_code}'
+//! curl --disable --config /etc/wick-hosting/ddns.curl --proto =https --tlsv1.2 --ipv4 --resolve <server>:<port>:<address> --fail-with-body --silent --show-error --max-time <s> --create-dirs --output /var/lib/wick-hosting/ddns-answer.txt --write-out '%output{/var/lib/wick-hosting/ddns-status.txt}%{http_code}'
 //! ```
 //!
-//! `--disable` first, so no other curl configuration is read; `--proto
-//! =https`, so nothing but HTTPS with its certificate checked. An option in
+//! (the IPv6 record's request: `ddns6.curl`, `--ipv6`, `ddns6-answer.txt`,
+//! `ddns6-status.txt`). `--disable` first, so no other curl configuration
+//! is read; `--proto =https`, so nothing but HTTPS with its certificate
+//! checked; `--resolve`, so the token goes only to the update server's
+//! address the last look found and checked (round-6 K-85). An option in
 //! the file beats the command line (an `output` line would send the answer
 //! anywhere root may write), so the root helper writes only the lines this
 //! way writes (`programs::curl::ddns_file_problem`), and the file lives in root's own
@@ -46,10 +50,11 @@ use wick_core::{Allow, Answer, Answers, Change, Command, Look, Need, Plan, Probl
 
 use super::provider::{read_answer, Family, Next, Provider};
 use super::{duckdns_label, parse_service, Answered, Hosting, Seen, Service, Settings, UPDATE_SECONDS, WAIT_AFTER_TROUBLE};
-use crate::net::DomainName;
+use crate::net::{Cidr, DomainName};
 use crate::programs::curl::{CONFIG_HEADER, USER_AGENT};
 use crate::programs::dnsmasq::{self, SharedHome};
-use crate::programs::{date, hostapd, hostname, ip, iw, nft, nmcli, stat};
+use crate::programs::fetch_pin::{self, Near, Refused};
+use crate::programs::{date, hostapd, hostname, ip, iw, nft, nmcli, resolvectl, stat};
 
 /// This job's file in wick's shared hosts folder.
 const HOSTS_FILE: &str = "/etc/wick/dnsmasq/hosts.d/hosting";
@@ -74,9 +79,17 @@ const ANSWER6: &str = "/var/lib/wick-hosting/ddns6-answer.txt";
 const STATUS: &str = "/var/lib/wick-hosting/ddns-status.txt";
 const STATUS6: &str = "/var/lib/wick-hosting/ddns6-status.txt";
 
-/// One update, word by word (`?` is the time limit): only the curl file,
-/// HTTPS with TLS 1.2 or newer, one address family, the body of an error
-/// kept (`--fail-with-body`) so its answer word can be read.
+/// Where a request's words hold the pin, `<server>:443:<address>`: the
+/// address the update server's name had at the last look, checked
+/// (round-6 K-85), so the token goes nowhere else.
+const PIN: &str = "?";
+/// Where they hold the time limit.
+const SECONDS: &str = "?";
+
+/// One update, word by word: only the curl file, HTTPS with TLS 1.2 or
+/// newer, one address family, the server's checked address
+/// ([`PIN`]), the body of an error kept (`--fail-with-body`) so its
+/// answer word can be read.
 const CURL_V4: &[&str] = &[
     "--disable",
     "--config",
@@ -85,11 +98,13 @@ const CURL_V4: &[&str] = &[
     "=https",
     "--tlsv1.2",
     "--ipv4",
+    "--resolve",
+    PIN,
     "--fail-with-body",
     "--silent",
     "--show-error",
     "--max-time",
-    "?",
+    SECONDS,
     "--create-dirs",
     "--output",
     ANSWER,
@@ -104,11 +119,13 @@ const CURL_V6: &[&str] = &[
     "=https",
     "--tlsv1.2",
     "--ipv6",
+    "--resolve",
+    PIN,
     "--fail-with-body",
     "--silent",
     "--show-error",
     "--max-time",
-    "?",
+    SECONDS,
     "--create-dirs",
     "--output",
     ANSWER6,
@@ -134,7 +151,7 @@ const DOORS_FILE: &str = nft::DOORS.file;
 /// (`gatekeeper/nftables.rs`, the `input` chain): read from the running
 /// rules, a machine fact (A23), to know whether anything on the router can
 /// answer the IPv6 record (round-5 NET-23).
-const ROUTER_DOOR: &str = "a door you opened";
+const ROUTER_DOOR: &str = crate::firewall::OPENED_DOOR;
 
 pub const WAY: WayAbout = WayAbout {
     job: "hosting",
@@ -147,6 +164,7 @@ pub const WAY: WayAbout = WayAbout {
         ip::READ_ADDRESSES,
         ip::READ_ROUTES_V4,
         iw::READ_DEVICES,
+        resolvectl::READ_QUERY,
         dnsmasq::READ_DROP_IN,
         Allow::File { path: NAME_LOOKUP_HOSTS },
         Allow::File { path: NAME_LOOKUP_DROP_IN },
@@ -231,6 +249,15 @@ pub struct Facts {
     /// The doors the owner opened on the router itself, while wick's guard
     /// runs (`None`: it does not, so nothing of wick's turns knocks away).
     pub router_doors: Option<usize>,
+    /// Each update server's name, and the addresses it had when the router
+    /// looked (round-6 K-85).
+    pub servers: Vec<(String, Vec<IpAddr>)>,
+    /// The public name's addresses: the home's own public address, once
+    /// the provider keeps it, which no token is sent to.
+    pub public: Vec<IpAddr>,
+    /// Every address on the router's interfaces, and every network they are on.
+    pub router_addresses: Vec<IpAddr>,
+    pub near_networks: Vec<Cidr>,
 }
 
 impl Way<Hosting> for NmDnsmasqCurl {
@@ -241,8 +268,9 @@ impl Way<Hosting> for NmDnsmasqCurl {
         WAY
     }
 
-    fn looks(&self, _settings: &Settings, own: &Own, _seen: &Seen, _facts: &Facts) -> Vec<Look> {
+    fn looks(&self, settings: &Settings, own: &Own, _seen: &Seen, _facts: &Facts) -> Vec<Look> {
         let mut looks = dnsmasq::shared_home_looks(own.profile());
+        looks.extend(names_to_look_up(settings).iter().map(|name| resolvectl::query(name)));
         looks.extend(
             [
                 HOSTS_FILE,
@@ -265,7 +293,7 @@ impl Way<Hosting> for NmDnsmasqCurl {
         looks
     }
 
-    fn see(&self, _settings: &Settings, own: &Own, answers: &Answers) -> (Seen, Facts) {
+    fn see(&self, settings: &Settings, own: &Own, answers: &Answers) -> (Seen, Facts) {
         let home = dnsmasq::see_shared_home(answers, own.profile());
         let mut seen = Seen {
             source: format!("wick's dnsmasq folder, name lookup's files, ip and the provider's last answer (profile {})", own.profile()),
@@ -303,7 +331,9 @@ impl Way<Hosting> for NmDnsmasqCurl {
             let opened = doors.filter(|r| r.comment.as_deref().is_some_and(|c| c.starts_with(ROUTER_DOOR))).count();
             crate::firewall::guards_inbound(&rules).then_some(opened)
         });
-        (seen, Facts { home, hosts, configs, domain, router_doors })
+        let mut facts = Facts { home, hosts, configs, domain, router_doors, ..Facts::default() };
+        see_servers(settings, answers, &mut seen, &mut facts);
+        (seen, facts)
     }
 
     fn in_use(&self, _seen: &Seen, facts: &Facts) -> bool {
@@ -327,6 +357,7 @@ impl Way<Hosting> for NmDnsmasqCurl {
             ));
         }
         problems.extend(stop_problems(new, seen, facts));
+        problems.extend(server_problems(new, facts));
         if !new.services.is_empty() {
             problems.extend(facts.home.problem().map(Problem::general));
         }
@@ -345,7 +376,7 @@ impl Way<Hosting> for NmDnsmasqCurl {
         }
         for (index, request) in REQUESTS.iter().enumerate() {
             let on_machine = facts.configs.get(index).and_then(Option::as_deref);
-            steps.extend(update_step(new, *request, on_machine));
+            steps.extend(update_step(new, *request, on_machine, pin(new, request.0, facts).ok()));
         }
         Plan::new(steps)
     }
@@ -394,12 +425,15 @@ fn stop_problems(new: &Settings, seen: &Seen, facts: &Facts) -> Vec<Problem> {
 /// request run then, or when the owner asks; the file removed when the
 /// record is no longer kept. Every provider kind shares this step; only
 /// [`config_text`] differs.
-fn update_step(new: &Settings, request: (Family, &str, &[&str], &str), on_machine: Option<&str>) -> Option<Step> {
+fn update_step(new: &Settings, request: (Family, &str, &[&str], &str), on_machine: Option<&str>, pin: Option<String>) -> Option<Step> {
     let (family, config_path, words, _) = request;
     let (Some(config), Some(token)) = (config_text(new, family), &new.token) else {
         let forget = Step::new(format!("Forget the public name's {}: remove the provider's token from the router", family.record()));
         return on_machine.map(|_| forget.run(Command::remove_file(config_path)));
     };
+    // Nothing is written or sent before the server's name was looked up
+    // and checked (K-85): the next Apply after a look sends it.
+    let pin = pin?;
     let config_changes = on_machine != Some(config.as_str());
     if !config_changes && !new.update_now {
         return None;
@@ -412,7 +446,12 @@ fn update_step(new: &Settings, request: (Family, &str, &[&str], &str), on_machin
         step = step.run(Command::write_file(config_path, config).hiding(token.reveal()));
     }
     let seconds = new.tuning.get(&UPDATE_SECONDS).to_string();
-    let args: Vec<String> = words.iter().map(|w| if *w == "?" { seconds.clone() } else { w.to_string() }).collect();
+    let mut args: Vec<String> = words.iter().map(|w| w.to_string()).collect();
+    for (after, value) in [("--resolve", pin), ("--max-time", seconds)] {
+        if let Some(at) = args.iter().position(|w| w == after) {
+            args[at + 1] = value;
+        }
+    }
     Some(step.run(Command::program_with("curl", args)).notice(
         "The provider learns your home's internet address and publishes it under your name. Undo cannot take that back: the name keeps pointing here until the next update.",
     ))
@@ -494,6 +533,15 @@ fn read_services(text: &str) -> Vec<Service> {
 /// is a checked type without quotes, backslashes, spaces or new lines.
 /// `None`: no such request (no provider, no token, or no IPv6 record).
 fn config_text(s: &Settings, family: Family) -> Option<String> {
+    let (url, user) = request(s, family)?;
+    let token = s.token.as_ref()?.reveal();
+    let user = user.map(|u| format!("user = \"{u}:{token}\"\n")).unwrap_or_default();
+    Some(format!("{CONFIG_HEADER}\nurl = \"{url}\"\n{user}user-agent = \"{USER_AGENT}\"\n"))
+}
+
+/// One record's request: the address it goes to, and the user name it is
+/// sent with (the token is its password). `None`: no such request.
+fn request(s: &Settings, family: Family) -> Option<(String, Option<String>)> {
     let name = s.public_name.as_ref()?;
     let token = s.token.as_ref()?.reveal();
     let user = s.user_name.as_ref().map(|u| u.as_str().to_string());
@@ -513,8 +561,94 @@ fn config_text(s: &Settings, family: Family) -> Option<String> {
         (Provider::Dyndns2, _) => (format!("https://{}/nic/update?hostname={name}", s.update_server.as_ref()?), Some(user?)),
         (Provider::Custom, _) => (s.update_address.as_ref()?.for_name(name), Some(user?)),
     };
-    let user = user.map(|u| format!("user = \"{u}:{token}\"\n")).unwrap_or_default();
-    Some(format!("{CONFIG_HEADER}\nurl = \"{url}\"\n{user}user-agent = \"{USER_AGENT}\"\n"))
+    Some((url, user))
+}
+
+/// The update server of one record's request, and its port: the name in
+/// the address after `https://` (443 unless the owner's address says).
+fn server(s: &Settings, family: Family) -> Option<(String, u16)> {
+    let (url, _) = request(s, family)?;
+    let rest = url.strip_prefix("https://")?;
+    let place = &rest[..rest.find(['/', '?']).unwrap_or(rest.len())];
+    match place.split_once(':') {
+        Some((host, port)) => Some((host.to_string(), crate::net::parse_port(port).ok()?)),
+        None => Some((place.to_string(), fetch_pin::HTTPS_PORT)),
+    }
+}
+
+/// The names the look asks the router's resolver for: each request's
+/// update server, and the public name (the home's own public address).
+fn names_to_look_up(s: &Settings) -> Vec<String> {
+    let mut names: Vec<String> = [Family::V4, Family::V6].into_iter().filter_map(|f| server(s, f)).map(|(host, _)| host).collect();
+    names.extend(s.public_name.as_ref().filter(|_| !names.is_empty()).map(DomainName::to_string));
+    names.dedup();
+    names
+}
+
+/// What the look found for the update servers (round-6 K-85): their
+/// addresses, the public name's, and the router's own addresses and
+/// networks. A server whose name had no answer is said on the page.
+fn see_servers(s: &Settings, answers: &Answers, seen: &mut Seen, facts: &mut Facts) {
+    let found = |name: &str| answers.text(&resolvectl::query(name)).map(resolvectl::parse_query).unwrap_or_default();
+    for name in names_to_look_up(s) {
+        if s.public_name.as_ref().is_some_and(|p| p.as_str() == name) {
+            facts.public = found(&name);
+            continue;
+        }
+        let addresses = found(&name);
+        if addresses.is_empty() {
+            seen.notes.push(format!(
+                "The update server {name} has no address the router could find, so no update is sent to it until it has one."
+            ));
+        }
+        facts.servers.push((name, addresses));
+    }
+    let interfaces = answers.text(&ip::addresses()).and_then(|t| ip::parse_interfaces(t).ok()).unwrap_or_default();
+    facts.router_addresses = fetch_pin::addresses_of(&interfaces);
+    facts.near_networks = fetch_pin::networks_of(&interfaces);
+}
+
+/// curl's `--resolve` pin for one record's request: the update server's
+/// address of that family from the last look, once every answer is
+/// checked; why not, when the name was not looked up, had no answer of
+/// that family, or points near the router.
+fn pin(s: &Settings, family: Family, facts: &Facts) -> Result<String, Refused> {
+    let (host, port) = server(s, family).ok_or(Refused::NoAnswer)?;
+    let answers = facts.servers.iter().find(|(name, _)| *name == host).map(|(_, a)| a.as_slice()).unwrap_or_default();
+    let near = Near { router: &facts.router_addresses, networks: &facts.near_networks, public: &facts.public };
+    let fits = match family {
+        Family::V4 => IpAddr::is_ipv4,
+        Family::V6 => IpAddr::is_ipv6,
+    };
+    near.pin(&host, port, answers, fits)
+}
+
+/// An update server whose name points near the router is refused at its
+/// field (round-6 K-85): the provider's token would go there. So is an
+/// own update address whose server is not in small letters: the pin names
+/// the server as it is written, and must match the address curl asks.
+fn server_problems(s: &Settings, facts: &Facts) -> Vec<Problem> {
+    let field = match s.provider {
+        Provider::Dyndns2 => "update_server",
+        Provider::Custom => "update_address",
+        _ => "provider",
+    };
+    let mut problems = Vec::new();
+    for family in [Family::V4, Family::V6] {
+        let Some((host, _)) = server(s, family) else { continue };
+        if host != host.to_ascii_lowercase() {
+            problems.push(Problem::about(
+                field,
+                format!("Write the update server {host} in small letters: the router checks and pins the name as written."),
+            ));
+        } else if let Err(Refused::Near { address, why }) = pin(s, family, facts) {
+            problems.push(Problem::about(field, format!(
+                "The update server {host} points at {address} ({why}): the provider's token is sent only to an address on the internet, never to the router or a device at home."
+            )));
+        }
+    }
+    problems.dedup();
+    problems
 }
 
 #[cfg(test)]
@@ -600,8 +734,9 @@ mod tests {
 
     #[test]
     fn the_token_goes_into_a_private_file_and_never_onto_the_command_line_or_the_page() {
-        let concept = folders_on();
-        let proposal = propose(&concept, &[("provider", "duckdns"), ("public_name", "myhome.duckdns.org"), ("token", TOKEN)]);
+        let typed = [("provider", "duckdns"), ("public_name", "myhome.duckdns.org"), ("token", TOKEN)];
+        let concept = saved_then_looked(&Simulated::new(), &typed, &servers());
+        let proposal = propose(&concept, &typed);
         assert!(proposal.is_ready(), "{:?}", proposal.problems());
         let step = &proposal.plan().steps[0];
         let write = &step.commands[0];
@@ -610,7 +745,7 @@ mod tests {
         let curl = step.commands[1].shown();
         assert_eq!(
             curl,
-            "curl --disable --config /etc/wick-hosting/ddns.curl --proto =https --tlsv1.2 --ipv4 --fail-with-body --silent --show-error --max-time 15 --create-dirs --output /var/lib/wick-hosting/ddns-answer.txt --write-out '%output{/var/lib/wick-hosting/ddns-status.txt}%{http_code}'"
+            "curl --disable --config /etc/wick-hosting/ddns.curl --proto =https --tlsv1.2 --ipv4 --resolve www.duckdns.org:443:192.0.2.11 --fail-with-body --silent --show-error --max-time 15 --create-dirs --output /var/lib/wick-hosting/ddns-answer.txt --write-out '%output{/var/lib/wick-hosting/ddns-status.txt}%{http_code}'"
         );
         for shown in step.commands.iter().map(|c| format!("{} {c:?} {}", c.shown(), c.short())) {
             assert!(!shown.contains(TOKEN));
@@ -666,7 +801,7 @@ mod tests {
     #[test]
     fn an_ipv6_record_is_a_second_request_over_ipv6() {
         let typed = [("provider", "desec"), ("public_name", "myhome.dedyn.io"), ("token", TOKEN), ("ipv6_record", "on")];
-        let proposal = propose(&on(&Simulated::new(), &[]), &typed);
+        let proposal = planned(&Simulated::new(), &typed, &[]);
         assert!(proposal.is_ready(), "{:?}", proposal.problems());
         assert_eq!(proposal.plan().steps.len(), 2);
         let all = shown(&proposal);
@@ -700,13 +835,13 @@ mod tests {
     #[test]
     fn an_ipv6_record_is_refused_while_the_guard_opens_no_door_on_the_router() {
         let typed = [("provider", "desec"), ("public_name", "myhome.dedyn.io"), ("token", TOKEN), ("ipv6_record", "on")];
-        let closed = propose(&on(&Simulated::new(), &[(nft::ruleset(), guarded_with(&["strangers: closed"]))]), &typed);
+        let closed = planned(&Simulated::new(), &typed, &[(nft::ruleset(), guarded_with(&["strangers: closed"]))]);
         let says: Vec<&str> = closed.problems().iter().map(|p| p.says.as_str()).collect();
         assert!(says.iter().any(|s| s.contains("router's own IPv6 address") && s.contains("no door")), "{says:?}");
         let open = [(nft::ruleset(), guarded_with(&["a door you opened: tcp 443", "strangers: closed"]))];
-        let proposal = propose(&on(&Simulated::new(), &open), &typed);
+        let proposal = planned(&Simulated::new(), &typed, &open);
         assert!(proposal.is_ready(), "{:?}", proposal.problems());
-        let v4_only = propose(&on(&Simulated::new(), &[(nft::ruleset(), guarded_with(&[]))]), &typed[..3]);
+        let v4_only = planned(&Simulated::new(), &typed[..3], &[(nft::ruleset(), guarded_with(&[]))]);
         assert!(v4_only.is_ready(), "the IPv4 record needs no door on the router: {:?}", v4_only.problems());
     }
 
@@ -720,7 +855,7 @@ mod tests {
     /// F-20: a dyndns2 server, its user name and the token as the password.
     #[test]
     fn a_dyndns2_server_is_asked_at_nic_update_with_the_token_as_the_password() {
-        let proposal = propose(&on(&Simulated::new(), &[]), &DYNDNS2);
+        let proposal = planned(&Simulated::new(), &DYNDNS2, &[]);
         assert!(proposal.is_ready(), "{:?}", proposal.problems());
         let all = shown(&proposal);
         assert!(all.contains("url = \"https://dynupdate.no-ip.com/nic/update?hostname=myhome.example.net\"\nuser = \"me@example.net:(hidden)\"\nuser-agent = \"wick-router-hosting/1\""), "{all}");
@@ -740,7 +875,7 @@ mod tests {
             ("public_name", "myhome.example.net"),
             ("token", TOKEN),
         ];
-        let proposal = propose(&on(&Simulated::new(), &[]), &typed);
+        let proposal = planned(&Simulated::new(), &typed, &[]);
         assert!(proposal.is_ready(), "{:?}", proposal.problems());
         assert!(shown(&proposal).contains("url = \"https://dyn.example.net/update?host=myhome.example.net\"\nuser = \"me:(hidden)\""));
         let mut leaking = typed;
@@ -769,7 +904,7 @@ mod tests {
         ];
         let mut files = 0;
         for typed in typed {
-            let proposal = propose(&on(&Simulated::new(), &[]), typed);
+            let proposal = planned(&Simulated::new(), typed, &[]);
             assert!(proposal.is_ready(), "{typed:?}: {:?}", proposal.problems());
             for command in proposal.plan().steps.iter().flat_map(|s| s.commands.iter()) {
                 if let Command::WriteFile { path, content, .. } = command {
@@ -786,22 +921,102 @@ mod tests {
         assert!(CONFIG.starts_with(crate::programs::curl::DDNS_FOLDER) && CONFIG6.starts_with(crate::programs::curl::DDNS_FOLDER));
     }
 
+    /// resolvectl's answer for each name (synthetic), as the board prints it.
+    fn resolving(names: &[(&str, &str)]) -> Vec<(Look, Answer)> {
+        let line = |name: &str, address: &str| format!("{name}: {address}                      -- link: wlx020000000a90\n");
+        names.iter().map(|(name, address)| (crate::programs::resolvectl::query(name), Answer::Text(line(name, address)))).collect()
+    }
+
+    /// The settings these typed values make, saved, then one more look
+    /// with these answers: the page as it is at the next Apply.
+    fn saved_then_looked(board: &Simulated, typed: &[(&str, &str)], extra: &[(Look, Answer)]) -> Concept {
+        let first = propose(&on(board, &[]), typed);
+        let mut concept = on(board, extra);
+        assert!(concept.load(first.settings()).is_ok(), "{:?}", first.problems());
+        concept.look(&mut |way: &WayAbout, look: &Look| match extra.iter().find(|(l, _)| l == look) {
+            Some((_, answer)) => answer.clone(),
+            None if look == &Look::file(dnsmasq::DROP_IN) => Answer::Text(dnsmasq::drop_in()),
+            None => board.look(way, look),
+        });
+        concept
+    }
+
+    /// Every update server's name, answered (synthetic), as the look after
+    /// a save asks it.
+    fn servers() -> Vec<(Look, Answer)> {
+        resolving(&[
+            ("dynupdate.no-ip.com", "192.0.2.10"),
+            ("www.duckdns.org", "192.0.2.11"),
+            ("update.dedyn.io", "192.0.2.12"),
+            ("update6.dedyn.io", "2001:db8::12"),
+            ("dyn.example.net", "192.0.2.13"),
+        ])
+    }
+
+    /// The proposal these typed values make at the Apply after they were
+    /// saved and their update servers looked up (K-85).
+    fn planned(board: &Simulated, typed: &[(&str, &str)], extra: &[(Look, Answer)]) -> Proposal {
+        let extra: Vec<(Look, Answer)> = extra.iter().cloned().chain(servers()).collect();
+        propose(&saved_then_looked(board, typed, &extra), typed)
+    }
+
+    /// K-85: the update server's name is looked up first, and the token
+    /// goes only to an address on the internet, pinned with `--resolve`:
+    /// never the router, a network it is on, or the home's own public
+    /// address (the public name's).
+    #[test]
+    fn the_token_goes_only_to_an_update_server_on_the_internet_pinned_there() {
+        let names = resolving(&[
+            ("dynupdate.no-ip.com", "192.0.2.10"),
+            ("127.0.0.1.nip.io", "127.0.0.1"),
+            ("myhome.example.net", "198.51.100.7"),
+            ("home.example.net", "198.51.100.7"),
+            ("modem.example.net", "192.168.10.1"),
+        ]);
+        let board = Simulated::new();
+        let first = propose(&on(&board, &names), &DYNDNS2);
+        assert!(first.is_ready() && !shown(&first).contains("curl "), "looked up before the token goes anywhere: {}", shown(&first));
+        let second = propose(&saved_then_looked(&board, &DYNDNS2, &names), &[("update_now", "on")]);
+        assert!(shown(&second).contains(" --resolve dynupdate.no-ip.com:443:192.0.2.10 "), "{}", shown(&second));
+        for server in ["127.0.0.1.nip.io", "home.example.net", "modem.example.net"] {
+            let mut typed = DYNDNS2;
+            typed[1] = ("update_server", server);
+            let refused = propose(&saved_then_looked(&board, &typed, &names), &[("update_now", "on")]);
+            let at_field = refused.problems().iter().any(|p| p.setting.as_deref() == Some("update_server") && p.says.contains(server));
+            assert!(at_field && !refused.is_ready(), "{server}: {:?}\n{}", refused.problems(), shown(&refused));
+        }
+        let mut silent = DYNDNS2;
+        silent[1] = ("update_server", "silent.example.net");
+        let looked = saved_then_looked(&board, &silent, &names);
+        assert!(looked.page().labels().join("\n").contains("silent.example.net has no address the router could find"));
+        assert!(!shown(&propose(&looked, &[("update_now", "on")])).contains("curl "), "a name with no answer gets no token");
+        let custom = [
+            ("provider", "custom"),
+            ("update_address", "https://Dyn.Example.net/update?host={name}"),
+            ("user_name", "me"),
+            ("public_name", "myhome.example.net"),
+            ("token", TOKEN),
+        ];
+        let upper = propose(&on(&board, &[]), &custom);
+        assert!(upper.problems().iter().any(|p| p.setting.as_deref() == Some("update_address") && p.says.contains("small letters")));
+    }
+
     /// F-20: after "badauth" the same request is never sent again; a
     /// changed token sends it.
     #[test]
     fn after_an_answer_that_says_stop_the_same_request_is_not_sent_again() {
         let board = Simulated::new();
-        let first = propose(&on(&board, &[]), &DYNDNS2);
+        let first = planned(&board, &DYNDNS2, &[]);
         let (journal, pending) = (crate::journal::Journal::in_memory(), crate::applier::Pending::nowhere());
         let applied = crate::applier::apply(&board, &journal, &pending, "p-hosting", &WAY, first.plan());
         assert!(applied.is_ok(), "the curl file is written on the board");
         let said = [(Look::file(ANSWER), Answer::Text("badauth\n".into()))];
-        let again = propose(&on(&board, &said), &[&DYNDNS2[..], &[("update_now", "on")]].concat());
+        let again = planned(&board, &[&DYNDNS2[..], &[("update_now", "on")]].concat(), &said);
         assert!(again.problems().iter().any(|p| p.says.contains("said stop (badauth")), "{:?}", again.problems());
         assert!(on(&board, &said).page().labels().join("\n").contains("user name or the token is wrong"));
         let mut fixed = DYNDNS2;
         fixed[4] = ("token", "another-token-1234");
-        assert!(propose(&on(&board, &said), &[&fixed[..], &[("update_now", "on")]].concat()).is_ready());
+        assert!(planned(&board, &[&fixed[..], &[("update_now", "on")]].concat(), &said).is_ready());
     }
 
     /// K-69: a refusal the provider gives by its HTTP status alone (deSEC's
@@ -810,7 +1025,7 @@ mod tests {
     #[test]
     fn a_refusal_by_status_alone_is_not_sent_again() {
         let board = Simulated::new();
-        let first = propose(&on(&board, &[]), &DYNDNS2);
+        let first = planned(&board, &DYNDNS2, &[]);
         let (journal, pending) = (crate::journal::Journal::in_memory(), crate::applier::Pending::nowhere());
         assert!(crate::applier::apply(&board, &journal, &pending, "p-hosting", &WAY, first.plan()).is_ok());
         let curl = first.plan().steps.iter().flat_map(|s| s.commands.iter()).map(Command::shown).find(|c| c.starts_with("curl "));
@@ -822,10 +1037,10 @@ mod tests {
             (Look::file(ANSWER), Answer::Text("{\"detail\": \"Invalid token.\"}\n".into())),
             (Look::file(STATUS), Answer::Text("401".into())),
         ];
-        let again = propose(&on(&board, &said), &[&DYNDNS2[..], &[("update_now", "on")]].concat());
+        let again = planned(&board, &[&DYNDNS2[..], &[("update_now", "on")]].concat(), &said);
         assert!(again.problems().iter().any(|p| p.says.contains("said stop") && p.says.contains("HTTP 401")), "{:?}", again.problems());
         let busy = [(Look::file(ANSWER), Answer::Text("slow down\n".into())), (Look::file(STATUS), Answer::Text("429".into()))];
-        let later = propose(&on(&board, &busy), &[&DYNDNS2[..], &[("update_now", "on")]].concat());
+        let later = planned(&board, &[&DYNDNS2[..], &[("update_now", "on")]].concat(), &busy);
         assert!(later.problems().iter().any(|p| p.says.contains("trouble of its own")), "{:?}", later.problems());
     }
 
@@ -833,7 +1048,7 @@ mod tests {
     #[test]
     fn after_the_providers_trouble_wick_waits_before_it_asks_again() {
         let board = Simulated::new();
-        let first = propose(&on(&board, &[]), &DYNDNS2);
+        let first = planned(&board, &DYNDNS2, &[]);
         let (journal, pending) = (crate::journal::Journal::in_memory(), crate::applier::Pending::nowhere());
         assert!(crate::applier::apply(&board, &journal, &pending, "p-hosting", &WAY, first.plan()).is_ok());
         let answered_at = |at: &str| {
@@ -845,9 +1060,9 @@ mod tests {
         };
         let asking = [&DYNDNS2[..], &[("update_now", "on")]].concat();
         let now = stat::seconds_since_1970("2026-12-01T00:35:58Z").unwrap_or_default();
-        let soon = propose(&on(&board, &answered_at(&(now - 60).to_string())), &asking);
+        let soon = planned(&board, &asking, &answered_at(&(now - 60).to_string()));
         assert!(soon.problems().iter().any(|p| p.says.contains("wick waits 1800 s")), "{:?}", soon.problems());
-        assert!(propose(&on(&board, &answered_at(&(now - 3_600).to_string())), &asking).is_ready());
+        assert!(planned(&board, &asking, &answered_at(&(now - 3_600).to_string())).is_ready());
     }
 
     #[test]
@@ -857,6 +1072,24 @@ mod tests {
         assert!(text.contains("tailscale0, 100.64.0.10"));
         assert!(text.contains("None open, and none could work") && text.contains("Running: tailscale0, 100.64.0.10"));
         assert!(text.contains("the tunnel is the way in") && text.contains("hosting update_now=on"));
+    }
+
+    /// K-82: the command shown at the head of this file is the IPv4
+    /// request's, word for word.
+    #[test]
+    fn the_command_at_the_head_of_this_file_is_the_one_the_plan_runs() {
+        let head = include_str!("nm_dnsmasq_curl.rs").lines().find_map(|l| l.strip_prefix("//! curl ")).unwrap_or_default();
+        let words: Vec<String> = CURL_V4
+            .iter()
+            .zip(std::iter::once(&"").chain(CURL_V4.iter()))
+            .map(|(word, before)| match *before {
+                "--resolve" => "<server>:<port>:<address>".to_string(),
+                "--max-time" => "<s>".to_string(),
+                "--write-out" => format!("'{word}'"),
+                _ => word.to_string(),
+            })
+            .collect();
+        assert_eq!(head, words.join(" "));
     }
 
     #[test]

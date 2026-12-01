@@ -197,8 +197,20 @@ monthly history once. A timetable line asks for it each night. Default: off.
 ### Most device addresses counted
 
 How many addresses each of the four sets holds. A device with several
-addresses takes several places. Unit: addresses. Default 1024, from 16 to
-65536.
+addresses takes several places. When a set is full, a new address there is
+not counted: the set's `update` cannot add it, the packet goes on as before
+(the chain only counts), and the page shows a "full" badge naming the set
+(networking NET-30). Unit: addresses. Default 1024, from 16 to 65536.
+
+### Forget a silent IPv6 address after
+
+Phones and laptops make a new private IPv6 address every day (RFC 8981),
+so the two IPv6 sets forget an address that has sent and received nothing
+for this long, with its count: `flags dynamic, timeout; timeout 24h;`
+(nft(8), "Sets": `timeout` flag and value; each packet's `update` starts the
+time again). Without it, thirty devices would fill 1024 places in about a
+month and IPv6 would stop being counted. The IPv4 sets keep their addresses.
+Unit: hours. Default 24, from 1 to 720.
 
 ### Months of history kept
 
@@ -229,7 +241,8 @@ chain count {
 }
 ```
 
-(and the same for `got4`, `sent6`, `got6`). The chain's policy is accept: it
+(and the same for `got4`; `sent6` and `got6` add `flags dynamic, timeout;
+timeout 24h;`). The chain's policy is accept: it
 never turns traffic away. It runs at `filter + 10`, just after the
 firewall's own chains (the gatekeeper, the guest wall, access rules, all at
 `filter`): a packet one of them dropped is gone, so it is never counted as

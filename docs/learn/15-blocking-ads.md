@@ -127,6 +127,7 @@ Then you write that name on your own **allow** list, and the allow list always w
    `nftset=/video.example/4#inet#wick_access#site_homework_v4,6#inet#wick_access#site_homework_v6`,
    to put every address it finds for `video.example` into that set. Only the phone
    with that hardware address is kept away; everyone else still reaches the site.
+   <!-- lab: access-rules | sites=homework 02:00:00:00:00:0d video.example -->
 
 ## Look at the code
 

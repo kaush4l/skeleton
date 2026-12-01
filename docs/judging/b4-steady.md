@@ -240,3 +240,111 @@ Also done at this stop, from the pages lane's needs 1 and 2: UI-26's rest (the p
 again takes the focus; the handler test asserts it) and BB-L8 in `rows_to_lines` (a list changed
 in both its box and its rows goes on as both; `pages::both_the_plain_box_and_the_rows_changed_go_on_together`,
 seen failing first), commit `74531d2`.
+
+# Part 2, second stop: ST-4
+
+| id | state | the test's name | commit | what changed, in one line |
+|---|---|---|---|---|
+| ST-4 | fixed | `state::every_field_of_wick_and_the_lifecycle_is_a_table_or_says_why_not`, `state::every_memory_tables_steps_are_in_its_file_and_its_id_is_its_own`, `state::the_bytes_at_the_cap_move_with_its_parameter`, `state::a_table_copies_at_most_the_rows_asked_for` | `2915a33` | nine memory tables, each declared and counted by its own part under its own lock; `state::memory` is the one list |
+
+The nine tables, by owner: `answers`, `plans`, `endings` (`lifecycle/said.rs`, `said::tables`;
+the plans' and endings' sources name `lifecycle.rs` and `lifecycle/endings.rs`, where their steps
+are), `sessions` (`Guard::sessions_state`, the one function at the end of `guard.rs`; a session's
+id and form token are never copied, its address is Personal), `answer-times`
+(`Steady::answer_times_state`), `monitor-histories` (`health::histories_state`),
+`auto-check-reports` (`Reports::state`), `graph-readings` and `wrong-passwords` (`wick/speeds.rs`,
+`wick/logins.rs`; the address is Personal).
+
+Each count is taken under that part's lock alone, one after another: `memory` never holds two.
+The list (`rows` 0) copies no row and asks the machine nothing. Bytes are counted from the
+types' sizes and the strings' lengths, so they are close, not exact; `fullest` is given where a
+cap bounds the bytes (answers, sessions, answer times, the monitor, endings) and moves with its
+parameter (the test moves `answer_times_kept`).
+
+Two fields are a table only for the parts below them: `Wick::life` (the lifecycle's own fields are
+listed) and the guard's other lists (tokens, wrong guesses, rates), which the test does not reach
+yet: the ticket names `Wick` and `Lifecycle`. **Proposed for ST-5 or a later story**: the
+guard's tokens and limiter maps as tables, from the same function's file.
+
+Lines in other lanes' files (rule 3): `server/src/lifecycle.rs` `mod said;` became `pub mod said;`;
+`lifecycle/said.rs` lost the two `#[cfg_attr(not(test), expect(dead_code, …))]` lines above
+`Said::bytes` and `Said::questions` (the lifecycle builder agreed) and gained the three tables and
+`tables` at its end; `guard.rs` gained `SESSIONS` and `Guard::sessions_state` at the end of its code
+(the door lane's session code untouched). `docs/engineering/concepts.md`: a row for `state.rs`.
+
+What the state page (ST-6) needs from here: `state::memory(wick, 0)` for the list,
+`state::memory(wick, state_rows_shown)` for a table, then `wick_core::state::list` and `table`. The
+`expect(dead_code)` on `memory` goes when ST-6 calls it.
+
+## The gate, part 2's second stop
+
+`scripts/check.sh` exits 0 on the merge of `dev/firmware` `1222865` (the door, documents and
+firewall lanes) into `2915a33`: **2,142 tests** passed and none failed; the structure gate
+unchanged (the circle row 5, lines written twice 400); supply chain NOT CHECKED. Board binary:
+**8,484,800 bytes** (8,460,848 at the first stop). Budget 12,000,000.
+
+# Part 2, third stop: RUN-12, K-86, BB-20, BB-22, BB-21, UI-27, W-4's badge
+
+| id | state | the test's name | commit | what changed, in one line |
+|---|---|---|---|---|
+| RUN-12 | fixed (counted); the RSS run is stability's to repeat | `web_tests::a_reading_client_is_answered_while_clients_that_never_read_hold_nearly_every_place`, `web_tests::while_answers_not_taken_hold_too_much_no_new_page_is_made` | `be837be`, `00d0ed9` | while all but `connections_kept_free` of `most_connections` are open, an answer not taken is cut at `answer_send_crowded_seconds` (2); while answers not taken hold more than `answers_held_most_mib` (32), a page, API or MCP request is 503 before its page is made |
+| K-86 | fixed | `pages::a_held_first_guard_is_said_only_while_no_gatekeeper_runs` | `00d0ed9` | a card under "Waiting for you" while `boot::first_guard_held` and the gatekeeper does not run (`Lifecycle::guard_runs`, cached), with `install::TURN_ON` |
+| BB-20 | fixed | `config::places_kept_free_at_or_above_most_connections_less_one_are_refused_naming_both` | `cb2be7c` | `connections_kept_free` above `most_connections` less 2 refuses the start, naming both; the help and README say it |
+| BB-22 | fixed | `config::a_tuning_value_of_the_wrong_type_names_its_setting` | `9012f11` | a wrong-type tuning value: "<label> (<key>) must be a whole number <range>; it is <value>."; P-1's warning opens the same way |
+| BB-21 | not done here: actix answers first (below) | | | |
+| UI-27 | fixed | `web_tests::the_dd_wrt_import_box_keeps_its_text_for_back` | `d070c11` | the import's textarea has no `autocomplete="off"` |
+| W-4's badge | fixed | `pages::a_schedules_news_is_told_as_news` | `cca9f72` | "news from a schedule" (neutral) when `Standing::note_is_news` |
+
+RUN-12's two rules were each seen failing with the rule turned off (the reading client waited out
+its 20-s read; the page was 200). What it waits is counted in cuts: at least one never-read
+answer is cut, while the send limit is 60 s in the test. The memory bound is the bytes of answers
+ready and not yet handed over (`Steady::held_bytes`, counted by `Sent` as it hands pieces over);
+the RSS figure of RUN-12's own run (a release build, `load --never-read 256`) is stability's to
+take again: RSS on a Mac also holds the allocator's free memory (O31).
+
+## BB-21: where actix answers before wick
+
+- **(2), (3), (4): the empty 400 and 431.** `actix-http` 3.22.1, `src/h1/dispatcher.rs`,
+  `InnerDispatcher::poll_request` (about lines 1154 to 1190): a head over `MAX_BUFFER_SIZE`
+  (131,072 bytes, `src/h1/decoder.rs:14`) queues `Response::with_body(431, ())`; any other parse
+  error (a request line of `GARBAGE`, `HTTP/2.0`, two `Content-Length`, a bad chunk) queues
+  `Response::bad_request().drop_body()`. Both are written by the dispatcher, before any service
+  (so before `steady` and the gate), and neither size is a setting of actix-web 4 or actix-http.
+  wickd's own 414 and 431 answer below those sizes already.
+- **(1): a bad chunk with a token, no answer.** The same function: the chunk's parse error sets
+  the dispatcher's `error` and `READ_DISCONNECT` while the request is still in the gate. With a
+  cookie the gate reads the body at once and answers 400 itself; with a token it first checks the
+  token on the blocking pool (`gate::admitted`), and the dispatcher's error ends the connection
+  before an answer is ready. Reading the body before the token is known would let a stranger make
+  wickd read it, against the guard's rule (A44, K-27), so it is not done.
+- **What it would take**: a first reader of our own on each accepted connection, before
+  actix-http: it reads the request head (and, for chunked bodies, the framing) under wickd's own
+  limits and answers in the asker's shape. The same layer is where K-35 (plain HTTP on the TLS
+  port) would be told apart, by its first bytes, before the TLS acceptor: **one change would
+  serve both**. It is an M-to-L piece in `main.rs`'s `web_server` (a connection filter, A147's
+  layer below `steady`), not a Low's fix: proposed as a story for the architect, P-5.
+- **(5)** the skins' 404 is a page now (the lifecycle lane's `look.rs`, with this lane's
+  `refused::bare_message`). **(6)** `GET /mcp` 405 with no body: `mcp.rs` `not_allowed` (a free
+  file), asked below.
+
+## Needs from others (third stop)
+
+- **`server/src/mcp.rs:854`** (free; BB-21 (6)): `not_allowed` answers with a JSON-RPC body:
+  `HttpResponse::MethodNotAllowed().insert_header((header::ALLOW, "POST")).json(serde_json::json!({"jsonrpc": "2.0", "id": null, "error": {"code": -32000, "message": "The agents' door takes POST only."}}))`.
+- **The door lane's three items** (b5-door.md) in `health.rs` and `pages.rs`: not taken in this
+  stop (they were not on the ordered list); they go with K-40 and MS-7.
+
+## Decisions to propose (third stop)
+
+- **P-5** (BB-21, K-35): a connection reader of wickd's own before actix-http, for the request
+  head and chunked framing under wickd's limits and shapes, and for plain HTTP on the TLS port.
+- **P-6** (RUN-12): `answer_send_crowded_seconds` and `answers_held_most_mib` as above.
+
+## The gate, third stop
+
+`scripts/check.sh` exits 0 on `a7fc5e0` (`dev/firmware` merged in): **2,169 tests** passed and none
+failed; the structure gate unchanged; supply chain NOT CHECKED. Board binary: **8,501,896 bytes**
+(8,484,800 at the second stop). Budget 12,000,000.
+
+Not yet: K-40 (the gate's soak and never-reading client; its lines for the lead), MS-7, and the
+door lane's three small items.
