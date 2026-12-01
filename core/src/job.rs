@@ -197,6 +197,14 @@ pub trait Way<J: Job>: Send + Sync + 'static {
         Vec::new()
     }
 
+    /// Fill in what this way makes for the owner's new entries from what it
+    /// read on the machine (a new tunnel end's public key, from fresh random
+    /// bytes), after the owner's changes are taken and before they are
+    /// checked, so the settings file records it. Its secret half never
+    /// enters `own`: the plan makes it again from the same facts. Most ways
+    /// make nothing.
+    fn make(&self, _own: &mut Self::Own, _facts: &Self::Facts) {}
+
     /// What this way cannot do that the job allows ("NetworkManager's
     /// hotspot picks the channel width itself"). Empty when it can do
     /// everything.
@@ -351,6 +359,9 @@ pub enum WickdCard {
     /// Download links for the kept copies, and the way to bring one back
     /// from a file (wickd's own routes, `/backups`).
     BackupFiles,
+    /// A new tunnel end's config, which wickd shows once after the
+    /// password, with its QR code, then removes (`/tunnel/new-end`).
+    NewTunnelEnd,
 }
 
 /// What wickd does once a job's plan is kept, besides saving its settings.

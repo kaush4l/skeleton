@@ -13,7 +13,8 @@ rust-version = "1.100.0"
 #
 # The dependency rule (docs/architecture.md, A12, A13 and A27): core
 # depends on serde only; the router package adds serde_json (to read
-# `ip -j` output) and x25519-dalek (WireGuard public keys); the server adds
+# `ip -j` output), x25519-dalek (WireGuard public keys) and qrcode (a new
+# tunnel end's config as a QR code); the server adds
 # actix-web, argon2, blake2 and subtle, and for TLS rustls, rustls-graviola,
 # graviola and rcgen (with pem and actix-tls, which were already in the
 # build). Every one is pure Rust (graviola has Rust inline assembly, which
@@ -45,6 +46,12 @@ blake2 = { version = "=0.11.0", default-features = false }
 # and then; the tables only cost size), no zeroize (the private key is
 # kept in wick's own type, which never prints or stores itself).
 x25519-dalek = { version = "=3.0.0", default-features = false }
+# QR codes (ISO/IEC 18004) for a new tunnel end's one-time config, drawn
+# as SVG on the server so a phone's WireGuard app can scan it with no
+# script on the page. kennytm's qrcode, the most used Rust QR encoder, pure
+# Rust; default features off (its image renderer pulls in the image crate),
+# only its SVG renderer on: it adds no other crate.
+qrcode = { version = "=0.15.0", default-features = false, features = ["svg"] }
 # TLS for the pages and MCP (docs/judging WB2-05). rustls is the
 # reputable pure-Rust TLS library (audited, used across the ecosystem);
 # its default cryptography (aws-lc-rs, or ring) is C and assembly that

@@ -15,8 +15,9 @@
 //! `x25519-dalek` crate (architecture A27: no cryptography written by
 //! hand). The tests check it against RFC 7748's own test vectors.
 //!
-//! The random bytes come from the kernel (`programs/od.rs`). The private key
-//! type never prints itself (`{:?}` shows "(hidden)") and has no way to be
+//! A pre-shared key ([`PresharedKey`]) is 32 more random bytes, which both
+//! ends of one pair hold. The random bytes come from the kernel
+//! (`programs/od.rs`). The private key type never prints itself (`{:?}` shows "(hidden)") and has no way to be
 //! stored in a settings file: it lives in the NetworkManager profile file
 //! (mode 0600) and nowhere else.
 
@@ -142,6 +143,39 @@ impl PrivateKey {
 impl fmt::Debug for PrivateKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("PrivateKey((hidden))")
+    }
+}
+
+/// A pre-shared key: 32 random bytes that both ends of one pair hold, mixed
+/// into WireGuard's handshake as an extra symmetric layer (the WireGuard
+/// paper, section 5.2: against a future quantum computer breaking
+/// Curve25519). Made on the router from the kernel's random bytes, written
+/// only into the owner-only profile file and the one-time config of the new
+/// end. Never printed, never serialized.
+#[derive(Clone, PartialEq, Eq)]
+pub struct PresharedKey([u8; 32]);
+
+impl PresharedKey {
+    /// A key from 32 random bytes, as they are (`wg genpsk` clamps nothing).
+    pub fn from_random(bytes: [u8; 32]) -> PresharedKey {
+        PresharedKey(bytes)
+    }
+
+    /// Read back a key from the profile file wick wrote.
+    pub fn from_base64(text: &str) -> Option<PresharedKey> {
+        from_base64(text).map(PresharedKey)
+    }
+
+    /// The key as base64: only for the owner-only files, where the command
+    /// that writes it marks it secret.
+    pub fn expose(&self) -> String {
+        base64(&self.0)
+    }
+}
+
+impl fmt::Debug for PresharedKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("PresharedKey((hidden))")
     }
 }
 

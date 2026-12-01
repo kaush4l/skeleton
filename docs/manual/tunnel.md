@@ -46,12 +46,17 @@ other end, so the other end can tell it is really talking to you.
 
 Two ways do this job. The board runs Tailscale.
 
-One way does the job at a time: the one wickd found running when it
-first started (or, when none was running, the first that can run here).
-The form offers no way choice. Switching needs a handover plan (stop one
-program, start the other), which is not written yet, so it is not
-offered; a settings file edited by hand to name the other way is
-refused, and the page says why (architecture A31).
+One way does the job at a time: the one wickd found running when it first
+started (or, when none was running, the first that can run here). The two
+ways hand the job to each other: choose the other under **Way** (Advanced
+details) and the page makes one plan. On the board, where Tailscale runs,
+that is how a WireGuard tunnel for phones is started: Tailscale has nothing
+to stop and keeps running exactly as it is (it may be the road you use to
+reach these pages), and the WireGuard tunnel comes up with the settings you
+give in the same change. Handing back to Tailscale takes the WireGuard
+tunnel down and keeps its profile (with `autoconnect=false`), so its keys,
+and every phone's, still work when you come back. The plan is high impact,
+and without Keep it is all undone.
 
 ### WireGuard through NetworkManager
 
@@ -73,9 +78,28 @@ the file is written again (a new peer), the key is read back from it.
   for the overlap checks), the profile file, and random bytes only while
   there is no private key yet.
 - Its own settings (in `tunnel.json` under `way_settings`): on or off, the
-  tunnel's address, the listen port, the other ends.
-- Not yet: pre-shared keys, showing a phone's whole configuration (or a QR
-  code) once, and the handshake time.
+  tunnel's address, the listen port, the other ends, and where other ends
+  find the router (Reached at).
+- **Pre-shared keys**: an end marked `psk` shares a 32-byte secret with the
+  router, mixed into every handshake (the WireGuard paper, section 5.2: an
+  extra symmetric layer, in case Curve25519 is ever broken). The router makes
+  it from the kernel's random bytes and keeps it only in the profile file
+  (`preshared-key`, with `preshared-key-flags=0`: NetworkManager keeps it
+  there). It reaches the other end only inside that end's one-time config,
+  so only an end the router makes gets one.
+- **A phone the router sets up**: write an end as its name, `new` and its
+  one address in the tunnel (`phone new 10.8.0.2/32`). The router makes the
+  phone's key pair and a pre-shared key from 64 fresh random bytes
+  (`od -A n -t x1 -N 64 /dev/urandom`), keeps the phone's public key in
+  `tunnel.json` and the profile, and writes the phone's whole config once,
+  owner-only, to `/run/wick-tunnel/new-end.conf` (in memory: a restart
+  forgets it). The card "A new end's config" then offers to show it **once**:
+  you give your password again (unless you gave it in the last few minutes),
+  the router shows it as text and as a QR code for the WireGuard app, and
+  removes it. Not before Keep (an undo would take the end away again), and
+  never to an agent (its token never reaches that page). One new end per
+  change.
+- Not yet: the handshake time.
 
 ### Tailscale (mesh VPN)
 
@@ -107,6 +131,8 @@ and never changes them.
   in use").
 - **What goes through the tunnel**: each range and where it goes, a full
   tunnel said plainly, and the networks offered.
+- **A new end's config**: whose config waits to be shown once, and the link
+  to show it (wickd's own card); "waiting" in the first card too.
 - The settings form, what this way may read and change, what was read, and
   this guide.
 
@@ -156,9 +182,57 @@ phone hSDwCYkwp1R0i33ctD73Wg2/Og0mOBr066SpjqqbTmo= 10.8.0.2/32
 office 3p7bfXt9wbTTW2HC7OQ1Nz+DQ8hbeGdNrfx+FG+IK08= 10.20.0.0/24 endpoint vpn.example.org:51820 keepalive 25
 ```
 
+Add `psk` at the end of a line for an end that shares a pre-shared key with
+the router; only an end the router made has one (an end with its own key is
+refused with `psk`, because the key could never reach it).
+
+For a phone the router sets up, write its name, `new` and its one address
+inside the tunnel's network, then fill in Reached at:
+
+```
+phone new 10.8.0.2/32
+```
+
+After the plan, the line reads `phone <its public key> 10.8.0.2/32 psk`, and
+its config waits to be shown once (see "The ways"). The config says:
+
+```
+[Interface]
+PrivateKey = (the phone's own, made on the router)
+Address = 10.8.0.2/32
+
+[Peer]
+PublicKey = (the router's)
+PresharedKey = (the pair's)
+Endpoint = (Reached at)
+AllowedIPs = 10.8.0.0/24, 10.77.0.0/24
+PersistentKeepalive = 25
+```
+
+AllowedIPs are the tunnel's network and the home network (`br-wick`); 25
+seconds is the keepalive wg(8) calls sensible behind most firewalls. It
+names no DNS server: the phone keeps its own.
+
 Names are letters, digits and `-`. Ranges may not overlap each other, the
 home network, the uplink, Docker, Tailscale or the tunnel's own other ends.
-Expert note: peers, AllowedIPs, Endpoint, PersistentKeepalive.
+Expert note: peers, AllowedIPs, Endpoint, PersistentKeepalive,
+PresharedKey; a new end in wg-quick format.
+
+### Reached at
+
+Where other ends find this router from the internet, as `name:port` or
+`address:port`, like `myhome.duckdns.org:51820` (a public name the Hosting
+page keeps pointing at home). Written into a new end's config as its
+Endpoint; needed to make one. Behind another router (double NAT, as on the
+board's hotel uplink) nothing outside can reach the port. Expert note: the
+server's public Endpoint for the peers' configs.
+
+### Way
+
+Which program runs the tunnel: WireGuard through NetworkManager, or
+Tailscale. Choosing the other makes one handover plan (see "The ways").
+Always high impact. Expert note: a handover plan between two ways of one
+job (architecture O6).
 
 ### Exit node
 
@@ -201,6 +275,17 @@ WireGuard, one step:
 Undo puts the old file back (or removes the new one), reloads, and brings the
 profile back up (or down) as it was.
 
+With a new end, the same step also writes `/run/wick-tunnel/new-end.conf`
+(mode 0600; its private key and pre-shared key show as `(hidden)`, as the
+pre-shared keys do in the profile). Undo removes it with the end. When you
+show it, wickd removes it through the root helper and writes in the journal
+that it was shown (never what).
+
+A handover to WireGuard is its usual step (Tailscale has nothing to stop). A
+handover to Tailscale first runs, as the WireGuard way, "write the profile
+with `autoconnect=false`, reload, `nmcli connection down wick-wg0`", then
+Tailscale's step if its preferences change.
+
 Tailscale, one step:
 `tailscale set --exit-node <address or ''> --exit-node-allow-lan-access=<true|false> --accept-routes=<true|false> --advertise-routes <ranges or ''>`.
 Undo runs the same command with the preferences as they were read.
@@ -213,7 +298,12 @@ only when it works.
 
 - The private key is written only into one owner-only file, never shown,
   never logged, never in a plan's text, never on a command line, and the
-  `wg show ... dump` command (which prints it) is never used.
+  `wg show ... dump` command (which prints it) is never used. So are the
+  pre-shared keys.
+- A phone's private key, made on the router, exists only in its one-time
+  config: in memory, owner-only, shown once after the password, then removed;
+  never in `tunnel.json`, never on the job's page, never to an agent
+  (docs/standard.md J-01, C-12).
 - Peers' ranges may not overlap one another or any of the router's networks
   (docs/standard.md J-02, N-04).
 - Which home devices a tunnel's other ends may reach, whether they may reach
@@ -227,7 +317,9 @@ only when it works.
 
 ## Sources
 
-- J. A. Donenfeld, "WireGuard: Next Generation Kernel Network Tunnel", NDSS 2017: https://www.wireguard.com/papers/wireguard.pdf
+- J. A. Donenfeld, "WireGuard: Next Generation Kernel Network Tunnel", NDSS 2017: https://www.wireguard.com/papers/wireguard.pdf (section 5.2, the optional pre-shared symmetric key).
+- wg(8) and wg-quick(8): `PresharedKey`, `PersistentKeepalive` ("a sensible interval ... is 25"), the config format the apps import.
+- ISO/IEC 18004 (QR code), drawn by the `qrcode` crate 0.15 (error correction level M), as SVG.
 - RFC 7748, Elliptic Curves for Security (X25519): https://www.rfc-editor.org/rfc/rfc7748.html
 - RFC 4648, Base64: https://www.rfc-editor.org/rfc/rfc4648.html
 - RFC 6598, shared address space: https://www.rfc-editor.org/rfc/rfc6598.html

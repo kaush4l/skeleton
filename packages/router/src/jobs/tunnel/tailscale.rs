@@ -178,6 +178,7 @@ fn is_everything(range: &Prefix) -> bool {
 impl Way<Tunnel> for Tailscale {
     type Own = Own;
     type Facts = Facts;
+    const HANDOVER: bool = true;
 
     fn about(&self) -> WayAbout {
         WAY
@@ -255,6 +256,14 @@ impl Way<Tunnel> for Tailscale {
 
     fn in_use(&self, _seen: &Seen, facts: &Facts) -> bool {
         facts.status.as_ref().is_some_and(|s| s.state == "Running")
+    }
+
+    /// Hand the job to another way (WireGuard): nothing to take off.
+    /// Tailscale keeps running as it is, with the settings it has: it may
+    /// be the road the owner uses to reach these pages (an admin tunnel),
+    /// so wick never stops it; it only stops changing it.
+    fn stop(&self, _settings: &Settings, _own: &Own, _seen: &Seen, _facts: &Facts) -> Vec<wick_core::Step> {
+        Vec::new()
     }
 
     fn adopt(&self, _seen: &Seen, facts: &Facts) -> (Settings, Own) {

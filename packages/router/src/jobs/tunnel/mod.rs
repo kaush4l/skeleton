@@ -19,7 +19,15 @@
 //!   to use, whether to use the home networks other devices offer, which of
 //!   this router's networks to offer.
 //!
-//! [`keys`] holds the WireGuard key arithmetic (X25519, RFC 7748) and base64.
+//! [`keys`] holds the WireGuard key arithmetic (X25519, RFC 7748), the
+//! pre-shared key type and base64; [`new_end`] a new end's one-time config
+//! and its QR code.
+//!
+//! The two ways hand the job to each other ([`wick_core::Way::HANDOVER`]):
+//! on the board Tailscale is found running, and choosing WireGuard under
+//! Way is one plan that starts the WireGuard tunnel while Tailscale keeps
+//! running untouched (it may carry the owner's own way in). Handing back
+//! takes the WireGuard tunnel down and keeps its keys.
 //!
 //! Expert terms: a VPN; WireGuard (Noise IK handshake, Curve25519,
 //! ChaCha20-Poly1305; cryptokey routing: a peer's AllowedIPs are both its
@@ -34,6 +42,7 @@
 //! the owner off when they come in through it, so it is always high impact.
 
 pub mod keys;
+pub mod new_end;
 pub mod tailscale;
 pub mod wireguard_nm;
 
@@ -50,7 +59,9 @@ pub const ABOUT: wick_core::About = wick_core::About {
     parameters: &[MOST_PEERS],
     guide: include_str!("../../../../../docs/manual/tunnel.md"),
     source: file!(),
-    wickd: wick_core::FromWickd::NOTHING,
+    // A new end's config is shown once by wickd itself, after the password
+    // (docs/standard.md J-01): the card and its page are wickd's.
+    wickd: wick_core::FromWickd { card: Some(wick_core::WickdCard::NewTunnelEnd), ..wick_core::FromWickd::NOTHING },
 };
 
 pub const MOST_PEERS: Parameter = Parameter {
@@ -112,6 +123,8 @@ pub struct Seen {
     pub peers: Vec<PeerNow>,
     /// What goes through the tunnel, in sentences.
     pub carries: Vec<String>,
+    /// The name of the new end whose one-time config waits to be shown.
+    pub new_end_waiting: Option<String>,
     /// Every address block on the machine.
     pub claims: Vec<Claim>,
     pub source: String,
@@ -209,6 +222,12 @@ fn page(seen: &Seen) -> Node<Action> {
     if let Some(key) = &seen.public_key {
         now.push(Node::body("This end's public key (give it to the other ends; the private key never leaves the router):"));
         now.push(Node::code(key.clone()));
+    }
+    if let Some(name) = &seen.new_end_waiting {
+        now.push(Node::row(vec![
+            Node::badge("waiting", Status::Warning),
+            Node::body(format!("The new end {name}'s config waits to be shown once: see \"A new end's config\" below.")),
+        ]));
     }
     now.push(Node::muted(format!("Read from: {}.", seen.source)));
     for note in &seen.notes {

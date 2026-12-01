@@ -311,6 +311,7 @@ impl<J: Job, W: Way<J>> Kept<J, W> {
         changes: &Changes,
     ) -> Result<W::Own, Vec<Problem>> {
         let mut problems = self.way.take(&mut own, changes);
+        self.way.make(&mut own, &self.facts);
         if !W::PARAMETERS.is_empty() {
             match Self::tuning_of(&mut own) {
                 Some(tuning) => tuning.apply(changes, W::PARAMETERS),

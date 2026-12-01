@@ -80,6 +80,7 @@ const RECORDED: &[(&[&str], &str)] = &[
         include_str!("../fixtures/board/nmcli-guest-a9000-metric.txt"),
     ),
     (&["od", "-A", "n", "-t", "x1", "-N", "32", "/dev/urandom"], include_str!("../fixtures/board/od-random.txt")),
+    (&["od", "-A", "n", "-t", "x1", "-N", "64", "/dev/urandom"], include_str!("../fixtures/board/od-random-64.txt")),
     (&["hostapd_cli", "-v"], include_str!("../fixtures/board/hostapd-cli-v.txt")),
     (&["tailscale", "status", "--json"], include_str!("../fixtures/board/tailscale-status.json")),
     (&["tailscale", "debug", "prefs"], include_str!("../fixtures/board/tailscale-prefs.json")),

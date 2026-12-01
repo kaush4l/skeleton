@@ -78,6 +78,7 @@ first line, except JSON and one-number files, which cannot hold a comment: this 
 | `nmcli-guest-a9000-metric.txt` | the uplink profile's route cost (`ipv4.route-metric:-1`, NetworkManager's default) |
 | `nmcli-wick-lan-more.txt` | the home profile with spanning tree and IPv6 fields (`bridge.stp:yes`, `ipv6.method:disabled`) |
 | `od-random.txt` | 32 fixed "random" bytes from `od -A n -t x1 -N 32 /dev/urandom`, so tests can check what is made from them; never for a real machine |
+| `od-random-64.txt` | 64 fixed "random" bytes from `od -A n -t x1 -N 64 /dev/urandom` (a new tunnel end's key and pre-shared key), so tests can check what is made from them; never for a real machine |
 | `curl-generate-204.txt` | the internet check's answer when the internet works (`204 `) |
 | `ip-6-rule.json` | `ip -j -6 rule`: the kernel's IPv6 rules and Tailscale's (5210 to 5270), as on the IPv4 side |
 | `tailscale-status.json` | `tailscale status --json`, cut to the fields wick reads; its `_synthetic` field says so; the peer 100.71.1.33 is the one in table 52 |
