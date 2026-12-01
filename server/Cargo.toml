@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
-description = "The program that runs on the router: pages, the JSON API, the MCP endpoint, login and the keep timer."
+description = "The program that runs on the router: pages, the JSON API, the MCP endpoint, login, TLS, the keep timer, the boot runs and the root helper."
 
 [dependencies]
 # The shape of every job, and the router package's jobs and machines.

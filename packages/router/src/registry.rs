@@ -3,9 +3,11 @@
 //! Every job the router package knows is listed here, once: the built ones
 //! with their ways ([`built`]), and the planned ones by name only
 //! ([`PLANNED`]), so every layout can show every job, and a planned one can
-//! say honestly that it is not built yet. Adding a job means: write its
-//! folder under `jobs/`, move its line from `PLANNED` to `built`, and
-//! check the layouts (`docs/writing-a-job.md` walks through it).
+//! say honestly that it is not built yet. All 27 are built, so `PLANNED` is
+//! empty today. Adding a job means: write its folder under `jobs/`, add its
+//! `concept()` to `built` (and take its line out of `PLANNED` if it had
+//! one), and check the layouts (`docs/writing-a-job.md`, section 14, walks
+//! through it).
 
 use wick_core::{About, WayAbout};
 
