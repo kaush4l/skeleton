@@ -7,12 +7,15 @@
 //! graphs' `graph`, whose page lays cards out in columns.
 //!
 //! In plain words: a history is a line through the readings, oldest on the
-//! left, newest on the right, with two flat lines across: the usual value
-//! (p50, dashed) and the bad moments (dotted): the p99 of a number where
-//! lower is better (an answer time), the p1 of one where higher is better
-//! (a signal, a link rate, a speed), whose bad moments are its low
-//! readings ([`Better`]). A reading that could not be taken is a small
-//! mark on the floor. Beside the picture the same
+//! left, newest on the right, with two flat lines from the first reading
+//! on, each named at its right end: the usual value ("usual", the p50,
+//! dashed) and the bad moments ("1 in 100", dotted): the p99 of a number
+//! where lower is better (an answer time), the p1 of one where higher is
+//! better (a signal, a link rate, a speed), whose bad moments are its low
+//! readings ([`Better`]). The highest and the lowest reading are written
+//! at the left, with room above and below so no reading lies on the edge,
+//! and the time under it, as the timeline has it. A reading that could
+//! not be taken is a small mark on the floor. Beside the picture the same
 //! numbers are written out, so the words say everything the picture shows
 //! and a screen reader reads them.
 //!
@@ -38,9 +41,17 @@ use wick_router::monitoring::{drops, Event, Kind};
 
 use crate::html::escape;
 
-/// A history picture's size, in SVG units.
+/// A history picture's size, in SVG units: 120 px tall at a desk (96 on a
+/// phone, by the stylesheet).
 const WIDTH: f64 = 600.0;
-const HEIGHT: f64 = 60.0;
+const HEIGHT: f64 = 120.0;
+
+/// Room above the highest reading and below the lowest, as a share of the
+/// height, so no reading lies on the picture's edge.
+const HEADROOM: f64 = 0.08;
+
+/// The room between a line and the word that names it, in pixels.
+const WORD_GAP: f64 = 4.0;
 
 /// The height of one lane of the timeline, in SVG units (pixels).
 const LANE: f64 = 18.0;
@@ -59,30 +70,56 @@ pub fn history_svg(history: &History, from: u64, until: u64, title: &str, better
     let shown: Vec<_> = history.samples().filter(|s| s.at >= from && s.at <= until).collect();
     let summary = Summary::of(shown.iter().map(|s| s.value));
     let words = numbers_in_words(&summary, better, show);
-    let top = summary.highest.unwrap_or(1).max(1) as f64;
+    let read: Vec<u64> = shown.iter().filter_map(|s| s.value).collect();
+    let (lowest, highest) = (read.iter().copied().min(), read.iter().copied().max());
+    // The scale runs from the lowest reading to the highest, with room
+    // above and below; one flat value sits in the middle.
+    let (low, high) = match (lowest, highest) {
+        (Some(low), Some(high)) if high > low => (low as f64, high as f64),
+        (Some(value), _) => (value as f64 - 1.0, value as f64 + 1.0),
+        _ => (0.0, 1.0),
+    };
+    let pad = HEIGHT * HEADROOM;
     let x = |at: u64| (at - from) as f64 / (until - from) as f64 * WIDTH;
-    let y = |v: u64| HEIGHT - v as f64 / top * (HEIGHT - 4.0);
-    let mut svg = format!(
-        "<svg class=\"history\" role=\"img\" aria-label=\"{}: {}\" viewBox=\"0 0 {WIDTH} {HEIGHT}\" width=\"100%\" height=\"{HEIGHT}\" preserveAspectRatio=\"none\"><rect class=\"frame-line\" x=\"0\" y=\"0\" width=\"{WIDTH}\" height=\"{HEIGHT}\" fill=\"none\"/>",
-        escape(title),
-        escape(&words)
+    let y = |v: u64| HEIGHT - pad - (v as f64 - low) / (high - low) * (HEIGHT - 2.0 * pad);
+    // The usual and the bad lines run from the first reading, not from the
+    // window's start: before it nothing was measured.
+    let first = shown.iter().find(|s| s.value.is_some()).map_or(WIDTH, |s| x(s.at));
+    let mut plot = format!(
+        "<svg viewBox=\"0 0 {WIDTH} {HEIGHT}\" width=\"100%\" height=\"100%\" preserveAspectRatio=\"none\"><rect class=\"frame-line\" x=\"0\" y=\"0\" width=\"{WIDTH}\" height=\"{HEIGHT}\" fill=\"none\"/>"
     );
-    for (class, value) in [("p50", summary.p50), ("tail", summary.tail(better).one_in_100)] {
-        if let Some(v) = value {
-            let _ = write!(svg, "<line class=\"{class}\" x1=\"0\" x2=\"{WIDTH}\" y1=\"{0:.1}\" y2=\"{0:.1}\"/>", y(v));
-        }
+    for at in [pad, HEIGHT / 2.0, HEIGHT - pad] {
+        let _ = write!(plot, "<line class=\"grid\" x1=\"0\" x2=\"{WIDTH}\" y1=\"{at:.1}\" y2=\"{at:.1}\"/>");
+    }
+    // The lines' names sit at their right ends, outside the stretched
+    // drawing so their letters keep their shape: above the line, or under
+    // it for the lower of two lines too close for both to sit above.
+    let lines: Vec<(&str, &str, f64)> = [("p50", "usual", summary.p50), ("tail", "1 in 100", summary.tail(better).one_in_100)]
+        .into_iter()
+        .filter_map(|(class, word, value)| value.map(|v| (class, word, y(v))))
+        .collect();
+    let mut names = String::new();
+    for (class, word, at) in &lines {
+        let _ = write!(plot, "<line class=\"{class}\" x1=\"{first:.1}\" x2=\"{WIDTH}\" y1=\"{at:.1}\" y2=\"{at:.1}\"/>");
+        let close_below = lines.iter().any(|(_, _, other)| other < at && at - other < 14.0);
+        let (shift, baseline) = if close_below { (WORD_GAP, "hanging") } else { (-WORD_GAP, "auto") };
+        let _ = write!(
+            names,
+            "<text class=\"{class}-name\" x=\"100%\" y=\"{:.2}%\" dy=\"{shift}\" text-anchor=\"end\" dominant-baseline=\"{baseline}\">{word}</text>",
+            at / HEIGHT * 100.0
+        );
     }
     // One line per run of readings; a missed reading breaks the line and
     // leaves a mark on the floor.
     let mut run: Vec<String> = Vec::new();
-    let mut lines = Vec::new();
+    let mut runs = Vec::new();
     for s in &shown {
         match s.value {
             Some(v) => run.push(format!("{:.1},{:.1}", x(s.at), y(v))),
             None => {
-                lines.push(std::mem::take(&mut run));
+                runs.push(std::mem::take(&mut run));
                 let _ = write!(
-                    svg,
+                    plot,
                     "<rect class=\"missed\" x=\"{:.1}\" y=\"{:.1}\" width=\"{THINNEST}\" height=\"4\"/>",
                     x(s.at),
                     HEIGHT - 4.0
@@ -90,12 +127,53 @@ pub fn history_svg(history: &History, from: u64, until: u64, title: &str, better
             }
         }
     }
-    lines.push(run);
-    for points in lines.into_iter().filter(|p| !p.is_empty()) {
-        let _ = write!(svg, "<polyline class=\"reading\" fill=\"none\" stroke-width=\"1.5\" points=\"{}\"/>", points.join(" "));
+    runs.push(run);
+    for points in runs.into_iter().filter(|p| !p.is_empty()) {
+        let _ = write!(plot, "<polyline class=\"reading\" fill=\"none\" stroke-width=\"1.5\" points=\"{}\"/>", points.join(" "));
     }
-    svg.push_str("</svg>");
-    format!("<figure class=\"history\">{svg}<figcaption><strong>{}</strong>: {}</figcaption></figure>", escape(title), escape(&words))
+    plot.push_str("</svg>");
+    let svg = format!(
+        "<svg class=\"history\" role=\"img\" aria-label=\"{}: {}\" width=\"100%\" height=\"{HEIGHT}\">{plot}{names}</svg>",
+        escape(title),
+        escape(&words)
+    );
+    // The highest and the lowest value at the left, the time under the
+    // picture, as the timeline has it: words the eye reads, which a screen
+    // reader has from the picture's own label.
+    let scale = match (highest, lowest) {
+        (Some(high), Some(low)) => {
+            format!(
+                "<p class=\"scale\" aria-hidden=\"true\"><span>{}</span><span>{}</span></p>",
+                escape(&show(high).text()),
+                escape(&show(low).text())
+            )
+        }
+        _ => String::new(),
+    };
+    format!(
+        "<figure class=\"history\">{svg}{scale}{}<figcaption><strong>{}</strong>: {}</figcaption></figure>",
+        axis(until - from),
+        escape(title),
+        escape(&words)
+    )
+}
+
+/// The time marks under a picture of the last `seconds`: when it starts,
+/// its middle, and now.
+fn axis(seconds: u64) -> String {
+    format!("<p class=\"axis\" aria-hidden=\"true\"><span>{}</span><span>{}</span><span>now</span></p>", ago(seconds), ago(seconds / 2))
+}
+
+/// A moment `seconds` before now, in a time mark's words: "24 h ago",
+/// "30 min ago", "45 s ago".
+fn ago(seconds: u64) -> String {
+    if seconds >= 7_200 || (seconds >= 3_600 && seconds.is_multiple_of(3_600)) {
+        format!("{} h ago", (seconds + 1_800) / 3_600)
+    } else if seconds >= 120 {
+        format!("{} min ago", (seconds + 30) / 60)
+    } else {
+        format!("{seconds} s ago")
+    }
 }
 
 /// The numbers beside a history, plain words first, the bad end by
@@ -170,11 +248,7 @@ pub fn timeline_svg(events: &[&Event], from: u64, until: u64) -> String {
         );
     }
     svg.push_str("</svg>");
-    let hours = (until - from) / 3_600;
-    format!(
-        "<div class=\"timeline\" aria-hidden=\"true\">{names}{svg}<p class=\"axis\"><span>{hours} h ago</span><span>{} h ago</span><span>now</span></p></div>",
-        hours / 2
-    )
+    format!("<div class=\"timeline\" aria-hidden=\"true\">{names}{svg}{}</div>", axis(until - from))
 }
 
 /// A drop in one plain sentence: "internet: outage from 10:02:10 to
@@ -237,7 +311,45 @@ mod tests {
         assert!(!html.contains("or more") && !html.contains("highest"));
         let tail_at =
             |svg: &str| svg.split("<line class=\"tail\"").nth(1).and_then(|l| l.split("y1=\"").nth(1)).map(|y| y[..4].to_string());
-        assert_eq!(tail_at(&html), Some("29.7".into()), "the tail line sits at the low reading (-80 dBm: 60 - 20 / 37 x 56), not the top");
+        assert_eq!(
+            tail_at(&html),
+            Some("110.".into()),
+            "the tail line sits at the low reading (-80 dBm: the scale's floor, 8 % above the edge), not the top"
+        );
+    }
+
+    #[test]
+    fn a_history_can_be_read_off_its_picture() {
+        // UX-9: the highest and lowest values on a scale at the left, the
+        // time marks under it, the usual and the bad lines named at their
+        // right ends and drawn only where there are readings, and room
+        // above and below so no reading lies on the edge.
+        let mut values = vec![Some(12); 98];
+        values.extend([Some(380), Some(900)]);
+        let html = history_svg(&history(&values), 0, 2_000, "internet, answer times", Better::Lower, &Reading::Milliseconds);
+        assert!(html.contains("<p class=\"scale\" aria-hidden=\"true\"><span>900 ms</span><span>12 ms</span></p>"), "{html}");
+        assert!(
+            html.contains("<p class=\"axis\" aria-hidden=\"true\"><span>33 min ago</span><span>17 min ago</span><span>now</span></p>"),
+            "{html}"
+        );
+        assert!(html.contains("height=\"120\""));
+        assert!(html.contains(">usual</text>") && html.contains(">1 in 100</text>"));
+        assert_eq!(html.matches("<line class=\"grid\"").count(), 3);
+        // The first reading is at 1000 s of 2000: the lines start half way.
+        assert!(html.contains("<line class=\"p50\" x1=\"300.0\""), "{html}");
+        let ys: Vec<f64> = html
+            .split("<polyline")
+            .nth(1)
+            .and_then(|p| p.split("points=\"").nth(1))
+            .and_then(|p| p.split('"').next())
+            .map(|p| p.split(' ').filter_map(|xy| xy.split(',').nth(1)?.parse().ok()).collect())
+            .unwrap_or_default();
+        assert!(ys.iter().all(|y| (9.0..=111.0).contains(y)), "8 % of room above and below: {ys:?}");
+    }
+
+    #[test]
+    fn a_time_mark_says_hours_minutes_or_seconds() {
+        assert_eq!([ago(86_400), ago(3_600), ago(1_800), ago(90), ago(5)], ["24 h ago", "1 h ago", "30 min ago", "90 s ago", "5 s ago"]);
     }
 
     #[test]

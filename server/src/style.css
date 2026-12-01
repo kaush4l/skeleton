@@ -1398,7 +1398,7 @@ svg.graph .base { stroke: var(--control) }
 /* The value of the top line, written at its left. */
 .chart { position: relative; padding-top: 18px }
 .chart .scale { position: absolute; top: 0; left: 0; font-size: var(--caption); letter-spacing: var(--caption-tracking); color: var(--muted); font-variant-numeric: tabular-nums }
-svg.graph .grid { stroke: var(--hairline); stroke-dasharray: 2 5 }
+svg.graph .grid, svg.history .grid { stroke: var(--hairline); stroke-dasharray: 2 5 }
 svg.graph .received { stroke: var(--received); stroke-linejoin: round; stroke-linecap: round }
 svg.graph .sent { stroke: var(--sent); stroke-linejoin: round; stroke-linecap: round }
 svg.graph .area-top { stop-color: var(--received); stop-opacity: .26 }
@@ -1414,7 +1414,17 @@ svg.graph .area-bottom { stop-color: var(--received); stop-opacity: 0 }
    p50 (dashed) and bad-tail (dotted: p99, or p1 where higher is better)
    lines, misses on the floor; the drops
    timeline, lane names and time marks in HTML beside it. */
-figure.history { margin: 4px 0 0; display: grid; gap: 6px }
+/* A history: its highest and lowest values in a gutter at the left, the
+   picture 120 px tall (96 on a phone), the time marks under it, its words
+   across the bottom. */
+figure.history { margin: 4px 0 0; display: grid; grid-template-columns: minmax(44px, max-content) minmax(0, 1fr); gap: 4px 8px }
+figure.history > figcaption { grid-column: 1 / -1; margin-top: 4px }
+figure.history .scale { grid-column: 1; grid-row: 1; display: flex; flex-direction: column; justify-content: space-between; align-items: flex-end; margin: 0; white-space: nowrap }
+figure.history :is(.scale, svg text) { font-size: var(--caption); letter-spacing: var(--caption-tracking); font-variant-numeric: tabular-nums }
+figure.history .scale, svg.history .p50-name { color: var(--muted); fill: var(--muted) }
+svg.history .tail-name { fill: var(--warning) }
+svg.history { grid-column: 2; grid-row: 1; height: 120px }
+@media (max-width: 559px) { svg.history { height: 96px } }
 figure.history figcaption { font-size: var(--small); letter-spacing: var(--small-tracking); color: var(--muted); font-variant-numeric: tabular-nums; text-wrap: pretty }
 figure.history figcaption strong { color: var(--text); font-weight: 600 }
 svg.history, svg.timeline { display: block; width: 100%; overflow: visible }
@@ -1428,7 +1438,8 @@ svg.history .missed { fill: var(--problem) }
 div.timeline { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0 10px; font-size: var(--caption); letter-spacing: var(--caption-tracking); color: var(--muted) }
 div.timeline ul.lanes { list-style: none; margin: 0; padding: 0 }
 div.timeline li { height: 18px; line-height: 18px; white-space: nowrap }
-div.timeline p.axis { grid-column: 2; display: flex; justify-content: space-between; margin: 4px 0 0; font-variant-numeric: tabular-nums }
+:is(div.timeline, figure.history) p.axis { grid-column: 2; display: flex; justify-content: space-between; margin: 4px 0 0; font-variant-numeric: tabular-nums }
+figure.history p.axis { grid-row: 2; margin: 0; font-size: var(--caption); letter-spacing: var(--caption-tracking); color: var(--muted) }
 svg.timeline .lane { fill: rgb(var(--text-rgb) / .03); stroke: var(--hairline) }
 svg.timeline .outage { fill: var(--problem) }
 svg.timeline .slowdown { fill: var(--warning) }
