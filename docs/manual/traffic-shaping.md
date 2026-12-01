@@ -114,9 +114,12 @@ counted as Ethernet with the overhead you give.
 Both ways read the routes (`ip -j -4 route show table all`, for the uplink:
 the interface with the default route), every queue (`tc -j qdisc show`),
 wick's note of what it applied, and `modinfo -F filename <module>` for each
-module. Neither is run on the board yet: its kernel's modules were not
-recorded, so on the simulated board this page says "could not tell" and
-plans nothing.
+module. Neither is run on the board yet, and its kernel's modules were not
+recorded. The simulated board answers `modinfo` for the six queue modules a
+stock Ubuntu 24.04 kernel ships (`simulated.rs`, `SHOWCASE_MODULES`; made
+up), so in the lab every module says "present" and the speeds give a plan.
+A module that `modinfo` cannot tell about says "could not tell", and then
+nothing is planned.
 
 ## What this page shows
 

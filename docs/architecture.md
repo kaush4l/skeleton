@@ -310,12 +310,14 @@ checks only watch; recovery actions are later.
 ### 8. MCP
 
 `POST /mcp` speaks the Model Context Protocol so an AI agent can run the router with
-the same lifecycle as a person, through five tools:
+the same lifecycle as a person, through seven tools:
 
 | Tool | Does |
 |---|---|
 | `look` | settings and seen state of one job, or the list of jobs |
+| `check` | run the auto check once; read-only tests, one ping and one name lookup; changes nothing |
 | `propose` | change settings of one job; returns problems or the plan |
+| `import_dd_wrt` | DD-WRT's `nvram show` text made into one plan per job; nothing runs |
 | `apply` | apply a plan it proposed (only in `apply` mode); low impact runs, high impact waits for the owner; one change at a time, with a pause between an agent's changes |
 | `keep` | confirm a low-impact change it applied itself |
 | `undo` | undo a change it applied itself |
@@ -332,8 +334,8 @@ clients still use the older handshake. It keeps no session either way.
 
 Beyond loopback, MCP is served over HTTPS only, like the pages (A25). It needs a
 bearer token in the `Authorization` header (stored only as a hash). A token sees only
-the tools its scope allows (`read`, the default: look; `plan`: also propose; `apply`:
-all five). An agent goes through the same checks, plans and keep timer as a person,
+the tools its scope allows (`read`, the default: look and check; `plan`: also propose and
+import_dd_wrt; `apply`: all seven). An agent goes through the same checks, plans and keep timer as a person,
 and more rules: a high-impact plan (a step rated high, or a change to an advanced
 setting) does not run when the agent applies it. It waits for the owner, who reads it
 and approves it on the page; only the owner can keep it. An agent applies only plans

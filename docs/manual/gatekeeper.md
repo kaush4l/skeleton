@@ -366,6 +366,13 @@ back at every boot instead. Turning the gatekeeper off removes whichever
 table runs, until the next boot, when the first guard goes up again (unless
 `without_wicks_firewall`).
 
+**A first guard turned on later.** `wickd install` holds the first guard on
+a machine with no `br-wick`. When you turn it on later (`sudo wickd install
+--apply`, once `br-wick` exists), install starts it at once, and it loads
+over this table's kept rules: the same table, replaced in one step. Your
+rules come back at the next boot, when step 3 loads them over the first
+guard, or sooner if you apply and keep this page's plan again.
+
 **Apply mode waits for this table.** In apply mode, a high-impact plan of
 any other job (and of an agent, a schedule or the boot stage alike) waits
 while `table inet wick_gatekeeper` is not running with its drop policy for
@@ -551,7 +558,7 @@ it.
 
 ### Let IPsec reach home devices over IPv6
 
-On (the default): a home device with its own IPv6 address can take an IPsec
+On (as the first start sets it): a home device with its own IPv6 address can take an IPsec
 VPN connection from outside: ESP and AH, and the key exchange (IKE, UDP 500
 and 4500), pass from the uplink to the home zone over IPv6, as RFC 6092 asks
 of a home router (REC-21 to REC-24; OpenWrt ships the same rules). Off: only
