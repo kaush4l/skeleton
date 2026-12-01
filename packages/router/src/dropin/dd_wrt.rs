@@ -24,10 +24,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::Ipv4Addr;
 
+use super::countries;
 use super::nvram::Nvram;
-use super::{Import, JobImport, LeftOut, Setting};
+use super::{After, Import, JobImport, LeftOut, Setting};
 use crate::firewall::{Label, LABEL_MOST};
-use crate::net::{is_host_name, DomainName, HostName, Mac, Ssid};
+use crate::net::{is_host_name, Cidr, DomainName, HostName, Mac, Ssid};
 use crate::programs::rsyslog::LogServer;
 
 /// This file, for the lifecycle view.
@@ -80,6 +81,7 @@ pub fn import(nvram: &Nvram) -> Import {
 struct Reader<'a> {
     nvram: &'a Nvram,
     jobs: BTreeMap<&'static str, Vec<Setting>>,
+    after: BTreeMap<&'static str, After>,
     used: BTreeSet<String>,
     left_out: Vec<LeftOut>,
     understood: Vec<LeftOut>,
@@ -91,6 +93,7 @@ impl<'a> Reader<'a> {
         Reader {
             nvram,
             jobs: BTreeMap::new(),
+            after: BTreeMap::new(),
             used: BTreeSet::new(),
             left_out: Vec::new(),
             understood: Vec::new(),
@@ -148,6 +151,16 @@ impl<'a> Reader<'a> {
         self.jobs.entry(job).or_default().push(Setting::secret(key, value, from));
     }
 
+    /// A setting the job changes only in a plan of its own.
+    fn set_on_its_own(&mut self, job: &'static str, key: &'static str, value: impl Into<String>, from: &[&str]) {
+        self.jobs.entry(job).or_default().push(Setting::plain(key, value, from).on_its_own());
+    }
+
+    /// Whether `job` has a setting `key` read so far.
+    fn has(&self, job: &str, key: &str) -> bool {
+        self.jobs.get(job).is_some_and(|settings| settings.iter().any(|s| s.key() == key))
+    }
+
     fn leave(&mut self, name: impl Into<String>, why: impl Into<String>) {
         let name = name.into();
         self.used.insert(name.clone());
@@ -179,7 +192,10 @@ impl<'a> Reader<'a> {
         let jobs = ORDER
             .iter()
             .copied()
-            .filter_map(|job| self.jobs.get(job).filter(|s| !s.is_empty()).map(|settings| JobImport { job, settings: settings.clone() }))
+            .filter_map(|job| {
+                let settings = self.jobs.get(job).filter(|s| !s.is_empty())?.clone();
+                Some(JobImport { job, settings, after: self.after.get(job).cloned() })
+            })
             .collect();
         Import { jobs, left_out: self.left_out, understood: self.understood, hardware, not_read, notes: self.notes }
     }
@@ -217,7 +233,7 @@ fn is_hardware(name: &str) -> bool {
 }
 
 /// `255.255.255.0` -> 24. Only a mask whose ones come first is a mask.
-fn prefix_of(mask: &str) -> Option<u8> {
+pub(super) fn prefix_of(mask: &str) -> Option<u8> {
     let bits = u32::from(mask.parse::<Ipv4Addr>().ok()?);
     let ones = bits.leading_ones();
     (ones + bits.trailing_zeros() == 32 && ones > 0).then(|| u8::try_from(ones).ok()).flatten()
@@ -234,13 +250,15 @@ fn on_home(value: &str, home: Option<Ipv4Addr>) -> Option<Ipv4Addr> {
     Some(Ipv4Addr::new(a, b, c, last))
 }
 
-/// The last address a device may have on DD-WRT's home network (the one
-/// before its broadcast address), from `lan_ipaddr` and `lan_netmask`.
-fn last_host(r: &Reader, home: Option<Ipv4Addr>) -> Option<Ipv4Addr> {
+/// The first and last address a device may have on DD-WRT's home network
+/// (after its network address, before its broadcast address), from
+/// `lan_ipaddr` and `lan_netmask`.
+fn hosts(r: &Reader, home: Option<Ipv4Addr>) -> Option<(Ipv4Addr, Ipv4Addr)> {
     let prefix = r.nvram.get("lan_netmask").and_then(|m| prefix_of(m.trim()))?;
     let host_bits = 32 - u32::from(prefix);
     let broadcast = u32::from(home?) | u32::MAX.checked_shr(u32::from(prefix)).unwrap_or(0);
-    (host_bits >= 2).then(|| Ipv4Addr::from(broadcast - 1))
+    let network = broadcast & !u32::MAX.checked_shr(u32::from(prefix)).unwrap_or(0);
+    (host_bits >= 2).then(|| (Ipv4Addr::from(network + 1), Ipv4Addr::from(broadcast - 1)))
 }
 
 /// The router's home address, if DD-WRT's is readable.
@@ -291,7 +309,7 @@ fn system(r: &mut Reader) {
 /// A time zone by place, as the zone database names it: `Europe/Berlin`,
 /// `America/Argentina/Salta`, `UTC`. The system job checks it against the
 /// zones this router knows.
-fn is_zone_name(zone: &str) -> bool {
+pub(super) fn is_zone_name(zone: &str) -> bool {
     let part = |p: &str| {
         (1..=30).contains(&p.len())
             && p.starts_with(|c: char| c.is_ascii_alphabetic())
@@ -341,6 +359,7 @@ fn address_pool(r: &mut Reader) {
     if let Some(leases) = r.get("static_leases") {
         fixed_addresses(r, leases);
     }
+    after_home(r, "address-pool");
     if r.nvram.get("static_leasenum").is_some() {
         r.understand("static_leasenum", "a count of the rows on DD-WRT's page; the list itself is static_leases.");
     }
@@ -357,6 +376,19 @@ fn address_pool(r: &mut Reader) {
     }
 }
 
+/// DD-WRT's pool, fixed addresses and doors name addresses on DD-WRT's
+/// home network, which this router takes on only when the Home network
+/// plan is kept; until then `job` checks them against the home network it
+/// has now, and would call them wrong. So they come after that plan
+/// (docs/board NET-25).
+fn after_home(r: &mut Reader, job: &'static str) {
+    if !r.has("home-network", "address") || !r.jobs.contains_key(job) {
+        return;
+    }
+    let home = r.jobs.get("home-network").and_then(|s| s.iter().find(|s| s.key() == "address")).map(|s| s.shown()).unwrap_or_default();
+    r.after.insert(job, After { job: "home-network", why: super::after_home_network("DD-WRT", &home) });
+}
+
 fn pool_range(r: &mut Reader, home: Option<Ipv4Addr>) {
     let (start, count) = (r.text("dhcp_start"), r.text("dhcp_num"));
     if let (Some(start), Some(count)) = (start, count) {
@@ -364,13 +396,22 @@ fn pool_range(r: &mut Reader, home: Option<Ipv4Addr>) {
         let count: Option<u32> = count.parse().ok().filter(|n| (1..=65_534).contains(n));
         match (first, count) {
             (Some(first), Some(count)) => match u32::from(first).checked_add(count - 1).map(Ipv4Addr::from) {
-                Some(last) => match last_host(r, home) {
+                Some(last) => match hosts(r, home) {
                     // DD-WRT's start and count describe addresses on its own
-                    // LAN; a range past the LAN's last host is not one the
-                    // address pool can lend, so it is left out (docs/board NET-12).
-                    Some(end) if last > end || first > end => r.leave(
+                    // LAN; a range outside the LAN's hosts, or over the
+                    // router's own address, is not one the address pool can
+                    // lend, so it is left out (docs/board NET-12, NET-25).
+                    Some((_, end)) if last > end || first > end => r.leave(
                         "dhcp_num",
                         format!("{first} and {count} addresses after it run past {end}, the last address of DD-WRT's home network; set the range on the Address pool page."),
+                    ),
+                    Some((start, _)) if first < start => r.leave(
+                        "dhcp_start",
+                        format!("{first} is before {start}, the first address of DD-WRT's home network; set the range on the Address pool page."),
+                    ),
+                    _ if home.is_some_and(|h| first <= h && h <= last) => r.leave(
+                        "dhcp_start",
+                        format!("the range {first} to {last} holds the router's own address; set the range on the Address pool page."),
                     ),
                     _ => {
                         r.set("address-pool", "first", first.to_string(), &["dhcp_start", "lan_ipaddr"]);
@@ -618,13 +659,29 @@ fn wireless_network(r: &mut Reader) {
     if r.text(&name("txpwr")).is_some() {
         r.leave(name("txpwr"), "Broadcom builds write transmit power in milliwatts; wick sets it in dBm on the Wireless network page.");
     }
-    if r.text(&name("regdomain")).is_some() || r.text("wl_regdomain").is_some() {
-        r.understand(
-            &name("regdomain"),
-            "the country's radio rules come from the radio itself (its regulatory setting), which wick reads; nothing to set.",
-        );
-    }
+    country(r, &p);
     guest(r, &p);
+}
+
+/// The Wi-Fi's country. DD-WRT's mac80211 builds keep one for every radio,
+/// as a name (`wlan0_regdomain=UNITED_STATES`), and write its two letters
+/// into hostapd's file ([`countries`] says where this was read). wick takes
+/// the two letters, and a new country only in a plan of its own, as the
+/// Wireless network page asks.
+fn country(r: &mut Reader, radio: &str) {
+    let own = format!("{radio}_regdomain");
+    if radio != "wlan0" && r.nvram.get(&own).is_some() {
+        r.understand(&own, "DD-WRT takes every radio's country from wlan0_regdomain; this one is not used.");
+    }
+    if let Some(name) = r.text("wlan0_regdomain") {
+        match countries::code_of(name) {
+            Some(code) => r.set_on_its_own("wireless-network", "country", code, &["wlan0_regdomain"]),
+            None => r.leave("wlan0_regdomain", "this name is not a country wick knows (DD-WRT also names regions, tests and bands this way); set the country's two letters on the Wireless network page."),
+        }
+    }
+    if r.text("wl_regdomain").is_some() {
+        r.leave("wl_regdomain", "a Broadcom build's country: how it is written is not described in a source read here; set the country's two letters on the Wireless network page.");
+    }
 }
 
 /// A second network on the same radio (DD-WRT's "virtual interface",
@@ -737,7 +794,7 @@ fn security(r: &mut Reader, network: &str, guest: bool) {
 }
 
 /// A WPA pass phrase: 8 to 63 plain characters (not a raw 64-digit key).
-fn is_pass_phrase(phrase: &str) -> bool {
+pub(super) fn is_pass_phrase(phrase: &str) -> bool {
     (8..=63).contains(&phrase.len()) && phrase.chars().all(|c| c.is_ascii() && !c.is_ascii_control())
 }
 
@@ -886,6 +943,7 @@ fn door_forwarding(r: &mut Reader) {
     } else if r.get("dmz_ipaddr").is_some() {
         r.understand("dmz_ipaddr", "the DMZ was off in DD-WRT; nothing to bring.");
     }
+    after_home(r, "door-forwarding");
 }
 
 enum Door {
@@ -897,11 +955,14 @@ enum Door {
 /// (`tcp 8080 10.77.0.50:80`):
 ///
 /// - `forward_spec` (one door): `name:on:tcp:8080>192.168.1.50:80`,
-///   optionally `<sender range` at the end;
+///   optionally `<senders` at the end: DD-WRT passes them to iptables as
+///   the source (`-s`), so they are one IPv4 address or network, and the
+///   door is for them only;
 /// - `forward_port` (a range): `name:on:both:6000:6010>192.168.1.50`.
 ///
-/// A door open only to some senders is refused: wick cannot limit a door
-/// to some senders yet, and opening it to everyone would widen it.
+/// A door for some senders keeps them last, as wick writes it (`… 198.51.100.0/24`);
+/// senders wick cannot read leave the door out, since opening it to
+/// everyone would widen it.
 fn door(entry: &str, range: bool) -> Result<Door, String> {
     let (rule, senders) = match entry.split_once('<') {
         Some((rule, senders)) => (rule, Some(senders)),
@@ -918,9 +979,10 @@ fn door(entry: &str, range: bool) -> Result<Door, String> {
     if on == "off" {
         return Ok(Door::Off);
     }
-    if senders.is_some_and(|s| !s.is_empty() && s != "0.0.0.0/0") {
-        return Err("this door was open only to some senders. wick cannot limit a door to some senders yet, and opening it to everyone would widen it, so it is left out: add it on the Door forwarding page when that comes.".into());
-    }
+    let only_from = match senders.filter(|s| !s.is_empty()) {
+        Some(text) => sender_network(text)?,
+        None => None,
+    };
     let protocol = match protocol {
         "tcp" | "udp" | "both" => protocol,
         _ => return Err(format!("\"{protocol}\" is not tcp, udp or both.")),
@@ -935,16 +997,33 @@ fn door(entry: &str, range: bool) -> Result<Door, String> {
         None => (to, None),
     };
     let address: Ipv4Addr = target.0.parse().map_err(|_| "its device address is not an IPv4 address.".to_string())?;
-    let line = match target.1 {
+    let mut line = match target.1 {
         Some(inside) if inside != ports => format!("{protocol} {ports} {address}:{inside}"),
         _ => format!("{protocol} {ports} {address}"),
     };
+    if let Some(senders) = only_from {
+        line.push_str(&format!(" {senders}"));
+    }
     Ok(Door::Open { name: name.to_string(), line })
+}
+
+/// The senders after `<`, as wick's door list writes them: `198.51.100.7`
+/// or `198.51.100.0/24`; `None` for everyone (`0.0.0.0/0`). A network
+/// written with host bits, an IPv6 one or a word is refused, so the door
+/// is left out rather than opened to more senders than DD-WRT allowed.
+pub(super) fn sender_network(text: &str) -> Result<Option<String>, String> {
+    let refuse = "this door was only for some senders, written in a way that is not one IPv4 address or network like 198.51.100.0/24; it is left out rather than opened to everyone. Add it on the Door forwarding page.";
+    let cidr = Cidr::parse(text).filter(|c| c.address.is_ipv4() && c.is_network()).ok_or(refuse)?;
+    Ok(match cidr.prefix {
+        0 => None,
+        32 => Some(cidr.address.to_string()),
+        _ => Some(cidr.to_string()),
+    })
 }
 
 /// A short name for a door or rule (wick's labels: letters, digits, `-`,
 /// `_`, at most 32), made from DD-WRT's, each used once.
-fn unique_label(wanted: &str, taken: &mut BTreeSet<String>, number: usize) -> String {
+pub(super) fn unique_label(wanted: &str, taken: &mut BTreeSet<String>, number: usize) -> String {
     let tidy: String =
         wanted.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '-' }).take(LABEL_MOST - 4).collect();
     let base = if Label::parse(&tidy).is_ok() && !tidy.chars().all(|c| c == '-') { tidy } else { format!("door-{number}") };
@@ -1176,7 +1255,7 @@ fn features(r: &mut Reader) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// A DD-WRT router's settings, made up here (no real backup, no private
@@ -1219,6 +1298,7 @@ wlan1_closed=0
 wlan1_ap_isolate=0
 wlan1_txpwrdbm=20
 wlan1_regdomain=UNITED_STATES
+wlan0_regdomain=GERMANY
 wlan1_mode=ap
 wlan1.1_ssid=Visitors
 wlan1.1_akm=psk2
@@ -1305,15 +1385,31 @@ size: 32775 bytes (-7 left)
         }
     }
 
+    /// K-43: DD-WRT gives `forward_spec`'s senders to iptables as the
+    /// source, so they come across as wick's "only from"; senders wick
+    /// cannot read leave the door out, never open it to everyone.
     #[test]
-    fn doors_come_across_except_one_limited_to_some_senders_or_switched_off() {
+    fn doors_come_across_with_their_senders_and_a_switched_off_one_does_not() {
         let i = sample();
         assert_eq!(
             value(&i, "door-forwarding", "doors").as_deref(),
-            Some("web tcp 8080 10.77.0.50:80\ngame both 3074 10.77.0.51\nrange udp 6000-6010 10.77.0.51")
+            Some("web tcp 8080 10.77.0.50:80\ngame both 3074 10.77.0.51\ncam tcp 554 10.77.0.52 198.51.100.0/24\nrange udp 6000-6010 10.77.0.51")
         );
-        assert!(i.left_out.iter().any(|l| l.key == "forward_spec (entry 3)" && l.why.contains("some senders")));
         assert!(i.understood.iter().any(|l| l.key == "forward_spec (entry 4)"));
+        let spec = |entry: &'static str| import(&Nvram::from_pairs(&[("forward_spec", entry)]));
+        assert_eq!(
+            value(&spec("one:on:udp:9>10.77.0.9:9<203.0.113.7"), "door-forwarding", "doors").as_deref(),
+            Some("one udp 9 10.77.0.9 203.0.113.7")
+        );
+        assert_eq!(value(&spec("all:on:udp:9>10.77.0.9:9<0.0.0.0/0"), "door-forwarding", "doors").as_deref(), Some("all udp 9 10.77.0.9"));
+        for odd in ["a:on:udp:9>10.77.0.9:9<203.0.113.7/24", "a:on:udp:9>10.77.0.9:9<2001:db8::/32", "a:on:udp:9>10.77.0.9:9<office"] {
+            let i = spec(odd);
+            assert_eq!(value(&i, "door-forwarding", "doors"), None, "{odd}");
+            assert!(
+                i.left_out.iter().any(|l| l.key == "forward_spec (entry 1)" && l.why.contains("rather than opened to everyone")),
+                "{odd}"
+            );
+        }
         assert!(i.left_out.iter().any(|l| l.key == "upnp_enable"));
     }
 
@@ -1438,12 +1534,92 @@ size: 32775 bytes (-7 left)
         assert!(tuesday.left_out.iter().any(|l| l.key == "schedule_enable"));
     }
 
-    /// Every key the importer writes is a field on its job's form, as the
-    /// registry builds the job and the simulated board shows it (a way's
-    /// own fields appear after a look). So no job's code is imported: the
-    /// form is the contract (A23, A33).
+    /// K-43: the country DD-WRT keeps by name for every radio comes across
+    /// as two letters, to change on its own; a name that is no country is
+    /// left out with why.
     #[test]
-    fn every_setting_the_importer_writes_is_a_field_on_its_jobs_form() {
+    fn the_wifi_country_comes_across_as_two_letters_to_change_on_its_own() {
+        let i = sample();
+        assert_eq!(value(&i, "wireless-network", "country").as_deref(), Some("DE"));
+        let wifi = i.job("wireless-network").map(|j| j.settings.clone()).unwrap_or_default();
+        assert!(wifi.iter().any(|s| s.key() == "country" && s.is_on_its_own()), "a new country is a plan of its own");
+        assert!(i.understood.iter().any(|l| l.key == "wlan1_regdomain"), "only wlan0's is DD-WRT's country");
+        let region = import(&Nvram::from_pairs(&[("wlan0_ssid", "Home"), ("wlan0_akm", "psk2"), ("wlan0_regdomain", "EUROPE")]));
+        assert_eq!(value(&region, "wireless-network", "country"), None);
+        assert!(region.left_out.iter().any(|l| l.key == "wlan0_regdomain"));
+    }
+
+    /// NET-25: a pool inside DD-WRT's own LAN is right for that LAN; it is
+    /// checked against it, and its plan comes after the Home network's.
+    #[test]
+    fn a_pool_is_checked_against_dd_wrts_home_network_and_comes_after_its_plan() {
+        let lan = |start: &'static str| {
+            import(&Nvram::from_pairs(&[
+                ("lan_ipaddr", "192.168.50.1"),
+                ("lan_netmask", "255.255.255.0"),
+                ("dhcp_start", start),
+                ("dhcp_num", "50"),
+            ]))
+        };
+        let i = lan("100");
+        assert_eq!(value(&i, "address-pool", "first").as_deref(), Some("192.168.50.100"));
+        let after = i.job("address-pool").and_then(|j| j.after.clone());
+        assert!(after.is_some_and(|a| a.job == "home-network" && a.why.contains("192.168.50.1/24")), "{:?}", i.job("address-pool"));
+        let before = lan("192.168.49.5");
+        assert_eq!(value(&before, "address-pool", "first"), None);
+        assert!(before.left_out.iter().any(|l| l.key == "dhcp_start" && l.why.contains("192.168.50.1")), "{:?}", before.left_out);
+        let door = import(&Nvram::from_pairs(&[
+            ("lan_ipaddr", "192.168.50.1"),
+            ("lan_netmask", "255.255.255.0"),
+            ("forward_spec", "cam:on:tcp:554>192.168.50.52:554"),
+        ]));
+        assert!(
+            door.job("door-forwarding").and_then(|j| j.after.as_ref()).is_some_and(|a| a.job == "home-network"),
+            "doors name DD-WRT's addresses too"
+        );
+        let over_router = lan("1");
+        assert!(over_router.left_out.iter().any(|l| l.why.contains("router's own address")), "{:?}", over_router.left_out);
+    }
+
+    /// NET-25 on this router's forms (home network 10.77.0.1/24): the pool
+    /// waits for the Home network plan with why, and names no wrong network.
+    #[test]
+    fn on_this_routers_forms_the_pool_waits_for_the_home_network_plan() {
+        let concepts = looked_concepts();
+        let i = import(&Nvram::from_pairs(&[
+            ("lan_ipaddr", "192.168.50.1"),
+            ("lan_netmask", "255.255.255.0"),
+            ("dhcp_start", "100"),
+            ("dhcp_num", "50"),
+        ]));
+        let mut changed = BTreeSet::new();
+        let fits: Vec<(&str, super::super::Fit)> = i
+            .jobs
+            .iter()
+            .filter_map(|job| Some((job.job, job.fit_after(&concepts.iter().find(|c| c.about().id == job.job)?.fields(), &mut changed))))
+            .collect();
+        let pool = fits.iter().find(|(job, _)| *job == "address-pool").map(|(_, fit)| fit.clone()).unwrap_or_default();
+        assert!(pool.typed.is_empty(), "nothing proposed for the pool yet");
+        assert!(pool.refused.iter().any(|l| l.why.starts_with("ready after the Home network plan")), "{pool:?}");
+        assert!(!pool.refused.iter().any(|l| l.why.contains("10.77.0.1")));
+        let same_lan = import(&Nvram::from_pairs(&[
+            ("lan_ipaddr", "10.77.0.1"),
+            ("lan_netmask", "255.255.255.0"),
+            ("dhcp_start", "100"),
+            ("dhcp_num", "50"),
+        ]));
+        let mut changed = BTreeSet::new();
+        let typed: Vec<String> = same_lan
+            .jobs
+            .iter()
+            .filter_map(|job| Some(job.fit_after(&concepts.iter().find(|c| c.about().id == job.job)?.fields(), &mut changed)))
+            .flat_map(|fit| fit.typed.into_iter().map(|(key, _)| key))
+            .collect();
+        assert!(typed.contains(&"first".to_string()), "the same home network: the pool is proposed now ({typed:?})");
+    }
+
+    /// The jobs as the registry builds them, looked at on the simulated board.
+    pub(crate) fn looked_concepts() -> Vec<crate::concept::Concept> {
         use crate::machine::Machine;
         let machine = crate::simulated::Simulated::new();
         let mut concepts = crate::registry::built();
@@ -1452,6 +1628,16 @@ size: 32775 bytes (-7 left)
             concept.adopt(&mut |way, look| machine.look(way, look));
             concept.look(&mut |way, look| machine.look(way, look));
         }
+        concepts
+    }
+
+    /// Every key the importer writes is a field on its job's form, as the
+    /// registry builds the job and the simulated board shows it (a way's
+    /// own fields appear after a look). So no job's code is imported: the
+    /// form is the contract (A23, A33).
+    #[test]
+    fn every_setting_the_importer_writes_is_a_field_on_its_jobs_form() {
+        let concepts = looked_concepts();
         let more = [
             ("wan_proto", "static"),
             ("wan_ipaddr", "203.0.113.7"),

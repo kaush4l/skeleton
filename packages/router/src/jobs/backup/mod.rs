@@ -259,6 +259,10 @@ pub struct Settings {
     pub name: Option<BackupName>,
     #[serde(skip)]
     pub pasted: Option<Pasted>,
+    /// Text was pasted but is not a backup: reading it already said why,
+    /// so the check does not add "paste the whole text" (K-46).
+    #[serde(skip)]
+    pub pasted_unreadable: bool,
     /// The copy whose text the page shows, to save it off the router.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shown: Option<BackupName>,
@@ -537,7 +541,10 @@ impl Job for Backup {
             None | Some("") => s.pasted = None,
             Some(text) => match Pasted::parse(text) {
                 Ok(pasted) => s.pasted = Some(pasted),
-                Err(why) => problems.push(Problem::about("pasted", why)),
+                Err(why) => {
+                    s.pasted_unreadable = true;
+                    problems.push(Problem::about("pasted", why));
+                }
             },
         }
         s.tuning.apply(changes, ABOUT.parameters);
@@ -602,6 +609,7 @@ fn check_settings(s: &Settings, seen: &Seen) -> Vec<Problem> {
         Task::BringIn => {
             problems.extend(check_new_name(s, seen));
             match &s.pasted {
+                None if s.pasted_unreadable => {}
                 None => problems.push(Problem::about("pasted", "Paste the whole text of the backup to add.")),
                 Some(pasted) if pasted.text.len() > largest(s) => problems.push(Problem::about(
                     "pasted",
@@ -1566,6 +1574,20 @@ mod tests {
     #[test]
     fn saving_with_no_settings_files_is_a_problem() {
         assert!(says(&check_settings(&named(Task::Save, "x"), &seen_with(vec![]))).contains("nothing to copy"));
+    }
+
+    /// K-46: a paste that is not a backup is one problem, what is wrong
+    /// with it, not that plus "paste the whole text".
+    #[test]
+    fn a_bad_paste_is_answered_with_one_problem() {
+        let concept = looked(&board_with_settings(Simulated::new()));
+        let proposal = propose(&concept, &[("task", "add-pasted"), ("name", "from-laptop"), ("pasted", "not a backup at all")]);
+        let about_paste: Vec<&str> =
+            proposal.problems().iter().filter(|p| p.setting.as_deref() == Some("pasted")).map(|p| p.says.as_str()).collect();
+        assert_eq!(about_paste.len(), 1, "{about_paste:?}");
+        assert!(about_paste[0].starts_with("This is not a backup"), "{about_paste:?}");
+        let empty = propose(&concept, &[("task", "add-pasted"), ("name", "from-laptop")]);
+        assert!(empty.problems().iter().any(|p| p.says.contains("Paste the whole text")), "nothing pasted is still said");
     }
 
     #[test]
