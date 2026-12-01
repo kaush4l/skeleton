@@ -1048,7 +1048,8 @@ impl Lifecycle {
             Actor::Agent(_, name) => format!("the agent \"{}\"", name.as_str()),
             other => other.says().to_string(),
         };
-        let says = format!("The owner turned down {asker}'s plan to change {}. Nothing ran.", planned.job);
+        let title = self.concept(&planned.job).map_or(planned.job.as_str(), |c| c.about().title);
+        let says = format!("The owner turned down {asker}'s plan to change {title}. Nothing ran.");
         let _ = self.journal.note(plan_id, &says);
         Ok(says)
     }
@@ -1869,7 +1870,7 @@ mod tests {
         let page = t.life.plan_screen(&plan, secs(2)).map(|n| n.labels().join("\n")).unwrap_or_default();
         assert!(page.contains("Turn it down"), "{page}");
         let says = t.life.decline(&plan).unwrap_or_default();
-        assert!(says.contains("turned down the agent \"desk-agent\"'s plan to change wireless-network"), "{says}");
+        assert!(says.contains("turned down the agent \"desk-agent\"'s plan to change Wireless network"), "{says}");
         assert_eq!(t.life.waiting_for_owner().count(), 0);
         assert!(t.life.plan(&plan).is_none() && t.life.in_flight(secs(3)).is_none(), "dropped, and nothing ran");
         assert!(t.life.approve(&plan, secs(3)).is_err(), "a plan turned down cannot be approved after");
