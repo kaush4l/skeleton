@@ -78,7 +78,9 @@ messages labelled 20 only to the ports of street 20.
 
 ## The ways
 
-One way does this job today.
+Two ways do this job, over the same NetworkManager profiles. The board runs
+the first. Each says it runs the job only from the main profile's IPv4
+method (`shared` or `manual`), so exactly one does.
 
 ### NetworkManager bridges, shared mode
 
@@ -119,8 +121,64 @@ profiles, never `wick-lan` or the uplink's.
   (`systemctl show -p ActiveState --value wick-dnsmasq@<bridge>.service`).
 - Its own setting: the main profile's name, kept in `home-network.json`
   under `way_settings` (`wick-lan` unless it says otherwise).
-- It changes only a main profile that is already in shared mode, and it
-  cannot join a plain (untagged) cable port into a network yet.
+- It cannot join a plain (untagged) cable port into a network yet.
+- Also reads: each PPPoE login's and provider VLAN's parent port
+  (`nmcli -t -f connection.id,connection.type,pppoe.parent,vlan.parent connection show <profile>`),
+  so no home VLAN rides on a port an uplink uses, and the running firewall
+  rules (`nft -j list ruleset`, needs root), to show whether wick's own
+  table shares the home network yet.
+
+### NetworkManager bridges, routed (wick lends and shares)
+
+Trade-off: the main home network is a plain routed bridge, so doors, the
+DMZ, one-to-one addresses and tunnels to home devices work, and wick's own
+pool and table do what NetworkManager did; it needs both of them running
+first, names wait for the pool's next plan, and Name lookup's own settings
+do not reach this bridge until Name lookup has a way for it.
+
+Why it exists: in shared mode NetworkManager keeps a table of its own,
+`table ip nm-shared-br-wick`, whose forward chain ends
+`iifname "br-wick" reject` and `oifname "br-wick" reject`. A drop or a
+reject in any table wins, and the table is not wick's to change, so no door
+to a home device can open while the home network is shared. This way keeps
+the bridge, its address (`10.77.0.1/24` on the board) and its devices'
+leases, and tells NetworkManager it is a plain bridge
+(`ipv4.method manual`). NetworkManager then stops lending addresses,
+answering names, sharing the uplink and turning connections away there;
+wick's address pool and wick's sharing table go on with the first and the
+third, and the address pool's next plan answers names too.
+
+- Needs: `nmcli` (`apt install network-manager`).
+- Reads: what the shared way reads, and `/proc/sys/net/ipv4/ip_forward`.
+- Its own setting: the same as the shared way's. Only `wick-lan` leaves
+  shared mode this way.
+- The other networks (the guest network's `br-guest` and any other) stay
+  in shared mode; only the main one leaves.
+
+### Leaving shared mode, in order
+
+Each step is its own page's plan, high impact, with the keep window, and
+each is undone by handing back. The page's card "Out of NetworkManager's
+shared mode" shows each step's state, read from the machine.
+
+1. **Address pool**: choose "dnsmasq of its own" under Way, with a range.
+   It lends the addresses from then on; the leases and fixed addresses are
+   carried across.
+2. **Address sharing**: choose "nftables: wick's own table" under Way. It
+   shares the uplink beside NetworkManager for a while (no harm).
+3. **Home network**: choose "NetworkManager bridges, routed" under Way.
+   Refused until steps 1 and 2 run (the pool's unit on `br-wick`, and a
+   table other than NetworkManager's sharing `10.77.0.0/24`).
+4. **Address pool once more**: plan it; its dnsmasq drops `port=0` and
+   answers names on the bridge, passing them to the router's own resolver.
+   Until then, names on the bridge are not answered.
+
+What stops applying on the bridge once it is routed: Name lookup's own
+settings (chosen servers, DNSSEC, rebinding protection, wildcard
+blocklists; they are written for NetworkManager's dnsmasq) and IPv6
+announcements made by NetworkManager's dnsmasq. Going back is the same
+steps in reverse: this page first (choose the shared way), then address
+sharing, then the address pool.
 
 ## What this page shows
 
@@ -190,12 +248,24 @@ it joins (`home`, or another network's name):
 30 end0 home
 ```
 
-The port must be one of the router's cable ports, not the uplink (a
-provider's VLAN belongs on the Uplink page) and not already a plain port of
+The port must be one of the router's cable ports, not one an uplink rides
+on: not one a road to the internet leaves by (in any routing table, a spare
+uplink waiting with a higher cost included), and not the port under a PPPoE
+login or the provider's VLAN (home frames would leave tagged on the
+provider's wire; a provider's VLAN belongs on the Uplink page), and not
+already a plain port of
 a bridge (the bridge would take every frame first). One VLAN number appears
 once. The network must be in the list above. Expert note: 802.1Q VLAN
 interfaces (`vlan<id>`), each a port of its network's bridge; at most the
 parameter "Most VLAN ports".
+
+### Way
+
+Which way runs the home networks: NetworkManager's shared mode, or a plain
+routed bridge with wick's own pool and sharing. Choosing the other makes one
+handover plan (see "Leaving shared mode, in order"). Always high impact.
+Expert note: a handover plan between two ways of one job (architecture
+A67).
 
 ### Widest home network
 

@@ -442,7 +442,7 @@ fn check_offer(own: &Own, facts: &Facts) -> Vec<Problem> {
                 let closed = claim.interface.as_deref().and_then(|i| Some((i, facts.ruleset.as_ref()?.refuses_new_into(i)?)));
                 if let Some((interface, table)) = closed {
                     problems.push(problem(format!(
-                        "{range} is on {interface}, and {table} turns away every new connection into {interface} that did not start there (NetworkManager's shared mode), so other Tailscale devices would reach the router and no device on it. Share that network with wick's own table first (Address sharing), then offer it."
+                        "{range} is on {interface}, and {table} turns away every new connection into {interface} that did not start there (NetworkManager's shared mode), so other Tailscale devices would reach the router and no device on it. To offer it, take that network out of shared mode first: the Home network page leads through the three plans (the address pool, address sharing, then the home network's routed way)."
                     )));
                 }
             }

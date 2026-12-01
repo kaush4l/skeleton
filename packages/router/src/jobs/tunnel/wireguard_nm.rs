@@ -884,7 +884,7 @@ fn check_new_end(own: &Own, facts: &Facts) -> Vec<Problem> {
 /// program's table closes to new connections from outside (NW-01).
 fn closed_homes(closed: &[String]) -> String {
     format!(
-        "Other ends reach the router, but no home device on it while {} (NetworkManager's shared mode). Sharing the home network with wick's own table instead (Address sharing) has no such refusal.",
+        "Other ends reach the router, but no home device on it while {} (NetworkManager's shared mode). To reach them, take that network out of shared mode first: the Home network page leads through the three plans (the address pool, address sharing, then the home network's routed way).",
         closed.join(", and ")
     )
 }

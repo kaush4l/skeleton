@@ -269,8 +269,10 @@ another program's table closes to new connections from outside is refused,
 with the table's name: on the board, NetworkManager's shared mode keeps
 `table ip nm-shared-br-wick`, which rejects every new connection into
 `br-wick` that did not start there, so other devices would reach the router
-and no home device. Share the home network with wick's own table (Address
-sharing) first. Expert note: `--advertise-routes` (subnet router).
+and no home device. Take the home network out of shared mode first: the
+Home network page leads through the three plans (address pool, address
+sharing, then its routed way). Expert note: `--advertise-routes` (subnet
+router).
 
 ## Exactly what Apply does on the board
 
@@ -326,7 +328,8 @@ only when it works.
   doors over WireGuard are off until you turn them on. While the home
   network is in NetworkManager's shared mode, its table refuses new
   connections into `br-wick` from the tunnel whatever the gatekeeper says;
-  the WireGuard plan's notice and this page say so.
+  the WireGuard plan's notice and this page say so, and point at the Home
+  network page, which leads it out of shared mode in three plans.
 - Tailscale's coordination server decides which keys the router trusts.
 
 ## Sources

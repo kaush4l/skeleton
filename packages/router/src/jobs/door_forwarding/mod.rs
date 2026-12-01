@@ -348,7 +348,7 @@ fn check(s: &Settings, seen: &Seen) -> Vec<Problem> {
     for (_, network_if) in s.doors.iter().map(|d| d.to).chain(s.dmz).filter_map(|to| seen.network_of(to)) {
         if let Some(table) = seen.ruleset.as_ref().and_then(|r| r.refuses_new_into(network_if)) {
             problems.push(Problem::general(format!(
-                "{table} turns away every new connection into {network_if} that did not start there (NetworkManager's shared mode does this), so no door to a device on {network_if} could ever open. Its rules are not wick's to change: the home network would have to leave shared mode (the home network and address sharing jobs)."
+                "{table} turns away every new connection into {network_if} that did not start there (NetworkManager's shared mode does this), so no door to a device on {network_if} could ever open. Its rules are not wick's to change: take that network out of shared mode first: the Home network page leads through the three plans (the address pool, address sharing, then the home network's routed way)."
             )));
             break;
         }

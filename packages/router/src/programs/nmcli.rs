@@ -175,6 +175,39 @@ pub const VLAN_FIELDS: &str = "connection.id,connection.interface-name,vlan.pare
 
 pub const READ_VLAN: Allow = Allow::Program { program: "nmcli", args: &["-t", "-f", VLAN_FIELDS, "connection", "show", "*"] };
 
+/// How the main home profile (`wick-lan`) runs IPv4: `shared`
+/// (NetworkManager lends addresses, answers names, shares the uplink and
+/// turns away new connections into the bridge) or `manual` (a plain routed
+/// bridge with its address: the address pool and address sharing are
+/// wick's). The home network's two ways set it, each its own, in a
+/// handover (round-3 judging, NW3-01); only on the profile wick makes.
+pub const SET_HOME_METHOD: Change = Change::high(
+    Allow::Program { program: "nmcli", args: &["connection", "modify", HOME_PROFILE, "ipv4.method", "*"] },
+    "takes the home network in or out of NetworkManager's shared mode: every device drops for a few seconds, and in or out goes NetworkManager's own address pool, name server, address sharing and refusal of new connections into the bridge",
+);
+
+/// The connection a profile runs on top of: a PPPoE login's port
+/// (`pppoe.parent`) or a VLAN's (`vlan.parent`). Fields of a setting the
+/// profile does not have are left out of the answer.
+pub const PARENT_FIELDS: &str = "connection.id,connection.type,pppoe.parent,vlan.parent";
+
+pub const READ_PARENT: Allow = Allow::Program { program: "nmcli", args: &["-t", "-f", PARENT_FIELDS, "connection", "show", "*"] };
+
+/// The parent question for one profile.
+pub fn parent(profile: &str) -> Look {
+    show(PARENT_FIELDS, profile)
+}
+
+/// The interface a profile runs on top of, from the answer to [`parent`].
+pub fn parse_parent(text: &str) -> Option<String> {
+    let fields = parse_fields(text);
+    ["pppoe.parent", "vlan.parent"]
+        .iter()
+        .filter_map(|key| fields.get(*key))
+        .map(|p| p.trim().to_string())
+        .find(|p| !p.is_empty() && p != "--" && crate::net::is_interface_name(p))
+}
+
 /// Making another home network: a bridge profile in shared mode, so
 /// NetworkManager also runs an address pool and name server for it and
 /// shares the uplink with it (NAT). IPv6 is off on it until the IPv6 page
