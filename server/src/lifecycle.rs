@@ -35,11 +35,10 @@
 //! - **The clock** (a schedule the owner approved, `schedule.rs`) applies
 //!   and keeps through the same path, as its own actor: only a plan the
 //!   owner approved when the line was made, and only in apply mode.
-//! - **After a restore is kept** (a job whose declaration asks for it,
-//!   `AfterKeep::LoadRestoredSettings`: the backup job), every job's settings are
-//!   read again from the restored files, each checked by loading it into a
-//!   fresh copy of its job first; if one cannot be loaded, Keep undoes the
-//!   restore instead.
+//! - **A restore** changes no kept settings: the backup job leaves each
+//!   job's restored settings in `/etc/wick/restored/`, and each job's own
+//!   plan, applied and kept here like any other, is what uses them
+//!   (docs/judging WB2-03). Nothing here reads that folder.
 //! - **Schedule approvals** (what each timetable line was approved to run,
 //!   for a job whose declaration asks, `AfterKeep::StoreTimetableApprovals`)
 //!   are worked out when the schedules job's plan is made, shown on its
@@ -678,8 +677,11 @@ impl Lifecycle {
             if self.after_keep(&planned.job) == AfterKeep::StoreTimetableApprovals {
                 self.store_approvals(planned.approvals.clone());
             }
-            // The job's other plans were made against the old settings.
+            // The job's other plans were made against the old settings, and
+            // a look made before may show facts the saved plan changed (a
+            // backup shown as text): the next page looks again, as after Keep.
             self.plans.retain(|p| p.job != planned.job);
+            self.looked.clear();
             if by.is_agent() {
                 self.agent_last_change = Some(now);
             }
@@ -771,14 +773,6 @@ impl Lifecycle {
     fn finish_keep(&mut self, flight: InFlight, by: Actor) -> Result<String, String> {
         let plan = flight.applied.plan().to_string();
         let after = self.after_keep(&flight.job);
-        let restored = if after == AfterKeep::LoadRestoredSettings {
-            match self.restored_settings(&flight.job) {
-                Ok(restored) => restored,
-                Err(why) => return Err(self.keep_failed(flight, &why)),
-            }
-        } else {
-            Vec::new()
-        };
         let before = self.concept(&flight.job).map(|c| c.settings());
         if let Err(why) = self.save(&flight.job, &flight.settings) {
             return Err(self.keep_failed(flight, &format!("the settings could not be saved ({why})")));
@@ -793,25 +787,7 @@ impl Lifecycle {
         if after == AfterKeep::StoreTimetableApprovals {
             self.store_approvals(flight.approvals);
         }
-        if restored.is_empty() {
-            return Ok("Kept. The new settings are saved.".to_string());
-        }
-        let mut loaded = Vec::new();
-        for (id, text) in restored {
-            match self.save(&id, &text) {
-                Ok(()) => loaded.push(id),
-                Err(why) => {
-                    let _ = self.journal.note(&plan, &format!("the restored settings of {id} could not be saved: {why}"));
-                }
-            }
-        }
-        self.looked.clear();
-        self.plans.clear();
-        let _ = self.journal.note(&plan, &format!("settings restored for {}; each job's page shows its plan", loaded.join(", ")));
-        Ok(format!(
-            "Kept. Restored the settings of {}. Nothing on the machine has changed yet: open each page, check its plan, and apply it.",
-            loaded.join(", ")
-        ))
+        Ok("Kept. The new settings are saved.".to_string())
     }
 
     /// Remember what each timetable line may run, on disk too.
@@ -823,38 +799,6 @@ impl Lifecycle {
                 let _ = self.journal.note("-", &format!("the schedule approvals could not be saved: {why}"));
             }
         }
-    }
-
-    /// The settings a restore wrote into the board's settings folder, each
-    /// checked by loading it into a fresh copy of its job (with this
-    /// machine's ways probed). Only files that differ from the settings in
-    /// use are returned; any that cannot be loaded refuses the whole keep.
-    fn restored_settings(&self, restore_job: &str) -> Result<Vec<(String, String)>, String> {
-        let Some(way) = self.concept(restore_job).and_then(|c| c.way()) else {
-            return Err(format!("{restore_job} has no active way to read the restored files with"));
-        };
-        let mut restored = Vec::new();
-        for concept in &self.concepts {
-            let id = concept.about().id;
-            if id == restore_job {
-                continue;
-            }
-            let look = wick_core::Look::file(&wick_router::jobs::backup::settings_path(id));
-            let text = match self.machine.look(&way, &look) {
-                wick_core::Answer::Text(text) => text,
-                wick_core::Answer::NoSuchFile => continue,
-                wick_core::Answer::Failed(why) => return Err(format!("the restored settings of {id} could not be read ({why})")),
-            };
-            if text == concept.settings() {
-                continue;
-            }
-            let mut fresh = registry::built().into_iter().find(|c| c.about().id == id).ok_or("a job disappeared")?;
-            let machine = self.machine.as_ref();
-            fresh.probe(&|thing| machine.has(thing));
-            fresh.load(&text).map_err(|why| format!("the restored settings of {id} cannot be used: {why}"))?;
-            restored.push((id.to_string(), text));
-        }
-        Ok(restored)
     }
 
     fn keep_failed(&mut self, flight: InFlight, why: &str) -> String {
@@ -1230,6 +1174,16 @@ mod tests {
     }
 
     #[test]
+    fn after_settings_are_saved_with_no_steps_the_next_page_looks_again() {
+        let rules = Rules { look_cache: secs(10), ..rules(Mode::Apply) };
+        let mut t = start_with("saved-looks-again", rules, Box::new(Simulated::new()));
+        let plan = t.life.propose("devices", &typed(&[("strong_signal_dbm", "-50")]), Actor::Owner, secs(1)).unwrap_or_default();
+        assert!(t.life.order_look("devices", secs(2)).is_none(), "a look this young is reused");
+        assert_eq!(t.life.apply(&plan, Actor::Owner, secs(2)), Ok(Outcome::Saved));
+        assert!(t.life.order_look("devices", secs(2)).is_some(), "after a save the page reads the machine again");
+    }
+
+    #[test]
     fn keep_with_an_undo_record_that_cannot_be_removed_undoes_the_change_instead() {
         use std::os::unix::fs::PermissionsExt;
         let mut t = start("keep-fails", Mode::Apply, Simulated::new());
@@ -1407,28 +1361,36 @@ mod tests {
     }
 
     #[test]
-    fn a_kept_restore_loads_the_restored_settings_into_their_jobs() {
+    fn a_kept_restore_changes_no_kept_settings() {
         let mut t = start("restore", Mode::Apply, Simulated::new());
         opened_backup(&t, -55);
         let plan = t.life.propose("backup", &typed(&[("task", "restore")]), Actor::Owner, secs(1)).unwrap_or_default();
-        assert!(t.life.plan(&plan).is_some_and(|p| p.proposal.is_ready() && p.proposal.impact() == Impact::High));
+        assert!(t.life.plan(&plan).is_some_and(|p| p.proposal.is_ready() && p.proposal.impact() == Impact::Low));
         assert!(t.life.apply(&plan, Actor::Owner, secs(2)).is_ok());
-        let kept = t.life.keep(Actor::Owner, secs(3));
-        assert!(kept.as_ref().is_ok_and(|says| says.contains("Restored the settings of devices")), "{kept:?}");
+        assert!(t.life.keep(Actor::Owner, secs(3)).is_ok());
         let saved = std::fs::read_to_string(t.folder.join("settings/devices.json")).unwrap_or_default();
-        assert!(saved.contains("\"strong_signal_dbm\": -55"), "the job uses the restored settings: {saved}");
+        assert!(!saved.contains("-55"), "the kept settings are unchanged: {saved}");
+        let waiting =
+            t.life.machine().look(&wick_router::jobs::backup::plain::WAY, &wick_core::Look::file("/etc/wick/restored/devices.json"));
+        assert!(
+            matches!(&waiting, Answer::Text(text) if text.contains("\"strong_signal_dbm\": -55")),
+            "the restored settings wait for their own job's plan: {waiting:?}"
+        );
     }
 
     #[test]
-    fn a_restore_with_settings_a_job_cannot_load_is_undone_at_keep() {
+    fn a_restore_with_settings_a_job_cannot_load_is_refused_before_it_runs() {
         let mut t = start("restore-bad", Mode::Apply, Simulated::new());
         opened_backup(&t, 50);
         let plan = t.life.propose("backup", &typed(&[("task", "restore")]), Actor::Owner, secs(1)).unwrap_or_default();
-        assert!(t.life.apply(&plan, Actor::Owner, secs(2)).is_ok());
-        let kept = t.life.keep(Actor::Owner, secs(3));
-        assert!(kept.is_err_and(|e| e.starts_with("Not kept") && e.contains("devices")));
-        let saved = std::fs::read_to_string(t.folder.join("settings/devices.json")).unwrap_or_default();
-        assert!(!saved.contains("50"), "the old settings stay");
+        let proposal = t.life.plan(&plan).map(|p| p.proposal.clone());
+        assert!(proposal.as_ref().is_some_and(|p| !p.is_ready()), "{proposal:?}");
+        assert!(
+            proposal
+                .as_ref()
+                .is_some_and(|p| p.problems().iter().any(|why| why.says.contains("devices: its settings cannot be used here"))),
+            "{proposal:?}"
+        );
     }
 
     #[test]

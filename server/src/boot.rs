@@ -444,6 +444,30 @@ mod tests {
         let _ = std::fs::remove_dir_all(&folder);
     }
 
+    /// A restore leaves each job's settings waiting in `restored/` until
+    /// that job's own plan is applied and kept (docs/judging WB2-03): boot
+    /// must never put them back.
+    #[test]
+    fn apply_kept_never_reads_the_restored_folder() {
+        let folder = folder("restored");
+        let waiting = r#"{ "way": "nftables", "settings": { "on": true, "open_doors": "tcp 22 from anywhere" } }"#;
+        std::fs::create_dir_all(folder.join("settings/restored")).unwrap_or_else(|e| panic!("{e}"));
+        std::fs::write(folder.join("settings/restored/gatekeeper.json"), waiting).unwrap_or_else(|e| panic!("{e}"));
+        std::fs::write(folder.join("settings/restored/road-rules.json"), "{}").unwrap_or_else(|e| panic!("{e}"));
+        let kept = kept_jobs(&folder.join("settings"));
+        assert!(kept.is_empty(), "a file waiting in restored/ is not a kept file: {kept:?}");
+        let board = Simulated::new();
+        let backup = wick_router::jobs::backup::plain::WAY;
+        assert!(board.run(&backup, &Command::write_file("/etc/wick/restored/gatekeeper.json", waiting)).is_ok());
+        let mut after = life_on(&folder, Mode::Apply, board);
+        let said = apply_kept_at(&mut after, &kept, Duration::ZERO, Stage::Both).unwrap_or_default();
+        assert!(said[0].contains("no kept table (it was never turned on)"), "{said:#?}");
+        assert!(said.iter().any(|s| s.starts_with("road-rules: no kept settings")), "{said:#?}");
+        let journal = after.recent(400).join("\n");
+        assert!(!journal.contains("restored") && !journal.contains("open_doors"), "{journal}");
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
     #[test]
     fn the_stage_comes_from_the_unit_file_and_by_hand_both_run_firewall_first() {
         assert_eq!(Stage::from_word(Some("before-network")), Stage::BeforeNetwork);

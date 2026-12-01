@@ -126,7 +126,7 @@ The owner has a short time to press Keep. Without it, every step is undone, newe
 | Who | Function | File |
 |---|---|---|
 | server | `Lifecycle::keep`, `Lifecycle::undo`, `Lifecycle::tick`: Keep saves the settings and removes the record, or undoes the change if it cannot; Undo; the deadline | `server/src/lifecycle.rs` |
-| server | `Lifecycle::finish_keep`, `Lifecycle::restored_settings`: save the settings; a kept schedules plan becomes the lines' approvals; a kept restore loads every restored job's settings, each checked first | `server/src/lifecycle.rs` |
+| server | `Lifecycle::finish_keep`: save the settings; a kept schedules plan becomes the lines' approvals (a kept restore changes no kept settings: each job's own plan uses its restored file) | `server/src/lifecycle.rs` |
 | server | `tick_forever`: tell the lifecycle the time once a second, then run any due timetable line | `server/src/main.rs` |
 | core | `Keeper::handle`: Keep in time, Undo, or Tick past the keep window's deadline | `core/src/keep.rs` |
 | router | `applier::undo`, `applier::recover`: newest step first, files back before undo commands; after a crash or a panic, from the record | `packages/router/src/applier.rs` |

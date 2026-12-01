@@ -317,9 +317,6 @@ pub enum WickdCard {
 pub enum AfterKeep {
     /// Only save the job's settings: what every job asks.
     SaveSettings,
-    /// The plan wrote other jobs' settings (a restore): read every job's
-    /// settings again from the restored files, each checked first.
-    LoadRestoredSettings,
     /// The plan was a timetable: keep what each line was approved to run,
     /// worked out when the plan was made.
     StoreTimetableApprovals,

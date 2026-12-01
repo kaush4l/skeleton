@@ -245,8 +245,8 @@ pub const PLACES: &[Spot] = &[
     spot(
         Stage::Keep,
         Part::Server,
-        &["Lifecycle::finish_keep", "Lifecycle::restored_settings"],
-        "save the settings; a kept schedules plan becomes the lines' approvals; a kept restore loads every restored job's settings, each checked first",
+        &["Lifecycle::finish_keep"],
+        "save the settings; a kept schedules plan becomes the lines' approvals (a kept restore changes no kept settings: each job's own plan uses its restored file)",
         SERVER_LIFECYCLE,
     ),
     spot(Stage::Keep, Part::Server, &["tick_forever"], "tell the lifecycle the time once a second, then run any due timetable line", SERVER_MAIN),
