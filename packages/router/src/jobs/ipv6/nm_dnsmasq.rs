@@ -49,9 +49,21 @@
 //! bring it up. Undo puts the files back and the two fields as they were
 //! read. Restarting the home network drops every device: high impact.
 //!
+//! **One folder for every shared network** (round-3 judging NW3-03).
+//! NetworkManager gives every shared network's dnsmasq the same folder, so
+//! the guest's and each VLAN network's dnsmasq read this drop-in too. The
+//! lines that announce and answer DHCPv6 each name the home bridge
+//! (`constructor:br-wick`, `ra-param=br-wick`, `tag:br-wick`), so they do
+//! nothing elsewhere; `listen-address=<router>::1` cannot: every other
+//! dnsmasq would try to listen there too, find it taken, and stop. So the
+//! profile list is read (`nmcli connection show`) and IPv6 is refused
+//! while another `wick-net-*` network exists; the page warns if both are
+//! found running.
+//!
 //! What it cannot do: say "this prefix is gone" when it changes (RFC 7084
-//! L-13), or answer DHCPv6 next to a delegated prefix (NetworkManager runs
-//! no DHCPv6 server for shared IPv6). Whether dnsmasq also names itself as
+//! L-13), answer DHCPv6 next to a delegated prefix (NetworkManager runs
+//! no DHCPv6 server for shared IPv6), or run beside another shared network
+//! (above). Whether dnsmasq also names itself as
 //! a name server in the announcements (RDNSS) is unverified on the board;
 //! names keep working over IPv4.
 
@@ -99,6 +111,7 @@ pub const WAY: WayAbout = WayAbout {
         od::READ_RANDOM,
         Allow::File { path: DROP_IN },
         nft::READ_RULESET,
+        dnsmasq::READ_NETWORK_LIST,
     ],
     changes: &[
         Change::low(Allow::File { path: CHECK_COPY }, "writes a copy of the announcement settings for dnsmasq to check; nothing uses it"),
@@ -157,6 +170,9 @@ pub struct Facts {
     /// The address pool's own dnsmasq runs on the home bridge: restarted
     /// after the profile is brought up (it was bound to the old bridge).
     pub pool_runs: bool,
+    /// The other shared networks: turning IPv6 off brings them up again
+    /// too, so a dnsmasq the old drop-in stopped starts again.
+    pub others: Vec<dnsmasq::OtherNetwork>,
 }
 
 /// The profile's IPv6 fields as read and checked, so undo puts them back
@@ -234,7 +250,11 @@ fn announcement(bridge: &str, s: &Settings) -> String {
     // Name lookup over IPv6: NetworkManager starts dnsmasq listening on the
     // bridge's IPv4 address only, so it is told to answer on the router's
     // IPv6 address too, and to announce that address as the name server
-    // (RDNSS, RFC 8106), keeping IPv4 and IPv6 name lookups in step.
+    // (RDNSS, RFC 8106), keeping IPv4 and IPv6 name lookups in step. The
+    // announcement and DHCPv6 lines name the bridge (`constructor:`,
+    // `ra-param=`, `tag:`); `listen-address` and `enable-ra` cannot, so
+    // the job refuses IPv6 while another shared network reads this folder
+    // (round-3 judging NW3-03).
     if let Some(router) = s.local_prefix.and_then(|p| p.router()) {
         let address = router.address();
         text.push_str(&format!(
@@ -243,8 +263,8 @@ fn announcement(bridge: &str, s: &Settings) -> String {
         ));
         if !s.delegated {
             text.push_str(&format!(
-                "# Name that address as the name server, in announcements (RDNSS, RFC 8106) and DHCPv6.\n\
-                 dhcp-option=option6:dns-server,[{address}]\n"
+                "# Name that address as the name server, in announcements (RDNSS, RFC 8106) and DHCPv6, on {bridge} only.\n\
+                 dhcp-option=tag:{bridge},option6:dns-server,[{address}]\n"
             ));
         }
     }
@@ -268,6 +288,7 @@ impl Way<Ipv6> for NmDnsmasq {
             iw::devices(),
             Look::file(DROP_IN),
             nft::ruleset(),
+            dnsmasq::other_networks_look(),
         ];
         if settings.local_prefix.is_none() {
             looks.push(od::random());
@@ -322,6 +343,16 @@ impl Way<Ipv6> for NmDnsmasq {
         let named: Vec<(String, String)> = seen.bridge.iter().map(|b| (b.clone(), "the home network".to_string())).collect();
         seen.claims = address_plan::seen_claims(&interfaces, &named);
         facts.pool_runs = seen.bridge.as_deref() == Some(nmcli::HOME_BRIDGE) && dnsmasq::pool_runs(answers, own.profile());
+        seen.other_networks = match dnsmasq::see_other_networks(answers) {
+            Ok(others) => {
+                facts.others = others.into_iter().filter(|o| Some(&o.bridge) != seen.bridge.as_ref()).collect();
+                Some(facts.others.iter().map(|o| o.bridge.clone()).collect())
+            }
+            Err(why) => {
+                seen.notes.push(why);
+                None
+            }
+        };
         (seen, facts)
     }
 
@@ -399,10 +430,18 @@ impl Way<Ipv6> for NmDnsmasq {
             ];
             Command::program_with("nmcli", args.map(String::from).to_vec())
         };
-        let mut restarts = nmcli::bring_up_bridge(&profile, &facts.access_points);
-        if facts.pool_runs {
-            restarts.push(dnsmasq::restart_pool_unit(bridge));
-        }
+        // The home network restarts; turning IPv6 off restarts every other
+        // shared network too, whose dnsmasq the old drop-in may have
+        // stopped (round-3 judging NW3-03).
+        let home = dnsmasq::SharedHome {
+            profile: profile.clone(),
+            bridge: Some(bridge.clone()),
+            access_points: facts.access_points.clone(),
+            pool_runs: facts.pool_runs,
+            ..dnsmasq::SharedHome::default()
+        };
+        let others = if new.enabled { &[][..] } else { facts.others.as_slice() };
+        let restarts = dnsmasq::restart_networks(Some(&home), others);
         let step = if new.enabled {
             let Some(router) = new.local_prefix.and_then(|p| p.router()) else { return Plan::empty() };
             let text = announcement(bridge, new);
@@ -439,7 +478,7 @@ impl Way<Ipv6> for NmDnsmasq {
             Step::new("Stop announcing IPv6 on the home network and take the bridge's IPv6 address away")
                 .run(Command::remove_file(DROP_IN))
                 .run(modify("disabled", &[], &(Vec::new(), false)))
-                .notice("The home network restarts: every device drops for a few seconds. Devices keep their local IPv6 addresses until they expire, then use only the old addresses.")
+                .notice(format!("{}: every device on it drops for a few seconds. Devices keep their local IPv6 addresses until they expire, then use only the old addresses.", dnsmasq::restart_sentence(others)))
         };
         let mut step = step;
         for command in &restarts {
@@ -544,7 +583,63 @@ mod tests {
         let proposal = propose(&adopted(), &[("enabled", "on")]);
         let file = proposal.plan().steps[0].commands[0].shown();
         assert!(file.contains("\nlisten-address=fd4a:7f13:c290::1\n"), "{file}");
-        assert!(file.contains("\ndhcp-option=option6:dns-server,[fd4a:7f13:c290::1]\n"), "{file}");
+        assert!(file.contains("\ndhcp-option=tag:br-wick,option6:dns-server,[fd4a:7f13:c290::1]\n"), "{file}");
+    }
+
+    /// NW3-03: the line that makes the home network's dnsmasq answer at the
+    /// router's IPv6 address is read by every shared network's dnsmasq, and
+    /// would stop theirs; so IPv6 is refused while another network is
+    /// shared, and turning it off never is.
+    #[test]
+    fn ipv6_is_refused_while_another_network_shares_the_folder_and_off_is_always_allowed() {
+        let concept = on_board(dnsmasq::with_guest_network);
+        let says: String = propose(&concept, &[("enabled", "on")]).problems().iter().map(|p| p.says.clone()).collect();
+        assert!(says.contains("cannot be on while another network is shared (br-guest)"), "{says}");
+        assert!(propose(&concept, &[("enabled", "off")]).is_ready());
+        assert!(propose(&adopted(), &[("enabled", "on")]).is_ready(), "the board has no other network");
+        let unread = |way: &WayAbout, look: &Look| {
+            if look == &nmcli::list() {
+                return Answer::Failed("nmcli: not running".into());
+            }
+            Simulated::new().look(way, look)
+        };
+        let says: String = propose(&on_board(unread), &[("enabled", "on")]).problems().iter().map(|p| p.says.clone()).collect();
+        assert!(says.contains("The profile list could not be read"), "{says}");
+    }
+
+    /// Turning IPv6 off beside another network also brings that network up
+    /// again, so a dnsmasq the old drop-in stopped starts again.
+    #[test]
+    fn turning_ipv6_off_beside_another_network_restarts_that_network_too() {
+        let on = announcement("br-wick", &Settings { local_prefix: LocalPrefix::parse("fd4a:7f13:c290::/48").ok(), ..Settings::default() });
+        let board = move |way: &WayAbout, look: &Look| match look {
+            Look::File { path } if path == DROP_IN => Answer::Text(on.clone()),
+            _ if look == &nmcli::show(nmcli::HOME_FIELDS, "wick-lan") => Answer::Text(
+                include_str!("../../../fixtures/board/nmcli-wick-lan-more.txt")
+                    .replace("ipv6.method:disabled", "ipv6.method:manual")
+                    .replace("ipv6.addresses:", "ipv6.addresses:fd4a:7f13:c290::1/64"),
+            ),
+            _ => dnsmasq::with_guest_network(way, look),
+        };
+        let proposal = propose(&on_board(board), &[("enabled", "off")]);
+        assert!(proposal.is_ready(), "{:?}", proposal.problems());
+        let shown: Vec<String> =
+            proposal.plan().steps[0].commands.iter().map(Command::shown).filter(|c| !c.starts_with("remove")).collect();
+        assert_eq!(
+            shown[1..],
+            ["nmcli connection up wick-lan", "nmcli connection up wick-net-guest", "systemctl restart hostapd@wlp3s0.service"]
+        );
+    }
+
+    #[test]
+    fn the_page_warns_when_ipv6_runs_beside_another_shared_network() {
+        let on = announcement("br-wick", &Settings { local_prefix: LocalPrefix::parse("fd4a:7f13:c290::/48").ok(), ..Settings::default() });
+        let board = move |way: &WayAbout, look: &Look| match look {
+            Look::File { path } if path == DROP_IN => Answer::Text(on.clone()),
+            _ => dnsmasq::with_guest_network(way, look),
+        };
+        let page = on_board(board).page().labels().join("\n");
+        assert!(page.contains("stops other networks") && page.contains("br-guest cannot answer names"), "{page}");
     }
 
     #[test]

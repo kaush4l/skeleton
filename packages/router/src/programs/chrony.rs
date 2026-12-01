@@ -52,10 +52,41 @@ pub fn served(answers: &Answers) -> Vec<Cidr> {
     answers.text(&Look::file(DROP_IN)).map(allowed).unwrap_or_default()
 }
 
-/// The subnets of the `allow` lines (chrony.conf(5)); other lines and
-/// anything that is not one subnet are skipped.
+/// The subnets of the `allow` lines, read the way chronyd reads them
+/// (chrony.conf(5)): a line is a directive and its words, and a comment is
+/// a whole line starting with `!`, `;`, `#` or `%`, never the end of one.
+/// An `allow` line with anything after its subnet (round-3 judging NW3-05:
+/// a trailing `# br-wick`) is not one chronyd takes, so it is not read as
+/// served either. Other lines are skipped.
 pub fn allowed(text: &str) -> Vec<Cidr> {
-    text.lines().filter_map(|line| line.trim().strip_prefix("allow ")).filter_map(|subnet| Cidr::parse(subnet.trim())).collect()
+    text.lines().filter(|line| !is_comment(line)).filter_map(allow_subnet).collect()
+}
+
+/// The subnet of one `allow <subnet>` line, and nothing else.
+fn allow_subnet(line: &str) -> Option<Cidr> {
+    match line.split_whitespace().collect::<Vec<_>>().as_slice() {
+        ["allow", subnet] => Cidr::parse(subnet),
+        _ => None,
+    }
+}
+
+/// Is this whole line a comment, or empty? chronyd's rule: its first
+/// character that is not a space is one of `!`, `;`, `#`, `%`.
+fn is_comment(line: &str) -> bool {
+    line.trim_start().chars().next().is_none_or(|first| "!;#%".contains(first))
+}
+
+/// The lines of a drop-in that chronyd would refuse at start (or wick could
+/// not read back), each with why, for the one directive wick writes there:
+/// `allow <subnet>`. Tests check every file wick writes for chrony with it.
+pub fn file_problems(text: &str) -> Vec<String> {
+    let lines = text.lines().enumerate().filter(|(_, line)| !is_comment(line));
+    lines
+        .filter(|(_, line)| allow_subnet(line).is_none())
+        .map(|(number, line)| {
+            format!("line {}: \"{line}\" is not \"allow <subnet>\" alone (a comment goes on a line of its own)", number + 1)
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -74,11 +105,21 @@ mod tests {
 
     #[test]
     fn the_router_serves_the_time_only_while_chrony_runs_with_wicks_allow_lines() {
-        let file = "# Written by wick-router (time server)\nallow 10.77.0.0/24\nallow fd00:77::/64\nallow nonsense\n";
+        let file = "# Written by wick-router (time server)\nallow 10.77.0.0/24\n% chrony's other comment mark\nallow fd00:77::/64\nallow nonsense\n";
         let served = served(&answers(Some(file), "active"));
         assert_eq!(served.iter().map(|c| c.to_string()).collect::<Vec<_>>(), ["10.77.0.0/24", "fd00:77::/64"]);
         assert!(super::served(&answers(Some(file), "inactive")).is_empty(), "installed but stopped: nobody is told to ask");
         assert!(super::served(&answers(None, "active")).is_empty(), "chrony runs, but serves nobody");
         assert!(super::served(&Answers::new()).is_empty(), "not read: not served");
+    }
+
+    #[test]
+    fn an_allow_line_with_a_comment_after_it_is_neither_served_nor_taken_by_chronyd() {
+        let trailing = "allow 10.77.0.0/24  # br-wick\n";
+        assert!(allowed(trailing).is_empty(), "chronyd stops on this line, so nothing is served");
+        assert_eq!(file_problems(trailing).len(), 1);
+        let own_line = "# br-wick\nallow 10.77.0.0/24\n";
+        assert!(file_problems(own_line).is_empty());
+        assert_eq!(allowed(own_line).len(), 1);
     }
 }

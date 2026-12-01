@@ -92,7 +92,7 @@ pub const ABOUT: wick_core::About = wick_core::About {
 pub const NAMES_REMEMBERED: Parameter = Parameter {
     key: "names_remembered",
     label: "Names remembered",
-    help: "How many answers the router keeps, so the next device asking gets them at once. 0 remembers nothing. dnsmasq's own default is 150 and its hard limit 10000.",
+    help: "How many answers the router keeps, so the next device asking gets them at once. 0 remembers nothing. dnsmasq's own default is 150 and its hard limit 10000; with its own signature checks (DNSSEC) on, at least 150.",
     unit: "names",
     default: 150,
     min: 0,
@@ -243,6 +243,22 @@ impl Settings {
     pub fn domain(&self) -> DomainName {
         self.local_domain.clone().unwrap_or_else(home_arpa)
     }
+
+    /// Where a router whose name lookup wick has never written starts
+    /// (round-3 judging WB3-11, standard H-02): rebinding protection on,
+    /// with the domains the router's own resolver sends to servers of their
+    /// own (Tailscale's `ts.net`) let through, because those answer with
+    /// private addresses on purpose. Nothing changes on the machine until
+    /// the owner applies a plan; the first plan then carries it.
+    pub fn first(seen: &Seen) -> Settings {
+        let mut exceptions: Vec<DomainName> = Vec::new();
+        for domain in seen.routed_domains.iter().filter_map(|d| DomainName::parse(d).ok()).filter(|d| d.labels() >= 2) {
+            if !exceptions.contains(&domain) {
+                exceptions.push(domain);
+            }
+        }
+        Settings { rebinding_protection: true, rebinding_exceptions: exceptions, ..Settings::default() }
+    }
 }
 
 fn home_arpa() -> DomainName {
@@ -272,6 +288,10 @@ pub struct Seen {
     pub forced_running: bool,
     /// The forced-DNS table runs differently from its file, in a sentence.
     pub forced_drift: Option<String>,
+    /// The bridges of the other networks NetworkManager shares (the
+    /// guest's, each VLAN network's): their dnsmasq reads this job's files
+    /// too, and forced DNS covers them.
+    pub other_networks: Vec<String>,
     pub source: String,
     pub notes: Vec<String>,
 }
@@ -344,7 +364,7 @@ impl Job for NameLookup {
                 "forced_dns",
                 "Send every name question to the router",
                 "forced DNS: home devices' port 53 redirected to the router (nftables dstnat)",
-                "A device that asks its own name server (a television asking 8.8.8.8) gets the router's answer instead, so local names, the blocklist and encrypted DNS apply to it too.",
+                "A device on any home network (the guest network too) that asks its own name server (a television asking 8.8.8.8) gets the router's answer instead, so local names, the blocklist and encrypted DNS apply to it too. Over IPv6 such a question is refused, so the device asks again over IPv4.",
                 FieldKind::Toggle,
                 if s.forced_dns { "on" } else { "off" },
             ),
@@ -663,6 +683,16 @@ fn draw_page(s: &Settings, seen: &Seen) -> Node<Action> {
             s.local_names.iter().map(|l| vec![Node::code(format!("{}.{domain}", l.name)), Node::body(l.address.to_string())]).collect();
         local.push(Node::Table { columns: vec![ColumnName::new("name", "host name"), ColumnName::new("address", "A or AAAA")], rows });
     }
+    if !seen.other_networks.is_empty() {
+        local.push(Node::row(vec![
+            Node::badge("guests see them too", Status::Neutral),
+            Node::body(format!(
+                "{} {} read these names too: NetworkManager gives every shared network's name server one folder, and nothing there limits a name to one network. A guest can learn a home name's address, never reach it (the guest wall drops it). Keeping the names from guests needs a name server of the guest network's own (not built).",
+                seen.other_networks.join(", "),
+                if seen.other_networks.len() == 1 { "can" } else { "can each" }
+            )),
+        ]));
+    }
     local.push(Node::link("Give a service at home a name and a door", Action::open("hosting")));
     Node::column(vec![
         Node::card(now),
@@ -708,7 +738,22 @@ fn domain_servers_card(s: &Settings) -> Node<Action> {
     Node::card(card)
 }
 
-/// What DNSSEC and forced DNS do, and what they cannot.
+/// What rebinding protection does, in words, for the page (WB3-11).
+fn rebinding_words(s: &Settings) -> String {
+    let what = "an answer from the internet that points a name at an address inside a home (10.x, 172.16 to 172.31, 192.168.x, 100.64/10, 127.x, link-local, or unique-local IPv6) is dropped, so a web page cannot use a name of its own to reach the router, the printer or a camera";
+    let local = format!(
+        "Local names and the local domain {} are answered here and are let through; so are the domains under \"Domains allowed to point inside\".",
+        s.domain()
+    );
+    if s.rebinding_protection {
+        format!("On (on by default): {what}. {local}")
+    } else {
+        format!("Off: nothing is dropped. When on (on by default), {what}.")
+    }
+}
+
+/// What rebinding protection, DNSSEC and forced DNS do, and what they
+/// cannot.
 fn checks_card(s: &Settings) -> Node<Action> {
     let dnssec = if s.dnssec {
         "On: answers from signed domains must carry valid signatures (the root zone's keys 20326 and 38696, as IANA publishes them). Until the clock is set from the network, signatures cannot be checked, so the clock is given time servers by address, which need no name lookup."
@@ -716,11 +761,14 @@ fn checks_card(s: &Settings) -> Node<Action> {
         "Off: answers are passed on as they come."
     };
     let forced = if s.forced_dns {
-        "On: a home device's name question to any other server (port 53, IPv4) is answered by the router. Encrypted DNS over HTTPS cannot be caught by port; Firefox is told to leave its own off (use-application-dns.net does not exist here)."
+        "On: on every home network (the guest network and each other network too), a device's name question on port 53 to any other server is answered by the router over IPv4, and refused over IPv6, so the device asks again over IPv4. What a port cannot catch: encrypted DNS over HTTPS travels on port 443 like every web page (Firefox is told to leave its own off: use-application-dns.net does not exist here); encrypted DNS over TLS or QUIC on port 853 is refused only with the switch below; a VPN on the device hides everything."
     } else {
         "Off: devices may ask any name server they like."
     };
     Node::card(vec![
+        Node::anchor("rebinding"),
+        Node::heading("Names that point inside the home (rebinding protection)"),
+        Node::body(rebinding_words(s)),
         Node::anchor("dnssec"),
         Node::heading("Signatures (DNSSEC)"),
         Node::body(dnssec),
@@ -818,7 +866,7 @@ mod tests {
         s.rebinding_exceptions = vec![DomainName::parse("ts.net").unwrap_or_else(|e| panic!("{e}"))];
         s.tuning.set(&NAMES_REMEMBERED, 1000);
         let text = drop_in_text(&s, &upstream::plain_servers(&s));
-        assert!(text.contains("\nlocal=/home.arpa/\ndomain=home.arpa\ncache-size=1000\nstop-dns-rebind\nrebind-domain-ok=/ts.net/\nno-resolv\nserver=9.9.9.9\nserver=2620:fe::fe\n"));
+        assert!(text.contains("\nlocal=/home.arpa/\ndomain=home.arpa\ncache-size=1000\nstop-dns-rebind\nrebind-domain-ok=/home.arpa/ts.net/\nno-resolv\nserver=9.9.9.9\nserver=2620:fe::fe\n"));
         assert_eq!(read_drop_in(&text, Some(&hosts_text(&s))), s);
         let to_resolver = drop_in_text(&s, &[]);
         assert!(!to_resolver.contains("no-resolv") && !to_resolver.contains("server="), "DNS over TLS leaves the servers to resolved");

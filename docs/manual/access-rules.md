@@ -179,11 +179,20 @@ With a time window, the file's first line inside the table says the offset
 it was written for (`# windows for offset +0100`).
 
 3. With sites, when the drop-in changes: write
-   `/etc/NetworkManager/dnsmasq-shared.d/wick-access.conf` and bring the
-   home profile up again, then restart hostapd for its access points (high
-   impact: every device drops for a few seconds). The table is loaded first,
-   so the sets exist before dnsmasq fills them. Undo puts the old drop-in
-   back and restarts the home network again.
+   `/etc/NetworkManager/dnsmasq-shared.d/wick-access.conf` and bring up
+   again only the network of the devices named (the one each was last seen
+   on, from `ip -j neigh`; the home network for a device not seen), then
+   restart hostapd for its access points (high impact: every device on that
+   network drops for a few seconds). The drop-in names sites and sets, never
+   a device, so moving a line to another device or changing a window never
+   restarts anything. A new site does: NetworkManager's dnsmasq reads its
+   files only when it starts, and NetworkManager starts it only with the
+   network; a dnsmasq of wick's own that restarts alone is not built. The
+   table is loaded first, so the sets exist before dnsmasq fills them. Undo
+   puts the old drop-in back and restarts the same network again. Sites
+   need a dnsmasq built with `nftset` (`dnsmasq --version`; the board's
+   is); without it the page refuses them, because dnsmasq would refuse the
+   line and stop.
 
 Undo loads the old file again, or removes the table if there was none. With
 no rules and no sites, the table and its file are removed (and the drop-in,

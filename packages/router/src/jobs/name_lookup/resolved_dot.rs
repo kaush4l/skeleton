@@ -98,6 +98,7 @@ pub const WAY: WayAbout = WayAbout {
         dnsmasq_build::READ_VERSION,
         nft::READ_RULESET,
         nft::READ_BOOT_FILE,
+        dnsmasq::READ_NETWORK_LIST,
     ],
     changes: &[
         common::WRITE_TIME_FILE,
@@ -211,7 +212,7 @@ impl Way<NameLookup> for ResolvedDot {
     }
 
     fn adopt(&self, seen: &Seen, facts: &Facts) -> (Settings, Own) {
-        let mut settings = seen.written.clone().unwrap_or_default();
+        let mut settings = seen.written.clone().unwrap_or_else(|| Settings::first(seen));
         if let Some(text) = &facts.resolved_file {
             settings.servers = read_resolved(text);
             settings.dnssec = checks_signatures(text);
@@ -221,7 +222,7 @@ impl Way<NameLookup> for ResolvedDot {
 
     fn check(&self, _old: &Settings, new: &Settings, _own: &Own, _seen: &Seen, facts: &Facts) -> Vec<Problem> {
         let mut problems: Vec<Problem> = facts.dnsmasq.home.problem().map(Problem::general).into_iter().collect();
-        problems.extend(forced::problems(new, &facts.dnsmasq.table));
+        problems.extend(forced::problems(new, &facts.dnsmasq.table, facts.dnsmasq.others_unread.as_deref()));
         if new.servers.is_empty() {
             problems.push(Problem::about(
                 "servers",

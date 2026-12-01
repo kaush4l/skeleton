@@ -375,11 +375,18 @@ fn page(s: &Settings, seen: &Seen) -> Node<Action> {
     }
     let later = vec![
         Node::heading("Not here"),
+        Node::body(GUEST_NAMES),
         Node::body("A sign-in page for guests (captive portal): not planned now."),
         Node::body("A speed limit for guests: the traffic shaping job, later."),
     ];
     Node::column(vec![Node::card(status), Node::card(parts), Node::card(later)])
 }
+
+/// What guests can learn from the name server, said plainly (round-3
+/// judging NW3-11). NetworkManager gives every shared network's dnsmasq the
+/// same folder of settings, so the guest network's reads the home's local
+/// names too; nothing in dnsmasq limits a name to one network.
+pub const GUEST_NAMES: &str = "Home names kept from guests: not built. The guest network's name server reads the same folder as the home network's (NetworkManager gives every shared network's dnsmasq one folder), so a guest who asks for a home name such as printer.home.arpa gets its address. The wall still drops every connection from a guest to that address. Keeping the names themselves from guests needs a name server of the guest network's own.";
 
 /// The concept: this job with its ways.
 pub fn concept() -> crate::concept::Concept {
@@ -456,6 +463,13 @@ mod tests {
         let text = page(&with("10.78.0.1/24"), &board()).labels().join("\n");
         assert!(text.contains("needs a second network") && text.contains("needs a second Wi-Fi name"));
         assert!(text.contains("this wall alone keeps guests in"));
+    }
+
+    /// NW3-11: the page says plainly that guests can look up home names.
+    #[test]
+    fn the_page_says_guests_can_look_up_home_names_but_never_reach_them() {
+        let text = page(&with("10.78.0.1/24"), &board()).labels().join("\n");
+        assert!(text.contains("Home names kept from guests: not built") && text.contains("drops every connection"), "{text}");
     }
 
     #[test]

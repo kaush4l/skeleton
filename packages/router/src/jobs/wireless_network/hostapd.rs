@@ -76,6 +76,8 @@
 //! or security change can cut off every Wi-Fi device, the owner's too. The
 //! password reaches hostapd only through the file, never a command line.
 
+use std::net::IpAddr;
+
 use serde::{Deserialize, Serialize};
 use wick_core::{
     Allow, Answer, Answers, Change, Changes, Command, Field, FieldKind, Look, Need, Parameter, Plan, Problem, Step, Thing, Tuning, Way,
@@ -117,6 +119,8 @@ pub const WAY: WayAbout = WayAbout {
         cli::START,
         iw::SET_POWER_LIMIT,
         iw::SET_POWER_AUTO,
+        iw::SET_RADIO_POWER_LIMIT,
+        iw::SET_RADIO_POWER_AUTO,
         iw::SURVEY,
     ],
     needs: &[
@@ -141,15 +145,18 @@ pub const MOST_DEVICES: Parameter = Parameter {
     max: 2007,
 };
 
-/// hostapd `beacon_int`, in time units of 1.024 ms.
+/// hostapd `beacon_int`, in time units of 1.024 ms. hostapd's own floor
+/// is 15; the kernel's ceiling is 10000 (cfg80211, `beacon_int` checked
+/// between 10 and 10000 in `cfg80211_validate_beacon_int`), and a longer
+/// one stops the access point starting (round-3 judging NW3-14).
 pub const BEACON_INTERVAL: Parameter = Parameter {
     key: "beacon_interval",
     label: "Time between name announcements",
-    help: "How often the radio announces the network name. 100 is the usual value; longer saves a little power but devices find the network more slowly.",
+    help: "How often the radio announces the network name. 100 is the usual value; longer saves a little power but devices find the network more slowly. The kernel takes at most 10000.",
     unit: "time units (1.024 ms)",
     default: 100,
     min: 15,
-    max: 65_535,
+    max: 10_000,
 };
 
 /// hostapd `dtim_period`.
@@ -237,6 +244,15 @@ pub struct Facts {
     pub radio_address: Option<[u8; 6]>,
     /// The radio's address mask (sysfs); `None`: not read.
     pub address_mask: Option<[u8; 6]>,
+    /// The radio the access point is on (`phy0`, from `iw dev`), where a
+    /// power cap covers every network it serves.
+    pub radio_phy: Option<String>,
+    /// How loud the other access points on the same radio send now (the
+    /// guest network's), in mBm.
+    pub others_power_mbm: Vec<i32>,
+    /// The router's own addresses on the home bridge (`ip -j addr`),
+    /// link-local ones left out.
+    pub bridge_addresses: Vec<IpAddr>,
 }
 
 /// What the hostapd file needs to know about the radio.
@@ -247,12 +263,22 @@ pub struct RadioFacts {
     pub abilities: Option<BandAbilities>,
     pub address: Option<[u8; 6]>,
     pub address_mask: Option<[u8; 6]>,
+    /// The router's own addresses on the home bridge the radio is in: the
+    /// one of the RADIUS server's family names the router to it
+    /// (`own_ip_addr`, the NAS-IP-Address; hostapd's default 127.0.0.1
+    /// names nobody).
+    pub bridge_addresses: Vec<IpAddr>,
 }
 
 impl RadioFacts {
     pub fn of(settings: &Settings, seen: &Seen, facts: &Facts) -> RadioFacts {
         let abilities = seen.radio.as_ref().and_then(|r| r.abilities(settings.band == Band::Five)).cloned();
-        RadioFacts { abilities, address: facts.radio_address, address_mask: facts.address_mask }
+        RadioFacts {
+            abilities,
+            address: facts.radio_address,
+            address_mask: facts.address_mask,
+            bridge_addresses: facts.bridge_addresses.clone(),
+        }
     }
 }
 
@@ -314,6 +340,9 @@ impl Way<WirelessNetwork> for Hostapd {
         let mine = radios.iter().find(|r| r.interface == interface);
         seen.power_mbm = mine.and_then(|r| r.power_mbm);
         facts.radio_address = mine.and_then(|r| r.address.as_deref()).and_then(parse_mac);
+        facts.radio_phy = mine.map(|r| r.phy.clone()).filter(|phy| iw::is_phy_name(phy));
+        let same_radio = |r: &&iw::Radio| r.is_access_point() && r.interface != interface && Some(&r.phy) == mine.map(|m| &m.phy);
+        facts.others_power_mbm = radios.iter().filter(same_radio).filter_map(|r| r.power_mbm).collect();
         if let Some(radio) = &seen.radio {
             let mask = answers.text(&Look::file(&ADDRESS_MASKS.replace('*', &radio.phy)));
             facts.address_mask = mask.and_then(|m| parse_mac(m.trim()));
@@ -426,10 +455,14 @@ impl Way<WirelessNetwork> for Hostapd {
             ));
         }
         // The plan page hides each secret wherever it appears in the file;
-        // anywhere but its own line, that would hide a setting too.
+        // anywhere but its own lines (one per RADIUS server and accounting
+        // server), that would hide a setting too.
         let file = hostapd_file(new, own, &RadioFacts::of(new, seen, facts));
         for (key, secret) in secrets(new) {
-            if file.matches(secret).count() > 1 {
+            let own_line = |line: &str| SECRET_KEYS.iter().any(|k| line.strip_prefix(k).and_then(|l| l.strip_prefix('=')) == Some(secret));
+            let elsewhere = file.lines().filter(|line| line.contains(secret) && !own_line(line)).count();
+            let lines = file.lines().filter(|line| own_line(line)).count();
+            if elsewhere > 0 || (lines > 1 && key != "radius_secret") {
                 let says = "This password must not appear anywhere else in the Wi-Fi settings (inside a network name or another password, say), or the plan could not show that part.";
                 problems.push(Problem::about(key, says));
             }
@@ -476,7 +509,7 @@ impl Way<WirelessNetwork> for Hostapd {
                     .notice("The access point starts sending; devices join again by themselves."),
             );
         }
-        steps.extend(power_step(old, new, seen, !steps.is_empty()));
+        steps.extend(power_step(old, new, seen, facts, !steps.is_empty()));
         if new.survey {
             steps.push(Step::new(format!("Survey the air around the router ({})", new.interface)).run(iw::survey_now(&new.interface)).notice(
                 "The radio leaves its channel for a moment on each channel it listens to: devices on the Wi-Fi may pause, and a few drivers drop them. A survey has nothing to undo.",
@@ -488,6 +521,10 @@ impl Way<WirelessNetwork> for Hostapd {
         Plan::new(steps)
     }
 }
+
+/// The keys whose whole value is a secret in hostapd's file: the
+/// passwords, and the RADIUS secret on each login and accounting server.
+const SECRET_KEYS: &[&str] = &["wpa_passphrase", "sae_password", "auth_server_shared_secret", "acct_server_shared_secret"];
 
 /// The secrets the hostapd file holds, each with the form key it comes
 /// from: the home password (not with Enterprise), the guest password (when
@@ -542,29 +579,52 @@ fn check_guest_parts(new: &Settings, own: &Own, facts: &Facts) -> Vec<Problem> {
 }
 
 /// A transmit power step, when one is needed: the owner changed the
-/// choice; or a cap is chosen and the radio sends louder than it now (after
-/// a restart of the router, the kernel has forgotten it), or the access
-/// point was just restarted. Undo sets the old choice again: the kernel
-/// reports how loud the radio sends, never whether a cap was set.
-fn power_step(old: &Settings, new: &Settings, seen: &Seen, restarting: bool) -> Option<Step> {
+/// choice; or a cap is chosen and the radio sends louder than it on any of
+/// its networks now (after a restart of the router, the kernel has
+/// forgotten it), or the access point was just restarted. Undo sets the
+/// old choice again: the kernel reports how loud the radio sends, never
+/// whether a cap was set.
+///
+/// The cap is set on the radio (`iw phy`), so it covers the guest
+/// network's interface too, now and each time hostapd makes it again
+/// (round-3 judging NW3-16); only when the radio's name could not be read
+/// is it set on the access point's interface alone.
+fn power_step(old: &Settings, new: &Settings, seen: &Seen, facts: &Facts, restarting: bool) -> Option<Step> {
     let changed = old.most_power_dbm != new.most_power_dbm;
+    let louder = |dbm: u32| {
+        let cap = i64::from(dbm) * 100;
+        seen.power_mbm.is_none_or(|now| i64::from(now) > cap) || facts.others_power_mbm.iter().any(|now| i64::from(*now) > cap)
+    };
     let needed = match new.most_power_dbm {
         None => changed,
-        Some(dbm) => changed || restarting || seen.power_mbm.is_none_or(|now| i64::from(now) > i64::from(dbm) * 100),
+        Some(dbm) => changed || restarting || louder(dbm),
     };
     if !needed {
         return None;
     }
+    let on = match &facts.radio_phy {
+        Some(phy) => format!("{phy}, every network it serves"),
+        None => new.interface.clone(),
+    };
     let says = match new.most_power_dbm {
-        Some(dbm) => format!("Cap the radio's sending power at {dbm} dBm ({})", new.interface),
-        None => format!("Let the radio send as loud as its rules allow ({})", new.interface),
+        Some(dbm) => format!("Cap the radio's sending power at {dbm} dBm ({on})"),
+        None => format!("Let the radio send as loud as its rules allow ({on})"),
     };
     Some(
         Step::new(says)
-            .run(iw::set_power(&new.interface, new.most_power_dbm))
-            .undo(iw::set_power(&new.interface, old.most_power_dbm))
-            .notice("A lower power reaches less far: devices at the far end may lose the Wi-Fi. If yours does, come closer and press Keep, or everything goes back."),
+            .run(power_command(facts, &new.interface, new.most_power_dbm))
+            .undo(power_command(facts, &new.interface, old.most_power_dbm))
+            .notice("A lower power reaches less far, on the guest network too: devices at the far end may lose the Wi-Fi. If yours does, come closer and press Keep, or everything goes back."),
     )
+}
+
+/// The command that sets the cap (`Some`) or lifts it (`None`): on the
+/// radio when its name is known, else on the access point's interface.
+fn power_command(facts: &Facts, interface: &str, most_dbm: Option<u32>) -> Command {
+    match &facts.radio_phy {
+        Some(phy) => iw::set_radio_power(phy, most_dbm),
+        None => iw::set_power(interface, most_dbm),
+    }
 }
 
 /// hostapd's version from `hostapd_cli -v`, and what the page should say
@@ -592,11 +652,19 @@ fn see_version(answers: &Answers, seen: &mut Seen) -> Option<Version> {
 fn see_guest_parts(own: &Own, answers: &Answers) -> Facts {
     let interfaces = answers.text(&ip::addresses()).and_then(|t| ip::parse_interfaces(t).ok());
     let ruleset = answers.text(&nft::ruleset()).and_then(|t| nft::parse_ruleset(t).ok());
+    let home = interfaces.iter().flatten().filter(|i| i.ifname == own.bridge).flat_map(|i| &i.addr_info);
+    let bridge_addresses = home.filter_map(|a| a.local.parse::<IpAddr>().ok()).filter(|a| !is_link_local(*a)).collect();
     Facts {
         guest_bridge_up: interfaces.map(|list| list.iter().any(|i| i.ifname == own.guest_bridge)),
         guest_wall_up: ruleset.map(|rules| rules.has_table(nft::FAMILY, nft::GUEST.name)),
+        bridge_addresses,
         ..Facts::default()
     }
+}
+
+/// An IPv6 link-local address (fe80::/10), which names nobody beyond the link.
+fn is_link_local(address: IpAddr) -> bool {
+    matches!(address, IpAddr::V6(v6) if (v6.segments()[0] & 0xffc0) == 0xfe80)
 }
 
 /// What `hostapd_cli status` says the radio is sending.
@@ -650,7 +718,7 @@ pub fn hostapd_file(s: &Settings, own: &Own, radio: &RadioFacts) -> String {
         lines.push("wpa_disable_eapol_key_retries=1".into());
     }
     match s.security {
-        Security::Enterprise => lines.extend(radius_lines(&s.radius)),
+        Security::Enterprise => lines.extend(radius_lines(&s.radius, radio, !s.fast_roaming)),
         _ => lines.push(format!("wpa_passphrase={}", s.password.expose())),
     }
     if s.guest.on {
@@ -793,15 +861,41 @@ fn fast_roaming_lines(name: &Ssid, address: Option<[u8; 6]>) -> Vec<String> {
 }
 
 /// The RADIUS client lines for Enterprise security (hostapd.conf, "RADIUS
-/// client configuration"): IEEE 802.1X on, the server, its port, the
-/// shared secret.
-fn radius_lines(radius: &Radius) -> Vec<String> {
-    vec![
-        "ieee8021x=1".into(),
-        format!("auth_server_addr={}", radius.server.map_or(String::new(), |a| a.to_string())),
-        format!("auth_server_port={}", radius.port),
-        format!("auth_server_shared_secret={}", radius.secret.expose()),
-    ]
+/// client configuration"; round-3 judging NW3-22): IEEE 802.1X on; the
+/// router's own name for the servers (`own_ip_addr`, the NAS-IP-Address,
+/// its home address of the server's family; `nas_identifier`, the radio's
+/// address, unless 802.11r's lines already give it); then each server with
+/// its port and the shared secret, the second one asked when the first
+/// does not answer (hostapd takes repeated `auth_server_addr` blocks in
+/// order); and with accounting, the same servers on port 1813.
+fn radius_lines(radius: &Radius, radio: &RadioFacts, with_nas_identifier: bool) -> Vec<String> {
+    let mut lines = vec!["ieee8021x=1".to_string()];
+    let family = |a: &IpAddr| radius.server.is_some_and(|s| s.is_ipv4() == a.is_ipv4());
+    if let Some(own) = radio.bridge_addresses.iter().find(|a| family(a)) {
+        lines.push(format!("own_ip_addr={own}"));
+    }
+    if let (true, Some(address)) = (with_nas_identifier, radio.address) {
+        lines.push(format!("nas_identifier={}", address.iter().map(|byte| format!("{byte:02x}")).collect::<String>()));
+    }
+    // Until the owner gives a server, the line stays empty (the check
+    // refuses Enterprise without one).
+    let servers: Vec<String> = match radius.server {
+        None => vec![String::new()],
+        Some(first) => std::iter::once(first).chain(radius.backup).map(|a| a.to_string()).collect(),
+    };
+    for server in &servers {
+        lines.push(format!("auth_server_addr={server}"));
+        lines.push(format!("auth_server_port={}", radius.port));
+        lines.push(format!("auth_server_shared_secret={}", radius.secret.expose()));
+    }
+    if radius.accounting && radius.server.is_some() {
+        for server in &servers {
+            lines.push(format!("acct_server_addr={server}"));
+            lines.push(format!("acct_server_port={}", super::RADIUS_ACCOUNTING_PORT));
+            lines.push(format!("acct_server_shared_secret={}", radius.secret.expose()));
+        }
+    }
+    lines
 }
 
 /// The guest network's block: a second BSS on the same radio (hostapd.conf,
@@ -949,10 +1043,13 @@ fn from_file(text: &str, interface: &str) -> (Settings, Own) {
     s.fast_roaming = key_management.contains(&"FT-PSK");
     s.neighbour_report = get("rrm_neighbor_report") == Some("1");
     s.transition_help = get("bss_transition") == Some("1");
+    let servers: Vec<IpAddr> = main.iter().filter(|(k, _)| k == "auth_server_addr").filter_map(|(_, v)| v.parse().ok()).collect();
     s.radius = Radius {
-        server: get("auth_server_addr").and_then(|a| a.parse().ok()),
+        server: servers.first().copied(),
         port: get("auth_server_port").and_then(|p| p.parse().ok()).unwrap_or(super::RADIUS_PORT),
         secret: RadiusSecret::parse(get("auth_server_shared_secret").unwrap_or_default()).unwrap_or_default(),
+        backup: servers.get(1).copied(),
+        accounting: get("acct_server_addr").is_some(),
     };
     s.hidden = matches!(get("ignore_broadcast_ssid"), Some("1") | Some("2"));
     s.isolation = get("ap_isolate") == Some("1");
@@ -1205,6 +1302,14 @@ mod tests {
         assert!(written_file(&proposal).contains("beacon_int=200\n"));
     }
 
+    /// NW3-14: the kernel (cfg80211) takes a beacon interval of at most
+    /// 10000; a longer one would stop the access point, so it is refused.
+    #[test]
+    fn a_beacon_interval_above_the_kernels_10000_is_refused() {
+        assert!(propose(&adopted(), &[("beacon_interval", "10000")]).is_ready());
+        assert!(!propose(&adopted(), &[("beacon_interval", "10001")]).is_ready());
+    }
+
     #[test]
     fn a_settings_file_from_before_with_the_numbers_in_the_jobs_part_says_where_they_go() {
         let mut concept = adopted();
@@ -1358,6 +1463,41 @@ mod tests {
         assert!(refused.problems().iter().any(|p| p.says.contains("cannot send a second network name")));
     }
 
+    /// Every hostapd file this way writes is one hostapd takes line for
+    /// line, and reads back into the settings it was written from: home
+    /// password (WPA2/WPA3), WPA3 only with 802.11r, Enterprise with two
+    /// servers and accounting, and a guest network beside the home one.
+    #[test]
+    fn every_hostapd_file_written_is_taken_line_for_line_and_reads_back_into_its_settings() {
+        let enterprise = [
+            ("security", "enterprise"),
+            ("radius_server", "192.168.1.10"),
+            ("radius_secret", "a-long-shared-secret-0123"),
+            ("radius_backup_server", "192.168.1.11"),
+            ("radius_accounting", "on"),
+        ];
+        let cases: Vec<(Concept, Vec<(&str, &str)>)> = vec![
+            (adopted(), vec![("channel", "36")]),
+            (adopted(), vec![("fast_roaming", "on"), ("neighbour_report", "on"), ("transition_help", "on")]),
+            (adopted(), enterprise.to_vec()),
+            (adopted_with(&with_guest_parts()), GUEST_ON.to_vec()),
+        ];
+        for (concept, typed) in cases {
+            let proposal = propose(&concept, &typed);
+            assert!(proposal.is_ready(), "{typed:?}: {:?}", proposal.problems());
+            let file = written_file(&proposal);
+            assert_eq!(crate::programs::hostapd::file_problems(&file), Vec::<String>::new(), "{typed:?}");
+            let (back, _) = from_file(&file, "wlp3s0");
+            let file_json: serde_json::Value = serde_json::from_str(proposal.settings()).unwrap_or_else(|e| panic!("{e}"));
+            let mut wanted: Settings = serde_json::from_value(file_json["settings"].clone()).unwrap_or_else(|e| panic!("{e}"));
+            if wanted.security == Security::Enterprise {
+                // With Enterprise the file holds no home password: the settings keep the old one.
+                wanted.password = back.password.clone();
+            }
+            assert_eq!(back, Settings { survey: false, most_power_dbm: wanted.most_power_dbm, ..wanted }, "{typed:?}");
+        }
+    }
+
     #[test]
     fn a_running_guest_network_is_adopted_and_plans_nothing() {
         let concept = adopted_with(&with_guest_parts());
@@ -1440,11 +1580,36 @@ mod tests {
         assert!(proposal.is_ready(), "{:?}", proposal.problems());
         let steps = &proposal.plan().steps;
         assert_eq!(steps.len(), 1, "the hostapd file does not change");
-        assert_eq!(steps[0].commands.iter().map(Command::shown).collect::<Vec<_>>(), ["iw dev wlp3s0 set txpower limit 1700"]);
-        assert_eq!(steps[0].undo.iter().map(Command::shown).collect::<Vec<_>>(), ["iw dev wlp3s0 set txpower auto"]);
+        assert_eq!(steps[0].commands.iter().map(Command::shown).collect::<Vec<_>>(), ["iw phy phy0 set txpower limit 1700"]);
+        assert_eq!(steps[0].undo.iter().map(Command::shown).collect::<Vec<_>>(), ["iw phy phy0 set txpower auto"]);
         assert_eq!(steps[0].impact(), wick_core::Impact::High);
         let too_loud = propose(&adopted(), &[("transmit_power", "25"), ("channel", "36")]);
         assert!(too_loud.problems().iter().any(|p| p.says.contains("at most 24 dBm")), "{:?}", too_loud.problems());
+    }
+
+    /// NW3-16: the cap is set on the radio, so the guest network's
+    /// interface is covered too; a guest interface sending louder than the
+    /// cap is set again.
+    #[test]
+    fn a_power_cap_covers_the_guest_network_on_the_same_radio() {
+        let guest_loud = |way: &WayAbout, look: &Look| {
+            if look == &iw::devices() {
+                // phy#0 is the recording's last radio: the guest's interface goes after wlp3s0.
+                let guest = "\tInterface wlp3s0-guest\n\t\tifindex 41\n\t\taddr 06:00:00:00:00:04\n\t\tssid Wick Guest\n\t\ttype AP\n\t\ttxpower 20.00 dBm\n";
+                return Answer::Text(crate::programs::fixture("iw-dev.txt") + guest);
+            }
+            Simulated::new().look(way, look)
+        };
+        let mut concept = super::super::concept();
+        concept.probe(&|_| true);
+        concept.adopt(&mut { guest_loud });
+        concept.look(&mut { guest_loud });
+        let capped = concept.settings().replace("\"most_power_dbm\": null", "\"most_power_dbm\": 17");
+        assert!(concept.load(&capped).is_ok());
+        let again = propose(&concept, &[]);
+        let shown: Vec<String> = again.plan().steps.iter().flat_map(|s| s.commands.iter().map(Command::shown)).collect();
+        assert_eq!(shown, ["iw phy phy0 set txpower limit 1700"], "wlp3s0 sends 15 dBm, but the guest's 20");
+        assert!(again.plan().steps[0].says.contains("phy0, every network it serves"));
     }
 
     #[test]
@@ -1481,6 +1646,37 @@ mod tests {
         assert!(text.contains("Hotel-Guest") && text.contains("(hidden)"), "{text}");
         assert!(text.contains("149 (this network's channel)"));
         assert!(text.contains("Quietest channel this radio may use at 80 MHz: 100 (radar check"), "{text}");
+    }
+
+    /// NW3-22: the RADIUS client names the router (NAS-IP-Address and
+    /// identifier), may ask a second server, may send accounting, and the
+    /// file reads back into the same settings.
+    #[test]
+    fn enterprise_security_names_the_router_and_can_ask_a_second_server_and_send_accounting() {
+        let typed = [
+            ("security", "enterprise"),
+            ("radius_server", "192.168.1.10"),
+            ("radius_secret", "a-long-shared-secret-0123"),
+            ("radius_backup_server", "192.168.1.11"),
+            ("radius_accounting", "on"),
+        ];
+        let proposal = propose(&adopted(), &typed);
+        assert!(proposal.is_ready(), "{:?}", proposal.problems());
+        let file = written_file(&proposal);
+        let at = file.find("ieee8021x=1\n").unwrap_or_else(|| panic!("{file}"));
+        let expected = "ieee8021x=1\nown_ip_addr=10.77.0.1\nnas_identifier=020000000004\n\
+            auth_server_addr=192.168.1.10\nauth_server_port=1812\nauth_server_shared_secret=a-long-shared-secret-0123\n\
+            auth_server_addr=192.168.1.11\nauth_server_port=1812\nauth_server_shared_secret=a-long-shared-secret-0123\n\
+            acct_server_addr=192.168.1.10\nacct_server_port=1813\nacct_server_shared_secret=a-long-shared-secret-0123\n\
+            acct_server_addr=192.168.1.11\nacct_server_port=1813\nacct_server_shared_secret=a-long-shared-secret-0123\n";
+        assert!(file[at..].starts_with(expected), "{}", &file[at..]);
+        let shown: String = proposal.plan().steps[0].commands.iter().map(Command::shown).collect();
+        assert!(!shown.contains("a-long-shared-secret-0123") && shown.contains("acct_server_shared_secret=(hidden)"));
+        let (back, _) = from_file(&file, "wlp3s0");
+        assert_eq!(back.radius.backup.map(|a| a.to_string()).as_deref(), Some("192.168.1.11"));
+        assert!(back.radius.accounting && back.radius.server.is_some_and(|a| a.to_string() == "192.168.1.10"));
+        let same = propose(&adopted(), &[typed[0], typed[1], typed[2], ("radius_backup_server", "192.168.1.10")]);
+        assert!(same.problems().iter().any(|p| p.says.contains("is the first one")));
     }
 
     #[test]

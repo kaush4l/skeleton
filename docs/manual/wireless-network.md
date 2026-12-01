@@ -95,7 +95,10 @@ are called stations.
   is set with `iw dev <radio> set txpower limit <mBm>` (mBm is hundredths
   of a dBm); the kernel takes whole dBm only and never goes above the legal
   limit. The kernel reports how loud the radio sends now, not whether a cap
-  was set.
+  was set. wick sets the cap on the radio (`iw phy <phy> set txpower limit
+  <mBm>`), not on one interface: the kernel then holds every interface of
+  that radio to it, the guest network's too, including the one hostapd
+  makes again at each restart.
 - **Listening to the neighbours (site survey).** To hear the other
   networks, an access point must leave its own channel for a moment on each
   channel it listens to. The kernel refuses that on an access point unless
@@ -388,13 +391,30 @@ Under "Advanced details". The server's port for logins. Unit: port. Default
 1812 (RFC 2865 section 3), range 1 to 65535. Expert note: hostapd
 `auth_server_port`.
 
+### Second RADIUS server
+
+Under "Advanced details". With Enterprise security: a second server, asked
+when the first does not answer, with the same port and secret. Empty: none.
+It may not be the first server again. Expert note: a second
+`auth_server_addr` block in hostapd's file (hostapd tries them in order).
+
+### Tell the RADIUS servers who joined
+
+Under "Advanced details". With Enterprise security: the servers are told
+when each person joins and leaves and how much they sent (RADIUS
+accounting, RFC 2866), on port 1813 with the same secret. Off by default.
+Expert note: hostapd `acct_server_addr`, `acct_server_port`,
+`acct_server_shared_secret`.
+
 ### Transmit power
 
 Under "Advanced details". How loud the radio may send: as the radio decides
 (the most its legal limit allows on the channel), or at most 1 to 30 dBm.
 A cap above the channel's limit is refused, with the limit. Lower reaches
 less far: fewer neighbours hear it, and devices at the far end may lose
-the Wi-Fi. Expert note: `iw dev <radio> set txpower limit <mBm>` or `auto`.
+the Wi-Fi. The cap covers the guest network too (same radio). Expert note:
+`iw phy <phy> set txpower limit <mBm>` or `auto` (the access point's
+interface, `iw dev`, only when the radio's name could not be read).
 
 ### Resist key reinstallation
 
@@ -415,9 +435,11 @@ Unit: devices. Default 32, range 1 to 2007. Expert note: hostapd
 ### Time between name announcements
 
 How often the radio announces the network name. 100 is the usual value;
-longer saves a little power but devices find the network more slowly. Unit:
-time units of 1.024 ms. Default 100, range 15 to 65535. Expert note: hostapd
-`beacon_int`.
+longer saves a little power but devices find the network more slowly. The
+kernel takes at most 10000. Unit: time units of 1.024 ms. Default 100, range
+15 to 10000. Expert note: hostapd `beacon_int`; the ceiling is the kernel's
+(cfg80211 refuses a beacon interval above 10000, and hostapd would not start
+the access point).
 
 ### Wake-up interval for sleeping devices
 
@@ -476,20 +498,35 @@ With Enterprise security the password line is replaced by:
 
 ```
 ieee8021x=1
+own_ip_addr=10.77.0.1
+nas_identifier=020000000004
 auth_server_addr=<server>
 auth_server_port=1812
 auth_server_shared_secret=(hidden)
 ```
 
+`own_ip_addr` is the router's own address on the home bridge, of the
+server's family: the server sees it as the NAS-IP-Address (hostapd's own
+default, 127.0.0.1, names nobody). `nas_identifier` is the radio's address
+(with 802.11r it is already among the fast-roaming lines). With a second
+server, its `auth_server_addr`, `auth_server_port` and
+`auth_server_shared_secret` follow; with accounting on, each server again
+as `acct_server_addr`, `acct_server_port=1813` and
+`acct_server_shared_secret`. Still not built: a different secret or port
+for the second server or for accounting, RADIUS over TLS (RadSec, RFC
+6614), and the server's own certificates (they live on the RADIUS server,
+not the router).
+
 Undo: put back the old `/etc/hostapd/wlp3s0.conf`, then
 `systemctl restart hostapd@wlp3s0.service`.
 
-A transmit power cap is a step of its own, after the file:
-`iw dev wlp3s0 set txpower limit 1700` (17 dBm) or
-`iw dev wlp3s0 set txpower auto`. Undo sets the old choice again. When a
-cap is kept, the step runs again only when the radio sends louder than the
-cap (after a restart of the router the kernel has forgotten it) or the
-access point was just restarted.
+A transmit power cap is a step of its own, after the file, on the whole
+radio so the guest network's interface is covered too:
+`iw phy phy0 set txpower limit 1700` (17 dBm) or
+`iw phy phy0 set txpower auto`. Undo sets the old choice again. When a cap
+is kept, the step runs again only when the radio sends louder than the cap
+on any of its networks (after a restart of the router the kernel has
+forgotten it) or the access point was just restarted.
 
 A survey is a step of its own with no undo: `iw dev wlp3s0 scan ap-force`.
 

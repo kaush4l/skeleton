@@ -33,7 +33,14 @@
 //! device: `nftset=/example.com/video.example/4#inet#wick_access#site_<name>_v4,6#inet#wick_access#site_<name>_v6`
 //! (dnsmasq(8), `--nftset`: the addresses it answers for those domains, and
 //! every name under them, go into the sets). dnsmasq reads drop-ins only
-//! when it starts, so a change there restarts the home network.
+//! when it starts, so a change there restarts a network: only the one each
+//! named device was last seen on (the neighbour table), the home network
+//! for a device not seen (round-3 judging NW3-20). The drop-in names sites
+//! and sets only, never a device, so moving a line to another device,
+//! changing a window or a rule never restarts anything. NetworkManager
+//! starts its dnsmasq only with the network, so a new site still drops
+//! every device on that network for a few seconds; only a dnsmasq of
+//! wick's own could restart alone.
 //!
 //! When some rule has a time window, the file also says which offset from
 //! UTC it was written for (`# windows for offset +0100`), so the page can
@@ -41,9 +48,11 @@
 //!
 //! What Apply does: check a scratch copy with `nft -c -f`, load the file with
 //! `nft -f` (one transaction, only this table); then, when the sites'
-//! drop-in changes, write it and restart the home network (its dnsmasq
-//! reads it at start; the access points are restarted to rejoin the
-//! bridge). No rules and no sites: the table and its file are removed, and
+//! drop-in changes, write it and restart the networks of the devices it
+//! is for (each one's dnsmasq reads it at start; the access points are
+//! restarted to rejoin their bridges). Sites need a dnsmasq built with
+//! `nftset` (`dnsmasq --version`): one without it would refuse the line
+//! and stop. No rules and no sites: the table and its file are removed, and
 //! the drop-in too. Every step is high impact: a rule cuts a device off.
 
 use wick_core::{Allow, Answer, Answers, Change, Command, Look, Need, Plan, Problem, Step, Thing, Way, WayAbout};
@@ -51,7 +60,8 @@ use wick_core::{Allow, Answer, Answers, Change, Command, Look, Need, Plan, Probl
 use super::{clocks, notices, AccessRules, Clocks, Seen, Settings, SITE_SECONDS};
 use crate::clock::UtcOffset;
 use crate::net::{mac_text, parse_mac};
-use crate::programs::dnsmasq::{self, SharedHome};
+use crate::programs::dnsmasq::{self, OtherNetwork, SharedHome};
+use crate::programs::dnsmasq_build::{self, Build};
 use crate::programs::nft::{self, NewChain, OwnTable, TableState};
 use crate::programs::{date, hostapd, ip, iw, nmcli, ss, timedatectl};
 
@@ -83,6 +93,8 @@ pub const WAY: WayAbout = WayAbout {
         ip::READ_ADDRESSES,
         iw::READ_DEVICES,
         dnsmasq::READ_DROP_IN,
+        dnsmasq::READ_NETWORK_LIST,
+        dnsmasq_build::READ_VERSION,
     ],
     changes: &[
         Change::low(Allow::File { path: TABLE.check_file }, "writes the new rules to a scratch copy that nothing loads"),
@@ -119,6 +131,13 @@ pub struct Facts {
     /// The sites' drop-in now: `Some(None)` when there is none, `None`
     /// when it could not be read.
     pub sites_file: Option<Option<String>>,
+    /// The other shared networks (the guest's, each VLAN network's).
+    pub others: Vec<OtherNetwork>,
+    /// Which network each device was last seen on: its hardware address
+    /// and the interface of its neighbour entry (`ip -j neigh`).
+    pub seen_on: Vec<(String, String)>,
+    /// What `dnsmasq --version` says it was built with.
+    pub build: Option<Build>,
 }
 
 impl Way<AccessRules> for Nftables {
@@ -131,7 +150,14 @@ impl Way<AccessRules> for Nftables {
 
     fn looks(&self, _settings: &Settings, _own: &(), seen: &Seen, _facts: &Facts) -> Vec<Look> {
         let mut looks = nft::table_looks(&TABLE);
-        looks.extend([timedatectl::show(), ip::neighbours(), ss::sockets(), Look::file(SITES_FILE)]);
+        looks.extend([
+            timedatectl::show(),
+            ip::neighbours(),
+            ss::sockets(),
+            Look::file(SITES_FILE),
+            dnsmasq::other_networks_look(),
+            dnsmasq_build::version(),
+        ]);
         looks.extend(dnsmasq::shared_home_looks(dnsmasq::DEFAULT_PROFILE));
         // Second round: a router that does not keep UTC also says how far
         // from UTC it is now.
@@ -162,7 +188,13 @@ impl Way<AccessRules> for Nftables {
             }
             None => None,
         };
-        let facts = Facts { table, home: dnsmasq::see_shared_home(answers, dnsmasq::DEFAULT_PROFILE), sites_file };
+        let others = dnsmasq::see_other_networks(answers).unwrap_or_else(|why| {
+            seen.notes.push(format!("{why} A change to the sites restarts the home network."));
+            Vec::new()
+        });
+        let build = answers.text(&dnsmasq_build::version()).and_then(|text| dnsmasq_build::parse_version(text).ok());
+        let home = dnsmasq::see_shared_home(answers, dnsmasq::DEFAULT_PROFILE);
+        let mut facts = Facts { table, home, sites_file, others, build, ..Facts::default() };
         match answers.get(&timedatectl::show()) {
             Some(Answer::Text(text)) => match timedatectl::parse_show(text) {
                 Ok(clock) => seen.clock = Some(clock),
@@ -194,6 +226,7 @@ impl Way<AccessRules> for Nftables {
             let failed = n.state.iter().any(|s| s == "FAILED" || s == "INCOMPLETE");
             if let (false, Some(mac)) = (failed, n.lladdr.as_deref().and_then(parse_mac)) {
                 seen.online.push((mac_text(mac), n.dst.clone()));
+                facts.seen_on.push((mac_text(mac), n.dev.clone()));
             }
         }
         if let Some(text) = answers.text(&ss::sockets()) {
@@ -226,10 +259,13 @@ impl Way<AccessRules> for Nftables {
         } else if wanted.is_some() || facts.sites_file.as_ref().is_some_and(Option::is_some) {
             problems.extend(facts.home.problem().map(|why| Problem::about("sites", why)));
         }
+        if wanted.is_some() && facts.sites_file.as_ref().is_some_and(|now| *now != wanted) {
+            problems.extend(nftset_problem(facts.build.as_ref()));
+        }
         problems
     }
 
-    fn plan(&self, _old: &Settings, new: &Settings, _own: &(), seen: &Seen, facts: &Facts) -> Plan {
+    fn plan(&self, old: &Settings, new: &Settings, _own: &(), seen: &Seen, facts: &Facts) -> Plan {
         let mut steps = if new.rules.is_empty() && new.sites.is_empty() {
             nft::plan_unload(
                 &TABLE,
@@ -248,7 +284,7 @@ impl Way<AccessRules> for Nftables {
             }
             nft::plan_load(&TABLE, &facts.table, &text, "Load the access rules (one step)", &notice).steps
         };
-        steps.extend(sites_step(new, facts));
+        steps.extend(sites_step(old, new, facts));
         Plan::new(steps)
     }
 }
@@ -287,29 +323,74 @@ pub fn sites_text(s: &Settings) -> Option<String> {
     Some(text)
 }
 
+/// Why sites cannot be written for this dnsmasq, if they cannot: it was
+/// built without `nftset`, and would refuse the drop-in's lines and stop
+/// at its next start, taking the network's addresses and names with it;
+/// or its build could not be read.
+fn nftset_problem(build: Option<&Build>) -> Option<Problem> {
+    match build {
+        Some(build) if build.has("nftset") => None,
+        Some(build) => Some(Problem::about(
+            "sites",
+            format!("dnsmasq {} was built without nftset, so it would refuse the sites' lines and stop at its next start.", build.version),
+        )),
+        None => Some(Problem::about(
+            "sites",
+            "dnsmasq --version could not be read, so it is not known whether this dnsmasq can fill the sites' sets (nftset).",
+        )),
+    }
+}
+
+/// The networks whose dnsmasq must read the sites again (round-3 judging
+/// NW3-20): the ones the devices of the old and new site lines were last
+/// seen on. A device not seen is taken to be at home. Returns whether the
+/// home network is one of them, and the other networks that are.
+fn networks_for_sites(old: &Settings, new: &Settings, facts: &Facts) -> (bool, Vec<OtherNetwork>) {
+    let home_bridge = facts.home.bridge.as_deref();
+    let mut home = false;
+    let mut others: Vec<OtherNetwork> = Vec::new();
+    for device in old.sites.iter().chain(&new.sites).map(|line| mac_text(line.device.bytes())) {
+        let bridges: Vec<&str> = facts.seen_on.iter().filter(|(mac, _)| *mac == device).map(|(_, dev)| dev.as_str()).collect();
+        let other = facts.others.iter().find(|o| bridges.contains(&o.bridge.as_str()));
+        match other {
+            Some(other) if !bridges.iter().any(|b| Some(*b) == home_bridge) => {
+                if !others.contains(other) {
+                    others.push(other.clone());
+                }
+            }
+            _ => home = true,
+        }
+    }
+    (home, others)
+}
+
 /// The step that writes (or removes) the sites' drop-in and restarts the
-/// home network so its dnsmasq reads it; none when it would not change.
-fn sites_step(s: &Settings, facts: &Facts) -> Option<Step> {
-    let wanted = sites_text(s);
+/// networks of the devices it is for, so their dnsmasq reads it; none when
+/// it would not change.
+fn sites_step(old: &Settings, new: &Settings, facts: &Facts) -> Option<Step> {
+    let wanted = sites_text(new);
     let now = facts.sites_file.clone()?;
     if wanted == now {
         return None;
     }
+    let (home, others) = networks_for_sites(old, new, facts);
+    let networks = dnsmasq::some_networks_words(home, &others);
     let mut step = match &wanted {
         Some(text) => {
-            Step::new(format!("Tell the home network's dnsmasq the sites to catch, and restart the home network ({})", facts.home.profile))
-                .run(Command::write_file(SITES_FILE, text))
+            Step::new(format!("Tell the name server the sites to catch, and restart {networks}")).run(Command::write_file(SITES_FILE, text))
         }
-        None => Step::new(format!("Stop catching sites, and restart the home network ({})", facts.home.profile))
-            .run(Command::remove_file(SITES_FILE)),
+        None => Step::new(format!("Stop catching sites, and restart {networks}")).run(Command::remove_file(SITES_FILE)),
     };
-    for command in facts.home.restart_commands() {
-        step = step.run(command);
+    let restarts = dnsmasq::restart_networks(home.then_some(&facts.home), &others);
+    for command in &restarts {
+        step = step.run(command.clone());
     }
-    for command in facts.home.restart_commands() {
+    for command in restarts {
         step = step.undo(command);
     }
-    Some(step.notice("The home network restarts so its dnsmasq reads the sites: every device drops for a few seconds, and Wi-Fi devices too, because the access point is restarted to rejoin the bridge. A site is caught from its next lookup."))
+    Some(step.notice(format!(
+        "Only {networks} restarts, the network of the devices named, so its dnsmasq reads the sites: every device on it drops for a few seconds, and Wi-Fi devices too, because the access point is restarted to rejoin its bridge. A site is caught from its next lookup. Moving a line to another device, or changing a window, never restarts anything."
+    )))
 }
 
 /// The inside of `table inet wick_access`, with each window on the
@@ -499,6 +580,64 @@ mod tests {
         assert_eq!(proposal.impact(), Impact::High);
         let page = adopted().page().labels().join("\n");
         assert!(page.contains("encrypted DNS") && page.contains("CDN"), "the limits are said");
+    }
+
+    /// The board with a guest network, a tablet seen on it and the sites'
+    /// drop-in as given (synthetic).
+    fn guest_board(sites_file: Option<&'static str>, version: Option<&'static str>) -> Concept {
+        let answer = move |way: &WayAbout, look: &Look| match look {
+            _ if look == &ip::neighbours() => Answer::Text(crate::programs::fixture("ip-neigh.json").replacen(
+                '[',
+                r#"[{"dst":"10.78.0.31","dev":"br-guest","lladdr":"02:00:00:00:00:31","state":["REACHABLE"]},"#,
+                1,
+            )),
+            Look::File { path } if path == SITES_FILE => sites_file.map_or(Answer::NoSuchFile, |t| Answer::Text(t.into())),
+            _ if look == &dnsmasq_build::version() && version.is_some() => Answer::Text(version.unwrap_or_default().into()),
+            _ => dnsmasq::with_guest_network(way, look),
+        };
+        let mut concept = super::super::concept();
+        concept.probe(&|_| true);
+        concept.adopt(&mut { answer });
+        concept.look(&mut { answer });
+        concept
+    }
+
+    fn sites(concept: &Concept, lines: &str) -> Proposal {
+        concept.propose(&[("sites".to_string(), lines.to_string())])
+    }
+
+    /// NW3-20: only the network the device is on restarts; a device on
+    /// the guest network never restarts the home network.
+    #[test]
+    fn sites_for_a_device_on_the_guest_network_restart_only_the_guest_network() {
+        let proposal = sites(&guest_board(None, None), "tablet 02:00:00:00:00:31 video.example");
+        assert!(proposal.is_ready(), "{:?}", proposal.problems());
+        let step = proposal.plan().steps.last().cloned().unwrap_or_else(|| panic!("a sites step"));
+        let restarts: Vec<String> = step.commands[1..].iter().map(Command::shown).collect();
+        assert_eq!(restarts, ["nmcli connection up wick-net-guest", "systemctl restart hostapd@wlp3s0.service"]);
+        assert!(step.says.ends_with("restart br-guest"), "{}", step.says);
+        let home = sites(&guest_board(None, None), "homework 02:00:00:00:00:0d video.example");
+        let step = home.plan().steps.last().cloned().unwrap_or_else(|| panic!("a sites step"));
+        assert_eq!(step.commands[1].shown(), "nmcli connection up wick-lan", "a device seen at home restarts the home network only");
+        assert!(!step.commands.iter().any(|c| c.shown().contains("wick-net-guest")));
+    }
+
+    #[test]
+    fn moving_a_site_line_to_another_device_restarts_nothing() {
+        let file = "# Written by wick-router (access rules). The addresses these sites answer with go into each device's set; change them on the Access rules page.\nnftset=/video.example/4#inet#wick_access#site_tablet_v4,6#inet#wick_access#site_tablet_v6\n";
+        let moved = sites(&guest_board(Some(file), None), "tablet 02:00:00:00:00:0d video.example");
+        assert!(moved.is_ready(), "{:?}", moved.problems());
+        assert!(
+            moved.plan().steps.iter().all(|s| s.commands.iter().all(|c| !c.shown().starts_with("nmcli"))),
+            "the drop-in names sites and sets, never a device"
+        );
+    }
+
+    #[test]
+    fn sites_wait_for_a_dnsmasq_built_with_nftset() {
+        let without = "Dnsmasq version 2.90\nCompile time options: IPv6 DHCP DHCPv6 no-nftset DNSSEC inotify\n";
+        let refused = sites(&guest_board(None, Some(without)), "tablet 02:00:00:00:00:31 video.example");
+        assert!(refused.problems().iter().any(|p| p.says.contains("built without nftset")), "{:?}", refused.problems());
     }
 
     #[test]

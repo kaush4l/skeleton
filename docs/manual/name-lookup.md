@@ -241,10 +241,19 @@ Expert note: local A and AAAA records (a hosts file).
 
 ### Refuse names that point inside the home
 
-On: answers from the internet that point at a private address are dropped.
-Keep it on unless something you use needs otherwise; then add its domain
-below instead of switching the protection off. Expert note: DNS rebinding
-protection (dnsmasq `stop-dns-rebind`).
+On: answers from the internet that point at a private address (10.x,
+172.16 to 172.31, 192.168.x, 100.64/10, 127.x, link-local, unique-local
+IPv6) are dropped, so a web page cannot use a name of its own to reach the
+router, the printer or a camera at home. **On by default**: a router whose
+name lookup wick has never written starts with it on, and with the domains
+the router's own resolver sends to servers of their own (Tailscale's
+`ts.net`) already let through; nothing changes until you apply a plan, and
+the first plan carries it. The local domain (`home.arpa`) is always let
+through by name; its names are answered here anyway. Keep it on unless
+something you use needs otherwise; then add its domain below instead of
+switching the protection off. Expert note: DNS rebinding protection (dnsmasq
+`stop-dns-rebind`, with `rebind-domain-ok=/<local domain>/...`; standard
+H-02).
 
 ### Domains allowed to point inside
 
@@ -280,14 +289,22 @@ a wrong setting breaks every name at home. Expert note: DNSSEC validation
 
 ### Send every name question to the router
 
-On: a home device's name question (port 53, IPv4) to any other server is
-answered by the router instead, so local names, the blocklist and encrypted
-DNS apply to it too. IPv6 questions are not turned around (the board's name
-server is not known to answer on an IPv6 address a redirect would pick). The
-router also tells Firefox to leave its own DNS over HTTPS off. High impact: a
-wrong rule breaks every name at home. Expert note: forced DNS, an nftables
-`redirect to :53` in `table inet wick_names`, `prerouting` at priority
-`dstnat`.
+On: a device's name question (port 53) to any other server is answered by
+the router instead, so local names, the blocklist and encrypted DNS apply to
+it too. It covers every home network: the home bridge and each other network
+wick made (the guest's, each VLAN network's, `br-<name>`, read from the
+profile list), each answered by its own network's name server. Over IPv4 the
+question is turned around; over IPv6 it is refused (a turned-around IPv6
+question would go to whichever address the kernel picks first on the bridge,
+where the name server is not known to answer), so the device asks again over
+IPv4. The router also tells Firefox to leave its own DNS over HTTPS off.
+
+What it cannot catch, plainly: DNS over HTTPS (port 443, like every web
+page); DNS over TLS or QUIC on port 853 unless the next switch is on; a VPN on
+the device. High impact: a wrong rule breaks every name at home. Expert note:
+forced DNS, an nftables `redirect to :53` (IPv4) in `table inet wick_names`,
+`prerouting` at priority `dstnat`, and `reject` for IPv6 port 53 in its
+`forward` chain.
 
 ### Refuse encrypted DNS on port 853
 
@@ -316,7 +333,11 @@ for it at home would hide theirs. Expert note: local zone (`domain=` and
 ### Names remembered
 
 How many answers the router keeps. 0 remembers nothing. Unit: names.
-Default 150, range 0 to 10000 (dnsmasq's hard limit).
+Default 150, range 0 to 10000 (dnsmasq's hard limit). With "Check
+signatures" on in the plain-DNS way, at least 150: dnsmasq keeps the keys it
+checks with in this cache and refuses to start with less ("cannot reduce
+cache size from default when DNSSEC enabled"), a check `dnsmasq --test` does
+not make, so the page refuses it first.
 
 ### Most servers
 
@@ -373,7 +394,7 @@ local=/home.arpa/
 domain=home.arpa
 cache-size=150
 stop-dns-rebind
-rebind-domain-ok=/ts.net/
+rebind-domain-ok=/home.arpa/ts.net/
 no-resolv
 server=9.9.9.9
 ```
@@ -385,6 +406,21 @@ on wick's shared dnsmasq folders (an empty file in each, and
 `dhcp-hostsdir=`), so the home network restarts only once. Undo puts the old
 files back (or removes new ones), then brings the profile up and restarts
 hostapd again.
+
+**Every shared network restarts, not only the home one.** NetworkManager
+gives every shared network's dnsmasq the same folder, so the guest network's
+and each VLAN network's dnsmasq read this drop-in too, and only when they
+start. A change brings the home profile and every other active `wick-net-*`
+profile up again, then restarts each radio once (after every bridge is back),
+so guests never keep the old servers or the old protection. The step's
+sentence and notice name every network that drops.
+
+**Guests see the local names too.** For the same reason, the guest network's
+name server reads the local names file: a guest can learn that
+`printer.home.arpa` is 10.77.0.50, though the guest wall drops every
+connection to it. Nothing in dnsmasq limits a name to one network; keeping
+the names from guests needs a name server of the guest network's own (not
+built). The Local names card says so whenever another network is shared.
 
 With DNS over TLS, a change of servers is its own step: write
 `/etc/systemd/resolved.conf.d/wick.conf` (and, with DNSSEC,
@@ -408,19 +444,23 @@ then write `/etc/wick/nftables/wick_names.nft` and load it
 (`nft -f /etc/wick/nftables/wick_names.nft`, one transaction that replaces
 only this table). Undo loads the old file again, or removes a new table
 (`nft destroy table inet wick_names`). At boot it is loaded again before the
-network comes up. The table, with both switches on:
+network comes up. The table, with both switches on and a guest network
+beside the home one (alone, the home bridge is named by itself,
+`iifname "br-wick"`):
 
 ```
 table inet wick_names {
 	chain prerouting {
 		type nat hook prerouting priority dstnat; policy accept;
-		iifname "br-wick" meta nfproto ipv4 udp dport 53 fib daddr type != local redirect to :53 comment "..."
-		iifname "br-wick" meta nfproto ipv4 tcp dport 53 fib daddr type != local redirect to :53 comment "..."
+		iifname { "br-wick", "br-guest" } meta nfproto ipv4 udp dport 53 fib daddr type != local redirect to :53 comment "..."
+		iifname { "br-wick", "br-guest" } meta nfproto ipv4 tcp dport 53 fib daddr type != local redirect to :53 comment "..."
 	}
 	chain forward {
 		type filter hook forward priority filter; policy accept;
-		iifname "br-wick" tcp dport 853 reject with tcp reset comment "..."
-		iifname "br-wick" udp dport 853 reject comment "..."
+		iifname { "br-wick", "br-guest" } meta nfproto ipv6 tcp dport 53 reject with tcp reset comment "..."
+		iifname { "br-wick", "br-guest" } meta nfproto ipv6 udp dport 53 reject comment "..."
+		iifname { "br-wick", "br-guest" } tcp dport 853 reject with tcp reset comment "..."
+		iifname { "br-wick", "br-guest" } udp dport 853 reject comment "..."
 	}
 }
 ```

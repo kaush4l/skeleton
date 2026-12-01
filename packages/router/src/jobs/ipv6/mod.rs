@@ -246,6 +246,11 @@ pub struct Seen {
     pub inbound_guarded: Option<bool>,
     /// Every address block on the machine.
     pub claims: Vec<Claim>,
+    /// The bridges of the other networks NetworkManager shares beside the
+    /// home one (the guest's, each VLAN network's): their dnsmasq reads the
+    /// same folder as the home network's (round-3 judging NW3-03). `None`:
+    /// the profile list could not be read.
+    pub other_networks: Option<Vec<String>>,
     pub source: String,
     pub notes: Vec<String>,
 }
@@ -398,6 +403,9 @@ impl Job for Ipv6 {
 fn check(s: &Settings, seen: &Seen) -> Vec<Problem> {
     let mut problems: Vec<Problem> =
         if s.enabled { public_needs_the_guard(&wanted_public(s, seen), seen).into_iter().collect() } else { Vec::new() };
+    if s.enabled {
+        problems.extend(other_networks_problem(seen));
+    }
     if s.enabled && s.delegated && s.dhcpv6 != Dhcpv6::Off {
         problems.push(Problem::about(
             "dhcpv6",
@@ -406,6 +414,31 @@ fn check(s: &Settings, seen: &Seen) -> Vec<Problem> {
     }
     problems.extend(check_prefix(s, seen));
     problems
+}
+
+/// Why IPv6 cannot be on beside other shared networks (round-3 judging
+/// NW3-03). NetworkManager gives every shared network's dnsmasq one folder
+/// of settings, and the line that makes the home network's dnsmasq answer
+/// names at the router's IPv6 address (`listen-address`) cannot be limited
+/// to one network: every other network's dnsmasq would try to listen there
+/// too, find it taken, and stop, taking that network's addresses and names
+/// with it (or, starting first, stop the home network's). Turning IPv6 off
+/// is always allowed.
+fn other_networks_problem(seen: &Seen) -> Option<Problem> {
+    match &seen.other_networks {
+        Some(others) if others.is_empty() => None,
+        Some(others) => Some(Problem::about(
+            "enabled",
+            format!(
+                "IPv6 at home cannot be on while another network is shared ({}): NetworkManager gives every network's dnsmasq the same folder of settings, and the line that makes the home network's dnsmasq answer names at the router's IPv6 address would make theirs try the same address, find it taken, and stop. Leave IPv6 off, or remove the other networks on the Home network page first; IPv6 from a dnsmasq of each network's own is not built yet.",
+                others.join(", ")
+            ),
+        )),
+        None => Some(Problem::about(
+            "enabled",
+            "The profile list could not be read (nmcli connection show), so it is not known whether another network's dnsmasq shares the home network's folder of settings; IPv6 would stop it.",
+        )),
+    }
 }
 
 /// A local prefix when IPv6 is on, and no overlap with any other block.
@@ -529,6 +562,15 @@ fn page(s: &Settings, seen: &Seen) -> Node<Action> {
     for note in &seen.notes {
         home.push(Node::row(vec![Node::badge("could not read", Status::Warning), Node::body(note.clone())]));
     }
+    if let (true, Some(others)) = (seen.announcing, seen.other_networks.as_ref().filter(|o| !o.is_empty())) {
+        home.push(Node::row(vec![
+            Node::badge("stops other networks", Status::Warning),
+            Node::body(format!(
+                "IPv6's settings are in the folder every shared network's dnsmasq reads, and {} cannot answer names at the home network's IPv6 address the way the home network's does: its dnsmasq stops at its next start. Turn IPv6 off here, or remove the other networks.",
+                others.join(", ")
+            )),
+        ]));
+    }
     let globals: Vec<String> = seen.uplink_global.iter().map(Cidr::to_string).collect();
     let uplink_says = if seen.has_upstream() {
         format!(
@@ -602,6 +644,11 @@ pub fn concept() -> crate::concept::Concept {
 mod tests {
     use super::*;
 
+    /// A look that read the profile list and found no other network.
+    fn read() -> Seen {
+        Seen { other_networks: Some(Vec::new()), ..Seen::default() }
+    }
+
     fn prefix(text: &str) -> LocalPrefix {
         LocalPrefix::parse(text).unwrap_or_else(|e| panic!("{e}"))
     }
@@ -622,7 +669,7 @@ mod tests {
 
     #[test]
     fn turning_ipv6_on_needs_a_local_prefix_and_offers_one() {
-        let seen = Seen { suggested: LocalPrefix::from_random(&[0x4a, 0x7f, 0x13, 0xc2, 0x90]), ..Seen::default() };
+        let seen = Seen { suggested: LocalPrefix::from_random(&[0x4a, 0x7f, 0x13, 0xc2, 0x90]), ..read() };
         let problems = check(&Settings { enabled: true, ..Settings::default() }, &seen);
         assert!(problems[0].says.contains("A fresh random one: fd4a:7f13:c290::/48"));
         assert!(check(&Settings::default(), &seen).is_empty(), "off needs nothing");
@@ -631,7 +678,7 @@ mod tests {
     #[test]
     fn tailscales_ipv6_range_is_not_a_local_prefix_for_home() {
         let s = Settings { enabled: true, local_prefix: Some(prefix("fd7a:115c:a1e0::/48")), ..Settings::default() };
-        assert!(check(&s, &Seen::default())[0].says.contains("Tailscale's IPv6 range"));
+        assert!(check(&s, &read())[0].says.contains("Tailscale's IPv6 range"));
     }
 
     #[test]
@@ -639,7 +686,7 @@ mod tests {
         let public = Seen {
             home_addresses: vec![Cidr::parse("2001:db8:77::1/64").unwrap_or_else(|| panic!("a prefix"))],
             inbound_guarded: Some(false),
-            ..Seen::default()
+            ..read()
         };
         let s = Settings { enabled: true, local_prefix: Some(prefix("fd4a:7f13:c290::/48")), ..Settings::default() };
         let said: String = check(&s, &public).iter().map(|p| p.says.clone()).collect();
@@ -648,7 +695,7 @@ mod tests {
         assert!(check(&s, &unknown).iter().any(|p| p.says.contains("could not be read")), "unknown counts as unguarded");
         let guarded = Seen { inbound_guarded: Some(true), ..public };
         assert!(check(&s, &guarded).is_empty());
-        let shared = Seen { ipv6_method: Some("shared".into()), inbound_guarded: Some(false), ..Seen::default() };
+        let shared = Seen { ipv6_method: Some("shared".into()), inbound_guarded: Some(false), ..read() };
         assert!(
             public_needs_the_guard(&shared.home_public(), &shared).is_some(),
             "NetworkManager sharing the uplink's prefix is public too"
@@ -661,7 +708,7 @@ mod tests {
 
     #[test]
     fn without_ipv6_from_the_uplink_the_checklist_says_so() {
-        let text = page(&Settings::default(), &Seen { uplink: Some("wlx020000000a90".into()), ..Seen::default() }).labels().join("\n");
+        let text = page(&Settings::default(), &Seen { uplink: Some("wlx020000000a90".into()), ..read() }).labels().join("\n");
         assert!(text.contains("The uplink (wlx020000000a90) offers no IPv6 prefix"));
         assert!(text.contains("G-4, L-4") && text.contains("WPD-1") && text.contains("not yet"));
     }

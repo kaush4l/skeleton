@@ -81,8 +81,15 @@ One step, high impact:
 
 ```
 # Written by wick-router (time server): who may ask this router for the time. wickd rewrites it.
-allow 10.77.0.0/24  # br-wick
+# br-wick
+allow 10.77.0.0/24
 ```
+
+   The network's name sits on a comment line of its own: chronyd takes a
+   comment only as a whole line, and the address pool reads the `allow`
+   lines back to tell devices to ask the router for the time (DHCP option
+   42). Tests check that every line here is one chronyd takes and wick
+   reads back.
 
 2. `systemctl restart chrony.service`: chrony reads `allow` at start. The
    router's clock keeps running; a device asking in that moment asks

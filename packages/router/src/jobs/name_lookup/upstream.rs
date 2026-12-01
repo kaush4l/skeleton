@@ -67,6 +67,7 @@ pub const WAY: WayAbout = WayAbout {
         timedatectl::READ_SHOW,
         nft::READ_RULESET,
         nft::READ_BOOT_FILE,
+        dnsmasq::READ_NETWORK_LIST,
     ],
     changes: &[
         common::WRITE_HOSTS,
@@ -133,6 +134,28 @@ pub fn plain_servers(s: &Settings) -> Vec<String> {
     lines
 }
 
+/// The fewest names dnsmasq remembers while it checks signatures itself:
+/// its own default cache (`CACHESIZ`, 150). dnsmasq keeps the keys it
+/// checks with in that cache, and with less it stops at start ("cannot
+/// reduce cache size from default when DNSSEC enabled", dnsmasq.c), after
+/// `dnsmasq --test` has said the file is fine. Not a choice: dnsmasq's rule.
+pub const DNSSEC_LEAST_CACHE: i64 = 150;
+
+/// Why the cache is too small for dnsmasq's own signature checks, if it is
+/// (round-3 judging NW3-07): refused here, so the home network's dnsmasq
+/// is never stopped by it.
+fn cache_problem(s: &Settings) -> Option<Problem> {
+    let size = s.tuning.get(&super::NAMES_REMEMBERED);
+    (size < DNSSEC_LEAST_CACHE).then(|| {
+        Problem::about(
+            super::NAMES_REMEMBERED.key,
+            format!(
+                "With signature checks on, dnsmasq must remember at least {DNSSEC_LEAST_CACHE} names (it keeps the keys it checks with there); with {size} it would refuse to start, and the home network's names and addresses with it."
+            ),
+        )
+    })
+}
+
 impl Way<NameLookup> for Upstream {
     type Own = Own;
     type Facts = DnsmasqFacts;
@@ -161,12 +184,12 @@ impl Way<NameLookup> for Upstream {
     }
 
     fn adopt(&self, seen: &Seen, _facts: &DnsmasqFacts) -> (Settings, Own) {
-        (seen.written.clone().unwrap_or_default(), Own { profile: dnsmasq::DEFAULT_PROFILE.to_string() })
+        (seen.written.clone().unwrap_or_else(|| Settings::first(seen)), Own { profile: dnsmasq::DEFAULT_PROFILE.to_string() })
     }
 
     fn check(&self, _old: &Settings, new: &Settings, _own: &Own, _seen: &Seen, facts: &DnsmasqFacts) -> Vec<Problem> {
         let mut problems: Vec<Problem> = facts.home.problem().map(Problem::general).into_iter().collect();
-        problems.extend(forced::problems(new, &facts.table));
+        problems.extend(forced::problems(new, &facts.table, facts.others_unread.as_deref()));
         if new.dnssec {
             problems.extend(common::dnssec_build_problem(facts));
             problems.extend(common::clock_problem(facts, "a signature"));
@@ -176,6 +199,7 @@ impl Way<NameLookup> for Upstream {
                     "With this way, signatures are checked on answers from servers you choose; with none chosen, answers come through the router's own resolver, which this way does not set up to pass signatures on. Choose servers, like 9.9.9.9.",
                 ));
             }
+            problems.extend(cache_problem(new));
         }
         problems
     }
@@ -266,6 +290,21 @@ mod tests {
         assert!(text.contains("readable on the way") && text.contains("off (wick has written no settings yet)"));
     }
 
+    /// WB3-11: a router wick has never written for starts with rebinding
+    /// protection on, the resolver's own routed domain (Tailscale's ts.net)
+    /// let through; the first plan carries it, and nothing runs before.
+    #[test]
+    fn a_router_never_written_for_starts_with_rebinding_protection_on_and_tailscales_domain_let_through() {
+        let concept = adopted();
+        let settings = concept.settings();
+        assert!(settings.contains("\"rebinding_protection\": true") && settings.contains("\"ts.net\""), "{settings}");
+        let first = propose(&concept, &[("servers", "9.9.9.9")]);
+        let drop_in = first.plan().steps[0].commands.iter().map(Command::shown).find(|c| c.contains("wick-name-lookup.conf:"));
+        assert!(drop_in.is_some_and(|d| d.contains("\nstop-dns-rebind\nrebind-domain-ok=/home.arpa/ts.net/\n")));
+        let page = concept.page().labels().join("\n");
+        assert!(page.contains("on by default"), "the page says what it does: {page}");
+    }
+
     #[test]
     fn choosing_servers_checks_the_file_writes_it_and_restarts_once_at_high_impact() {
         let proposal = propose(&adopted(), &[("servers", "9.9.9.9\n149.112.112.112"), ("rebinding_protection", "on")]);
@@ -273,18 +312,20 @@ mod tests {
         assert_eq!(
             short(&proposal),
             [
-                "write /var/lib/wick-name-lookup/check.conf (10 lines)",
+                "write /var/lib/wick-name-lookup/check.conf (11 lines)",
                 "dnsmasq --test --conf-file=/var/lib/wick-name-lookup/check.conf",
                 "write /etc/wick/dnsmasq/hosts.d/wick-folder (0 lines)",
                 "write /etc/wick/dnsmasq/dhcp-hosts.d/wick-folder (0 lines)",
                 "write /etc/NetworkManager/dnsmasq-shared.d/wick.conf (6 lines)",
-                "write /etc/NetworkManager/dnsmasq-shared.d/wick-name-lookup.conf (10 lines)",
+                "write /etc/NetworkManager/dnsmasq-shared.d/wick-name-lookup.conf (11 lines)",
                 "nmcli connection up wick-lan",
                 "systemctl restart hostapd@wlp3s0.service",
             ]
         );
         let step = &proposal.plan().steps[0];
-        assert!(step.commands[5].shown().contains("stop-dns-rebind\nno-resolv\nserver=9.9.9.9\nserver=149.112.112.112\n"));
+        assert!(step.commands[5]
+            .shown()
+            .contains("stop-dns-rebind\nrebind-domain-ok=/home.arpa/ts.net/\nno-resolv\nserver=9.9.9.9\nserver=149.112.112.112\n"));
         let undo: Vec<String> = step.undo.iter().map(Command::shown).collect();
         assert_eq!(undo, ["nmcli connection up wick-lan", "systemctl restart hostapd@wlp3s0.service"]);
         assert_eq!(step.impact(), Impact::High);
@@ -345,6 +386,63 @@ mod tests {
         assert!(says(propose(&concept, &[("servers", "9.9.9.9"), ("dnssec", "on")])).contains("was built without DNSSEC"));
     }
 
+    /// NW3-07: dnsmasq stops at start with DNSSEC and a cache below its
+    /// default, after `--test` said the file was fine; so it is refused.
+    #[test]
+    fn dnssec_with_fewer_than_150_names_remembered_is_refused_before_it_could_stop_dnsmasq() {
+        let says = |p: Proposal| p.problems().iter().map(|p| p.says.clone()).collect::<Vec<_>>().join(" | ");
+        for small in ["0", "149"] {
+            let refused = propose(&adopted(), &[("servers", "9.9.9.9"), ("dnssec", "on"), ("names_remembered", small)]);
+            assert!(says(refused).contains("must remember at least 150 names"), "{small}");
+        }
+        assert!(propose(&adopted(), &[("servers", "9.9.9.9"), ("dnssec", "on"), ("names_remembered", "150")]).is_ready());
+        assert!(propose(&adopted(), &[("servers", "9.9.9.9"), ("names_remembered", "0")]).is_ready(), "without DNSSEC, 0 is fine");
+    }
+
+    fn on_guest_board() -> Concept {
+        let mut concept = super::super::concept();
+        concept.probe(&|_| true);
+        concept.adopt(&mut dnsmasq::with_guest_network);
+        concept.look(&mut dnsmasq::with_guest_network);
+        concept
+    }
+
+    /// NW3-09, CD3-14: the guest network (and every other network wick
+    /// made) is covered by forced DNS, IPv6 included.
+    #[test]
+    fn forced_dns_covers_the_guest_network_too() {
+        let proposal = propose(&on_guest_board(), &[("forced_dns", "on")]);
+        assert!(proposal.is_ready(), "{:?}", proposal.problems());
+        let table = proposal
+            .plan()
+            .steps
+            .iter()
+            .flat_map(|s| &s.commands)
+            .map(Command::shown)
+            .find(|c| c.starts_with("write /etc/wick/nftables/wick_names.nft"));
+        let table = table.unwrap_or_default();
+        assert!(table.contains("iifname { \"br-wick\", \"br-guest\" } meta nfproto ipv4 tcp dport 53"), "{table}");
+        assert!(table.contains("iifname { \"br-wick\", \"br-guest\" } meta nfproto ipv6 udp dport 53 reject"), "{table}");
+    }
+
+    /// NW3-11: the guest network's dnsmasq reads this job's drop-in too, so
+    /// a change restarts it as well, not only the home network.
+    #[test]
+    fn a_changed_drop_in_restarts_the_guest_network_too_and_says_so() {
+        let proposal = propose(&on_guest_board(), &[("servers", "9.9.9.9")]);
+        assert!(proposal.is_ready(), "{:?}", proposal.problems());
+        let step = &proposal.plan().steps[0];
+        let shown: Vec<String> = step.commands.iter().map(Command::shown).filter(|c| !c.starts_with("write ")).collect();
+        assert_eq!(
+            shown[1..],
+            ["nmcli connection up wick-lan", "nmcli connection up wick-net-guest", "systemctl restart hostapd@wlp3s0.service"]
+        );
+        assert!(step.says.contains("restart the home network and br-guest"), "{}", step.says);
+        assert!(step.notice.as_deref().is_some_and(|n| n.starts_with("The home network and br-guest restart so every network's")));
+        let page = on_guest_board().page().labels().join("\n");
+        assert!(page.contains("guests see them too") && page.contains("br-guest can read these names too"), "{page}");
+    }
+
     #[test]
     fn forced_dns_loads_its_own_table_for_the_home_bridge_and_tells_firefox() {
         let proposal = propose(&adopted(), &[("forced_dns", "on"), ("refuse_dns_over_tls", "on")]);
@@ -353,7 +451,7 @@ mod tests {
         let at = shown.iter().position(|c| c == "nft -c -f /etc/wick/nftables/wick_names.check").unwrap_or_else(|| panic!("{shown:?}"));
         assert_eq!(
             shown[at + 1..at + 3],
-            ["write /etc/wick/nftables/wick_names.nft (16 lines)", "nft -f /etc/wick/nftables/wick_names.nft"]
+            ["write /etc/wick/nftables/wick_names.nft (18 lines)", "nft -f /etc/wick/nftables/wick_names.nft"]
         );
         let table = proposal
             .plan()

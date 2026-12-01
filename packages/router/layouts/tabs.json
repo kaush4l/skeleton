@@ -430,7 +430,7 @@
         },
         {
           "label": "FreeRADIUS",
-          "not_planned": "Enterprise Wi-Fi with a RADIUS server is not planned."
+          "not_planned": "A RADIUS server on the router is not planned. Enterprise Wi-Fi is built: the Wireless network page (Security: Enterprise) sends each login to a RADIUS server elsewhere."
         },
         {
           "label": "PPPoE Server",
@@ -546,7 +546,7 @@
         },
         {
           "label": "Port Triggering",
-          "not_planned": "Port triggering is not planned: door forwarding and automatic forwarding (UPnP/PCP) cover the job."
+          "not_planned": "Port triggering is not planned: it opens a door to whichever device last sent on the trigger port, so any device at home could take it. Door forwarding to one named device covers the job. Automatic forwarding (UPnP, NAT-PMP, PCP) is not planned either: any device could open doors."
         },
         {
           "label": "UPnP",
