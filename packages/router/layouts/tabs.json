@@ -1,0 +1,397 @@
+{
+  "id": "tabs",
+  "title": "Tabs (DD-WRT order)",
+  "frame": "tabs",
+  "follows": "DD-WRT",
+  "sections": [
+    {
+      "label": "Setup",
+      "pages": [
+        {
+          "label": "Basic Setup",
+          "concept": "uplink",
+          "section": "kind",
+          "also": [
+            "system",
+            "home-network",
+            "gatekeeper",
+            "address-pool",
+            "name-lookup",
+            "blocklist"
+          ]
+        },
+        {
+          "label": "IPv6",
+          "concept": "ipv6",
+          "section": "uplink-v6"
+        },
+        {
+          "label": "DDNS",
+          "concept": "hosting",
+          "section": "public-name"
+        },
+        {
+          "label": "MAC Address Clone",
+          "concept": "uplink",
+          "section": "mac-clone"
+        },
+        {
+          "label": "Advanced Routing",
+          "concept": "address-sharing",
+          "section": "masquerade",
+          "also": [
+            "road-map",
+            "road-rules"
+          ]
+        },
+        {
+          "label": "Switch Config",
+          "concept": "home-network",
+          "section": "vlans"
+        },
+        {
+          "label": "Networking",
+          "concept": "home-network",
+          "section": "vlans",
+          "also": [
+            "uplink",
+            "address-sharing",
+            "guest-network",
+            "name-lookup",
+            "address-pool"
+          ]
+        },
+        {
+          "label": "Tunnels",
+          "concept": "tunnel",
+          "section": "wireguard",
+          "also": [
+            "road-rules",
+            "name-lookup",
+            "health-checks",
+            "load-balancing"
+          ]
+        }
+      ]
+    },
+    {
+      "label": "Wireless",
+      "pages": [
+        {
+          "label": "Basic Settings",
+          "concept": "wireless-network",
+          "section": "radio",
+          "also": [
+            "uplink",
+            "guest-network",
+            "schedules"
+          ]
+        },
+        {
+          "label": "SuperChannel",
+          "not_planned": "It unlocks channels outside the country's rules, which wick never does."
+        },
+        {
+          "label": "WiMAX",
+          "not_planned": "There is no WiMAX hardware to drive."
+        },
+        {
+          "label": "RADIUS",
+          "not_planned": "Enterprise Wi-Fi (802.1X with a RADIUS server) is not planned; DD-WRT hides this page on mac80211 builds too."
+        },
+        {
+          "label": "Wireless Security",
+          "concept": "wireless-network",
+          "section": "network"
+        },
+        {
+          "label": "Roaming",
+          "concept": "wireless-network",
+          "section": "roaming"
+        },
+        {
+          "label": "MAC Filter",
+          "concept": "wireless-network",
+          "section": "who-may-join"
+        },
+        {
+          "label": "Advanced Settings",
+          "concept": "wireless-network",
+          "section": "advanced",
+          "also": [
+            "schedules"
+          ]
+        },
+        {
+          "label": "WDS",
+          "not_planned": "WDS bridging is not planned; to use another Wi-Fi as the internet connection, use the Uplink page."
+        }
+      ]
+    },
+    {
+      "label": "Services",
+      "pages": [
+        {
+          "label": "Services",
+          "concept": "address-pool",
+          "section": "fixed",
+          "also": [
+            "uplink",
+            "name-lookup",
+            "ipv6",
+            "admin-access",
+            "system",
+            "usage"
+          ]
+        },
+        {
+          "label": "FreeRADIUS",
+          "not_planned": "Enterprise Wi-Fi with a RADIUS server is not planned."
+        },
+        {
+          "label": "PPPoE Server",
+          "not_planned": "A dial-in (PPPoE) server is an internet provider's job, not a home router's."
+        },
+        {
+          "label": "VPN",
+          "concept": "tunnel",
+          "section": "openvpn"
+        },
+        {
+          "label": "USB",
+          "not_planned": "USB drives and file sharing belong to a later storage package, not the router package."
+        },
+        {
+          "label": "NAS",
+          "not_planned": "File sharing and media serving belong to later storage and media packages."
+        },
+        {
+          "label": "Hotspot",
+          "not_planned": "A captive portal for guests is not planned now; the Guest network page covers guest access."
+        },
+        {
+          "label": "Nintendo",
+          "not_planned": "A vendor service, not a router job."
+        },
+        {
+          "label": "Milkfish",
+          "not_planned": "A vendor service, not a router job."
+        },
+        {
+          "label": "Ad Blocking",
+          "not_planned": "A filtering web proxy cannot see inside HTTPS; blocking ads by name is the Blocklist page."
+        },
+        {
+          "label": "SpeedChecker",
+          "concept": "diagnostics",
+          "section": "speed"
+        }
+      ]
+    },
+    {
+      "label": "Security",
+      "pages": [
+        {
+          "label": "Firewall",
+          "concept": "gatekeeper",
+          "section": "policy",
+          "also": [
+            "blocklist",
+            "health-checks"
+          ]
+        },
+        {
+          "label": "VPN Passthrough",
+          "concept": "address-sharing",
+          "section": "helpers"
+        }
+      ]
+    },
+    {
+      "label": "Access Restrictions",
+      "pages": [
+        {
+          "label": "WAN Access",
+          "concept": "access-rules",
+          "section": "block-device",
+          "also": [
+            "blocklist"
+          ]
+        }
+      ]
+    },
+    {
+      "label": "NAT / QoS",
+      "pages": [
+        {
+          "label": "Port Forwarding",
+          "concept": "door-forwarding",
+          "section": "forwards"
+        },
+        {
+          "label": "Port Range Forwarding",
+          "concept": "door-forwarding",
+          "section": "forwards"
+        },
+        {
+          "label": "IP Forwarding",
+          "concept": "address-sharing",
+          "section": "one-to-one"
+        },
+        {
+          "label": "Port Triggering",
+          "not_planned": "Port triggering is not planned: door forwarding and automatic forwarding (UPnP/PCP) cover the job."
+        },
+        {
+          "label": "UPnP",
+          "concept": "door-forwarding",
+          "section": "auto"
+        },
+        {
+          "label": "DMZ",
+          "concept": "door-forwarding",
+          "section": "dmz"
+        },
+        {
+          "label": "QoS",
+          "concept": "traffic-shaping",
+          "section": "line"
+        },
+        {
+          "label": "P2P",
+          "not_planned": "Downloading (BitTorrent) belongs to a later media package."
+        }
+      ]
+    },
+    {
+      "label": "Administration",
+      "pages": [
+        {
+          "label": "Management",
+          "concept": "admin-access",
+          "section": "password",
+          "also": [
+            "schedules",
+            "system",
+            "gatekeeper"
+          ]
+        },
+        {
+          "label": "Keep Alive",
+          "concept": "schedules",
+          "section": "reboot",
+          "also": [
+            "health-checks"
+          ]
+        },
+        {
+          "label": "Sysctl",
+          "not_planned": "A free-form kernel settings editor skips check and plan; the few settings that matter are parameters of their jobs."
+        },
+        {
+          "label": "Commands",
+          "not_planned": "Running shell commands is never offered (no shell, every change is a plan of commands); point-and-click tools are on the Diagnostics page."
+        },
+        {
+          "label": "WOL",
+          "concept": "devices",
+          "section": "wake"
+        },
+        {
+          "label": "Factory Defaults",
+          "concept": "backup",
+          "section": "factory-reset"
+        },
+        {
+          "label": "Firmware Upgrade",
+          "concept": "software",
+          "section": "updates"
+        },
+        {
+          "label": "Backup",
+          "concept": "backup",
+          "section": "save"
+        }
+      ]
+    },
+    {
+      "label": "Status",
+      "pages": [
+        {
+          "label": "Router",
+          "concept": "system",
+          "section": "status"
+        },
+        {
+          "label": "WAN",
+          "concept": "uplink",
+          "section": "status",
+          "also": [
+            "diagnostics",
+            "usage"
+          ]
+        },
+        {
+          "label": "LAN",
+          "concept": "devices",
+          "section": "list",
+          "also": [
+            "home-network"
+          ]
+        },
+        {
+          "label": "Wireless",
+          "concept": "devices",
+          "section": "details",
+          "also": [
+            "wireless-network"
+          ]
+        },
+        {
+          "label": "Sputnik",
+          "not_planned": "A vendor hotspot service, not a router job."
+        },
+        {
+          "label": "OpenVPN",
+          "concept": "tunnel",
+          "section": "status"
+        },
+        {
+          "label": "Bandwidth",
+          "concept": "usage",
+          "section": "now"
+        },
+        {
+          "label": "Syslog",
+          "concept": "system",
+          "section": "logs"
+        },
+        {
+          "label": "Crashlog",
+          "concept": "system",
+          "section": "logs"
+        },
+        {
+          "label": "Sys Info",
+          "not_planned": "A page readable without logging in would tell strangers about the router; its content is on the System page, after login."
+        },
+        {
+          "label": "Activate",
+          "not_planned": "A licence page; wick needs no activation."
+        },
+        {
+          "label": "My Page",
+          "not_planned": "A free-form custom page is not planned."
+        },
+        {
+          "label": "GPIO I/O",
+          "not_planned": "LEDs and pins are board-specific; revisit per board."
+        },
+        {
+          "label": "CWMP",
+          "not_planned": "Remote management by an internet provider (TR-069) hands control of the router to someone else."
+        }
+      ]
+    }
+  ]
+}

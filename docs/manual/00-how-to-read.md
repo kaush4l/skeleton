@@ -1,0 +1,93 @@
+# How to read this manual
+
+This manual has one chapter per router job. Each chapter is also built into
+the program: open a job's page and scroll to **Learn**, and the same chapter
+is there. When you press the `?` beside a setting, it takes you to that
+setting's part of the chapter.
+
+## How each chapter is laid out
+
+Every chapter follows the same order, so you always know where to look.
+
+1. A short story in plain words. You do not need to know anything about
+   networks to follow it.
+2. **How it really works**: the same job in expert words, with the names of
+   the standards behind it.
+3. **The ways**: the programs that can do the job, what each needs, and what
+   each cannot do.
+4. **What this page shows**: every part of the page, explained.
+5. **Settings**: one heading for every setting on the page, with what it
+   does, its expert name, and (for numbers) its unit, default and range.
+6. **Exactly what Apply does on the board**: the commands that run, how they
+   are undone, and what you will notice.
+7. **Safety notes**: what can go wrong, and what protects you.
+
+## The words
+
+- A **job** is one thing a router does: run the Wi-Fi, hand out addresses,
+  keep a road map. Each job has one page. The code calls a job a concept.
+- A **way** is one program that can do a job. The Wi-Fi can be run by
+  hostapd or by NetworkManager's hotspot. The page lists every way, says
+  which one is in use, and what each one needs to be installed.
+- A **setting** is something you choose: a network name, a channel.
+- A **parameter** is a number that tunes how a job behaves: how many devices
+  may join at once, where a "strong" Wi-Fi signal starts. Parameters live
+  under **Advanced details** on each page. Every parameter has a unit, a
+  default and a range, and none is hidden in the code.
+- A **plan** is the list of steps that would make the router match your
+  settings. Nothing runs until you press Apply.
+- **Impact** says how much harm a step could do if it were wrong. A
+  **low-impact** step cannot cut anyone off or open the router up (adding a
+  fixed address). A **high-impact** step could (changing the Wi-Fi password,
+  restarting the radio, changing a road).
+
+## The lifecycle
+
+Every change, on every page, goes through the same six stages.
+
+1. **Look.** The page reads what the router is doing right now. The page
+   lists exactly what it read ("What was read just now").
+2. **Choose.** You change settings in the form. Nothing runs yet.
+3. **Check.** The page lists problems in plain words ("the pool's first
+   address is outside the home network"). A plan with problems cannot run.
+4. **Plan.** The page shows the steps: one sentence each, the exact
+   commands, how each is undone, its impact, and what you will notice.
+5. **Apply.** The steps run in order. Before a file is changed, a copy of
+   the old one is kept. If any step fails, everything done so far is undone
+   at once.
+6. **Keep or undo.** You have 90 seconds (the server parameter
+   `keep_window_seconds`) to press **Keep**. If you do not, every step is
+   undone, newest first. This is what saves you when a change cuts you off:
+   you cannot press Keep, so the router puts itself back.
+
+The app has a page, **How a change happens**, that shows the same six stages
+with the function and the file that does each one, and marks where a plan in
+flight has got to.
+
+## How to read a plan page
+
+- Each step starts with a sentence: "Write the new Wi-Fi settings to
+  /etc/hostapd/wlp3s0.conf and restart the access point".
+- A badge says **high impact** or **low impact**.
+- **You will notice** says what you will see while it runs ("Wi-Fi devices
+  drop for about 5 s").
+- **Runs, in this order** lists the exact commands. A command is a program
+  and its words, never a shell line, so nothing you type can become a second
+  command. A file that will be written is shown whole.
+- **Undo, if needed** lists how the step is undone. Files are always put
+  back first, then the undo commands run.
+- Secrets, like the Wi-Fi password, are never shown. You see `(hidden)` in
+  their place, in the plan, the journal and every page.
+
+## Agents
+
+An AI agent can use the same lifecycle through the router's MCP endpoint,
+with the same checks and plans. It may apply low-impact plans itself. A plan
+with any high-impact step waits on the page until you approve it, and then
+gets the usual 90 seconds to keep or undo.
+
+## Jobs that are not built yet
+
+Some pages say **not built yet**. They tell you where DD-WRT and OpenWrt
+keep the same job, so you know what is coming and where you would have
+looked before.

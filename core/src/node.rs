@@ -1,0 +1,231 @@
+//! The view tree: what a page looks like, as data.
+//!
+//! A concept never writes HTML. It returns a tree of [`Node`]s (a column of
+//! cards, a table, a badge), and a renderer translates the tree: the server
+//! turns it into HTML for browsers and into plain text for MCP agents. The
+//! tree is the whole contract with renderers, so it stays small: every kind
+//! added here is one more `match` arm in every renderer (the compiler lists
+//! them).
+//!
+//! `M` is what a link, button or form does when used; pages use
+//! [`crate::Action`].
+
+use serde::Serialize;
+
+use crate::field::Field;
+
+/// One element of a page.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub enum Node<M> {
+    /// Children top to bottom.
+    Column {
+        gap: Gap,
+        children: Vec<Node<M>>,
+    },
+    /// Children left to right, wrapping when the screen is narrow.
+    Row {
+        gap: Gap,
+        children: Vec<Node<M>>,
+    },
+    /// A surface with a border and padding; children top to bottom.
+    Card {
+        children: Vec<Node<M>>,
+    },
+    Text {
+        text: String,
+        role: TextRole,
+    },
+    /// A button that does one thing when pressed.
+    Button {
+        label: String,
+        on_press: M,
+        primary: bool,
+    },
+    /// A link to somewhere else in the app.
+    Link {
+        label: String,
+        to: M,
+    },
+    /// A short coloured label: "up", "weak", "not built yet".
+    Badge {
+        text: String,
+        status: Status,
+    },
+    /// Text shown exactly as written, in a fixed-width font: commands, files.
+    Code {
+        text: String,
+    },
+    /// Rows of cells under named columns. Each column has a plain name and
+    /// the expert name shown beside it ("cost" / "metric").
+    Table {
+        columns: Vec<ColumnName>,
+        rows: Vec<Vec<Node<M>>>,
+    },
+    /// A settings form: one input per field and a submit button.
+    Form {
+        on_submit: M,
+        fields: Vec<Field>,
+        submit: String,
+    },
+    /// A chapter of the built-in guide, written in a small Markdown subset
+    /// (headings, paragraphs, lists, code, links, tables). Renderers escape
+    /// everything and turn only that subset into structure.
+    Markdown {
+        text: String,
+    },
+}
+
+/// Spacing between children, resolved from the theme by each renderer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub enum Gap {
+    Sm,
+    Md,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub enum TextRole {
+    /// The page's name; one per page.
+    Title,
+    /// A section's name, usually the first line of a card.
+    Heading,
+    Body,
+    /// Quieter text: expert terms, hints, timestamps.
+    Muted,
+}
+
+/// What a badge means. Each has its own colour in every theme.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub enum Status {
+    Ok,
+    Warning,
+    Problem,
+    /// Plain information, no judgement.
+    Neutral,
+}
+
+/// A table column: the plain name people read first, and the expert name
+/// beside it so experts find their way ("out through" / "interface").
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ColumnName {
+    pub plain: String,
+    pub expert: String,
+}
+
+impl ColumnName {
+    pub fn new(plain: &str, expert: &str) -> ColumnName {
+        ColumnName { plain: plain.to_string(), expert: expert.to_string() }
+    }
+}
+
+impl<M> Node<M> {
+    pub fn text(text: impl Into<String>, role: TextRole) -> Self {
+        Node::Text { text: text.into(), role }
+    }
+
+    pub fn title(text: impl Into<String>) -> Self {
+        Node::text(text, TextRole::Title)
+    }
+
+    pub fn heading(text: impl Into<String>) -> Self {
+        Node::text(text, TextRole::Heading)
+    }
+
+    pub fn body(text: impl Into<String>) -> Self {
+        Node::text(text, TextRole::Body)
+    }
+
+    pub fn muted(text: impl Into<String>) -> Self {
+        Node::text(text, TextRole::Muted)
+    }
+
+    pub fn badge(text: impl Into<String>, status: Status) -> Self {
+        Node::Badge { text: text.into(), status }
+    }
+
+    pub fn code(text: impl Into<String>) -> Self {
+        Node::Code { text: text.into() }
+    }
+
+    pub fn button(label: impl Into<String>, on_press: M, primary: bool) -> Self {
+        Node::Button { label: label.into(), on_press, primary }
+    }
+
+    pub fn link(label: impl Into<String>, to: M) -> Self {
+        Node::Link { label: label.into(), to }
+    }
+
+    pub fn card(children: Vec<Node<M>>) -> Self {
+        Node::Card { children }
+    }
+
+    pub fn column(children: Vec<Node<M>>) -> Self {
+        Node::Column { gap: Gap::Md, children }
+    }
+
+    pub fn row(children: Vec<Node<M>>) -> Self {
+        Node::Row { gap: Gap::Sm, children }
+    }
+
+    /// Lift a tree into another kind of message, so a parent can place a
+    /// child's page and route the child's links back to itself.
+    pub fn map<N>(self, f: &impl Fn(M) -> N) -> Node<N> {
+        let all = |c: Vec<Node<M>>| c.into_iter().map(|n| n.map(f)).collect();
+        match self {
+            Node::Column { gap, children } => Node::Column { gap, children: all(children) },
+            Node::Row { gap, children } => Node::Row { gap, children: all(children) },
+            Node::Card { children } => Node::Card { children: all(children) },
+            Node::Text { text, role } => Node::Text { text, role },
+            Node::Button { label, on_press, primary } => Node::Button { label, on_press: f(on_press), primary },
+            Node::Link { label, to } => Node::Link { label, to: f(to) },
+            Node::Badge { text, status } => Node::Badge { text, status },
+            Node::Code { text } => Node::Code { text },
+            Node::Table { columns, rows } => Node::Table { columns, rows: rows.into_iter().map(all).collect() },
+            Node::Form { on_submit, fields, submit } => Node::Form { on_submit: f(on_submit), fields, submit },
+            Node::Markdown { text } => Node::Markdown { text },
+        }
+    }
+
+    /// Every piece of text a person would read, depth first: texts, labels,
+    /// badges, code, column names and field labels. Handy in tests.
+    pub fn labels(&self) -> Vec<&str> {
+        match self {
+            Node::Column { children, .. } | Node::Row { children, .. } | Node::Card { children } => {
+                children.iter().flat_map(Node::labels).collect()
+            }
+            Node::Text { text, .. } | Node::Badge { text, .. } | Node::Code { text } | Node::Markdown { text } => vec![text.as_str()],
+            Node::Button { label, .. } | Node::Link { label, .. } => vec![label.as_str()],
+            Node::Table { columns, rows } => {
+                let names = columns.iter().map(|c| c.plain.as_str());
+                names.chain(rows.iter().flatten().flat_map(Node::labels)).collect()
+            }
+            Node::Form { fields, submit, .. } => fields.iter().map(|f| f.label.as_str()).chain([submit.as_str()]).collect(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn map_carries_every_message_into_the_new_kind() {
+        let page: Node<u8> = Node::column(vec![
+            Node::link("go", 1),
+            Node::Table { columns: vec![ColumnName::new("to", "destination")], rows: vec![vec![Node::button("b", 2, false)]] },
+        ]);
+        let mapped = page.map(&|m| m as u32 * 10);
+        let Node::Column { children, .. } = mapped else { panic!("not a column") };
+        assert!(matches!(children[0], Node::Link { to: 10, .. }));
+        let Node::Table { rows, .. } = &children[1] else { panic!("not a table") };
+        assert!(matches!(rows[0][0], Node::Button { on_press: 20, .. }));
+    }
+
+    #[test]
+    fn labels_include_table_cells_and_badges() {
+        let page: Node<()> = Node::card(vec![
+            Node::heading("Roads"),
+            Node::Table { columns: vec![ColumnName::new("to", "destination")], rows: vec![vec![Node::badge("up", Status::Ok)]] },
+        ]);
+        assert_eq!(page.labels(), ["Roads", "to", "up"]);
+    }
+}

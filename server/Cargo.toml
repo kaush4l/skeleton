@@ -1,0 +1,18 @@
+[package]
+name = "wickd"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "The program that runs on the router: pages, the JSON API, the MCP endpoint, login and the keep timer."
+
+[dependencies]
+# The shape of every job, and the router package's jobs and machines.
+wick-core = { workspace = true }
+wick-router = { workspace = true }
+# The web server (every default feature off: no C code, no TLS, no macros).
+actix-web = { workspace = true }
+# Reading wickd.json and form posts; writing the API and MCP replies.
+serde = { workspace = true }
+serde_json = { workspace = true }
+# Hashing the admin password and the MCP token (Argon2id).
+argon2 = { workspace = true }

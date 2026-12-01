@@ -1,0 +1,493 @@
+//! Jobs, ways, and the concept that joins them.
+//!
+//! A router does a few dozen jobs. Each **job** solves one issue for people
+//! ("phones need a Wi-Fi network to join"). A job can be done in more than
+//! one **way** ("hostapd runs the radio", or "NetworkManager's hotspot runs
+//! the radio"). The job is written once: its settings, its checks, its page,
+//! its guide. Each way supplies only what differs: what it needs installed,
+//! what it may read and change, how it looks at the machine, and the plan
+//! that makes the machine match the settings.
+//!
+//! - [`Job`]: what a job writer implements. Settings and seen state are the
+//!   job's own types, shared by all its ways.
+//! - [`Way`]: what a way writer implements, for one job.
+//! - `Concept` (in `wick-router`, because it stores settings as JSON): a job
+//!   together with its ways, its current settings and the latest look. It is
+//!   what the server holds, one per job, and the only door into a job. The
+//!   rules it keeps for every job are written here and in [`crate::reach`]:
+//!   only declared looks, only declared commands, typed values checked before
+//!   the job sees them, no secret on a command line, a plan with problems
+//!   cannot run.
+//!
+//! The values that cross the edge: [`About`] (the job's declaration),
+//! [`WayAbout`] (a way's declaration), [`Look`] and [`Answers`] (questions
+//! for the machine and its replies), [`Changes`] (typed settings, checked for
+//! shape), [`Proposal`] (problems, or a plan).
+
+use std::collections::BTreeMap;
+use std::fmt;
+
+use serde::de::DeserializeOwned;
+use serde::Serialize;
+
+use crate::action::Action;
+use crate::field::Field;
+use crate::node::Node;
+use crate::parameter::Parameter;
+use crate::plan::{Plan, Problem};
+use crate::reach::{Allow, Need};
+
+/// This file, for the lifecycle view.
+pub const SOURCE: &str = file!();
+
+/// How many times a way may ask for more after seeing answers.
+pub const LOOK_ROUNDS: usize = 3;
+
+/// One job a router does, written once for all the ways it can be done.
+///
+/// # Why the interfaces have this shape
+///
+/// The server must show, change, plan and apply *any* job, done in *any*
+/// way, without knowing which. So it holds a `Concept` (one concrete type,
+/// in `wick-router`) and job writers implement two small traits behind it:
+///
+/// 1. **Job and way are split by what changes.** What the owner wants, what
+///    is wrong with it, and how it is shown do not depend on the program
+///    that does the work; they are the [`Job`]. Reading the machine and
+///    changing it do; they are the [`Way`]. A second way is a new file, not
+///    a change to the job.
+/// 2. **Nobody does input or output.** A way says what it wants to read
+///    ([`Way::looks`]) and is handed the answers ([`Way::see`]). So jobs and
+///    ways are pure functions of recorded text, tested against fixtures from
+///    the board, and every page can list exactly what was read to draw it.
+/// 3. **Apply, keep and undo are not here.** They are the same for every
+///    job: run the plan's steps, wait for Keep, undo newest first. They live
+///    once in the applier and in [`crate::keep`]. A way's whole say over the
+///    machine is the [`Plan`] it returns, which a person reads before it
+///    runs, and which is refused if it holds a command the way did not
+///    declare in its [`WayAbout`] ([`Proposal::from_way`]).
+/// 4. **Settings cross the edge as text.** The server stores a job's
+///    settings as a JSON file and changes them as `key = value` pairs; only
+///    the job knows their type. That is what lets one server hold a list of
+///    concepts with different settings.
+/// 5. **Changing works on a copy.** Proposing never changes the concept. New
+///    settings arrive only after the owner kept them.
+/// 6. **Read-only jobs fit without fake settings.** Every settings method has
+///    a default meaning "nothing to set", and a way's plan defaults to empty.
+pub trait Job: Send + Sync + 'static {
+    /// What the owner wants. Stored as `<job id>.json`. May hold secrets.
+    type Settings: Clone + Default + PartialEq + Serialize + DeserializeOwned + Send + Sync + 'static;
+    /// What the machine is doing, as this job sees it. Every way fills the
+    /// same facts, each from its own source. Never stored.
+    type Seen: Default + Send + Sync + 'static;
+
+    /// The job's declaration: who it is, its parameters, its guide.
+    fn about(&self) -> About;
+
+    /// The facts part of the page. The concept adds the title, the ways,
+    /// the form, the declaration and the guide around it.
+    fn page(&self, settings: &Self::Settings, seen: &Self::Seen) -> Node<Action>;
+
+    /// The settings form (parameters included). Empty for a read-only job.
+    fn fields(&self, _settings: &Self::Settings) -> Vec<Field> {
+        Vec::new()
+    }
+
+    /// Put checked changes into settings. Returns problems for values that
+    /// have the right shape but cannot be read (a list line with a typo).
+    fn take(&self, _settings: &mut Self::Settings, _changes: &Changes) -> Vec<Problem> {
+        Vec::new()
+    }
+
+    /// Why these settings cannot be applied, in plain sentences.
+    fn check(&self, _settings: &Self::Settings, _seen: &Self::Seen) -> Vec<Problem> {
+        Vec::new()
+    }
+
+    /// Problems with settings read from a file someone may have edited by
+    /// hand (a parameter out of range). Any problem refuses the file.
+    fn check_file(&self, _settings: &Self::Settings) -> Vec<Problem> {
+        Vec::new()
+    }
+}
+
+/// One way to do a job: a program that does the work, and how to drive it.
+pub trait Way<J: Job>: Send + Sync {
+    /// The way's declaration: what it needs, may read and may change.
+    fn about(&self) -> WayAbout;
+
+    /// What to read from the machine. Asked again after each [`Way::see`],
+    /// with what was seen so far, so a way may ask for more once it knows
+    /// more (at most [`LOOK_ROUNDS`] rounds).
+    fn looks(&self, settings: &J::Settings, seen: &J::Seen) -> Vec<Look>;
+
+    /// Turn every answer so far into the job's facts. A failed look must not
+    /// crash a way; it shows what it could not see instead.
+    fn see(&self, settings: &J::Settings, answers: &Answers) -> J::Seen;
+
+    /// Is this way the one doing the job on the machine now? Used the first
+    /// time, to adopt the way that is already running.
+    fn in_use(&self, _seen: &J::Seen) -> bool {
+        false
+    }
+
+    /// Settings from what is running, so nothing changes until the owner
+    /// changes it.
+    fn adopt(&self, _seen: &J::Seen) -> J::Settings {
+        J::Settings::default()
+    }
+
+    /// What this way cannot do that the job allows ("NetworkManager's
+    /// hotspot picks the channel width itself").
+    fn check(&self, _old: &J::Settings, _new: &J::Settings, _seen: &J::Seen) -> Vec<Problem> {
+        Vec::new()
+    }
+
+    /// The steps that would take the machine from `old` to `new`.
+    fn plan(&self, _old: &J::Settings, _new: &J::Settings, _seen: &J::Seen) -> Plan {
+        Plan::empty()
+    }
+}
+
+/// A job's declaration. Plain words first; the expert term beside them.
+/// Written once, as a `const` at the top of each job file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct About {
+    /// Stable id, used in addresses and file names: `wireless-network`.
+    pub id: &'static str,
+    /// Plain title: "Wireless network".
+    pub title: &'static str,
+    /// The expert term: "Wi-Fi access point (IEEE 802.11)".
+    pub expert: &'static str,
+    /// The issue it solves, in one line.
+    pub summary: &'static str,
+    /// The numbers that tune it.
+    pub parameters: &'static [Parameter],
+    /// Its chapter of the manual (Markdown), built into the program and
+    /// shown on its page.
+    #[serde(skip)]
+    pub guide: &'static str,
+    /// The file the job is written in (`file!()`), for the lifecycle view.
+    pub source: &'static str,
+}
+
+impl About {
+    /// A job that is planned but not built: a name and nothing else.
+    pub const fn planned(id: &'static str, title: &'static str, expert: &'static str, summary: &'static str) -> About {
+        About { id, title, expert, summary, parameters: &[], guide: "", source: "" }
+    }
+}
+
+/// A way's declaration: what it is, what it costs, what it may touch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct WayAbout {
+    /// The job it does: `wireless-network`.
+    pub job: &'static str,
+    /// Stable id within the job: `hostapd`.
+    pub id: &'static str,
+    /// Plain name: "hostapd".
+    pub title: &'static str,
+    /// The trade-off, in one line: why pick this way over another.
+    pub trade_off: &'static str,
+    /// Programs and files it reads to see what the machine is doing.
+    pub reads: &'static [Allow],
+    /// Programs it runs and files it writes when a plan is applied.
+    pub changes: &'static [Allow],
+    /// What must be installed for it to work.
+    pub needs: &'static [Need],
+    /// The file the way is written in (`file!()`).
+    pub source: &'static str,
+}
+
+/// A way as one job has it: its declaration, and whether it can run here.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct WayStatus {
+    pub about: WayAbout,
+    /// Needs that are not installed on this machine. Empty: available.
+    pub missing: Vec<Need>,
+    /// The way doing the job now.
+    pub active: bool,
+}
+
+/// One read-only question for the machine.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+pub enum Look {
+    /// Run a read-only program and read what it prints.
+    Command { program: String, args: Vec<String> },
+    /// Read a file.
+    File { path: String },
+}
+
+impl Look {
+    pub fn command(program: &str, args: &[&str]) -> Look {
+        Look::Command { program: program.to_string(), args: args.iter().map(|a| a.to_string()).collect() }
+    }
+
+    pub fn file(path: &str) -> Look {
+        Look::File { path: path.to_string() }
+    }
+
+    /// As a person reads it: `ip -j neigh`, or `read /etc/hostapd/wlp3s0.conf`.
+    pub fn shown(&self) -> String {
+        match self {
+            Look::Command { program, args } => std::iter::once(program).chain(args).cloned().collect::<Vec<_>>().join(" "),
+            Look::File { path } => format!("read {path}"),
+        }
+    }
+}
+
+/// What the machine said to one [`Look`].
+#[derive(Clone, PartialEq, Eq)]
+pub enum Answer {
+    /// The program's output, or the file's content.
+    Text(String),
+    /// The file does not exist (a fact, not a failure).
+    NoSuchFile,
+    /// It could not be answered, and why, in a sentence.
+    Failed(String),
+}
+
+/// Answers may hold secrets (a hostapd file holds the Wi-Fi password), so
+/// `{:?}` shows only their size.
+impl fmt::Debug for Answer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Answer::Text(text) => write!(f, "Text({} bytes)", text.len()),
+            Answer::NoSuchFile => f.write_str("NoSuchFile"),
+            Answer::Failed(why) => write!(f, "Failed({why})"),
+        }
+    }
+}
+
+/// Every answer from one look, by question.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Answers {
+    answers: BTreeMap<Look, Answer>,
+}
+
+impl Answers {
+    pub fn new() -> Answers {
+        Answers::default()
+    }
+
+    pub fn insert(&mut self, look: Look, answer: Answer) {
+        self.answers.insert(look, answer);
+    }
+
+    /// The text answer to a look, if it was asked and answered.
+    pub fn text(&self, look: &Look) -> Option<&str> {
+        match self.answers.get(look) {
+            Some(Answer::Text(text)) => Some(text),
+            _ => None,
+        }
+    }
+
+    pub fn get(&self, look: &Look) -> Option<&Answer> {
+        self.answers.get(look)
+    }
+
+    pub fn has(&self, look: &Look) -> bool {
+        self.answers.contains_key(look)
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = (&Look, &Answer)> {
+        self.answers.iter()
+    }
+}
+
+/// Settings the owner wants to change, as `key = value`, each one already
+/// checked against its field (known key, right shape, bounded length).
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct Changes {
+    values: BTreeMap<String, String>,
+}
+
+impl Changes {
+    /// Check typed pairs against the fields. Unknown keys and badly shaped
+    /// values are problems. When a key comes twice the last one wins (that is
+    /// how an HTML checkbox says "on" after its hidden "off"). An empty
+    /// secret means "keep the current one" and is left out.
+    pub fn check(typed: &[(String, String)], fields: &[Field]) -> Result<Changes, Vec<Problem>> {
+        let mut values = BTreeMap::new();
+        let mut problems = Vec::new();
+        for (key, value) in typed {
+            let Some(field) = fields.iter().find(|f| &f.key == key) else {
+                let shown: String = key.chars().filter(|c| !c.is_control()).take(40).collect();
+                problems.push(Problem::general(format!("There is no setting called \"{shown}\" here.")));
+                continue;
+            };
+            if field.is_secret() && value.is_empty() {
+                values.remove(key);
+                continue;
+            }
+            match field.accept(value) {
+                Ok(tidy) => {
+                    values.insert(key.clone(), tidy);
+                }
+                Err(problem) => problems.push(problem),
+            }
+        }
+        if problems.is_empty() {
+            Ok(Changes { values })
+        } else {
+            Err(problems)
+        }
+    }
+
+    /// The new value for a setting, if the owner gave one.
+    pub fn get(&self, key: &str) -> Option<&str> {
+        self.values.get(key).map(String::as_str)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.values.is_empty()
+    }
+}
+
+/// Changes may hold a new password, so `{:?}` shows only the keys.
+impl fmt::Debug for Changes {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_list().entries(self.values.keys()).finish()
+    }
+}
+
+/// A reply to changes: what is wrong, or what would run, and in which way.
+///
+/// The rule "a plan with problems cannot be applied" is kept here, by
+/// construction: a proposal with problems has an empty plan and no settings.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Proposal {
+    settings: String,
+    problems: Vec<Problem>,
+    plan: Plan,
+    way: Option<WayAbout>,
+}
+
+impl Proposal {
+    /// `settings` is the text of the settings file the plan leads to.
+    pub fn new(settings: String, problems: Vec<Problem>, plan: Plan) -> Proposal {
+        if problems.is_empty() {
+            Proposal { settings, problems, plan, way: None }
+        } else {
+            Proposal { settings: String::new(), problems, plan: Plan::empty(), way: None }
+        }
+    }
+
+    /// A ready proposal from one way: its new settings file and its plan.
+    /// Problems found in the plan's commands (see
+    /// [`crate::reach::refused_commands`]) turn it into a refusal.
+    pub fn from_way(way: WayAbout, settings: String, plan: Plan) -> Proposal {
+        let refused = crate::reach::refused_commands(&way, &plan);
+        let mut proposal = Proposal::new(settings, refused, plan);
+        if proposal.is_ready() {
+            proposal.way = Some(way);
+        }
+        proposal
+    }
+
+    /// A proposal that cannot go ahead, for one reason.
+    pub fn refused(problem: Problem) -> Proposal {
+        Proposal::new(String::new(), vec![problem], Plan::empty())
+    }
+
+    pub fn problems(&self) -> &[Problem] {
+        &self.problems
+    }
+
+    pub fn plan(&self) -> &Plan {
+        &self.plan
+    }
+
+    /// The way whose plan this is: the machine runs it with that way's
+    /// declaration.
+    pub fn way(&self) -> Option<&WayAbout> {
+        self.way.as_ref()
+    }
+
+    /// The settings file text this proposal leads to. May hold secrets:
+    /// for the settings file only, never for a page or a log.
+    pub fn settings(&self) -> &str {
+        &self.settings
+    }
+
+    /// No problems: it may be applied (or saved, if the plan is empty).
+    pub fn is_ready(&self) -> bool {
+        self.problems.is_empty()
+    }
+}
+
+/// The settings text may hold a password, so `{:?}` leaves it out.
+impl fmt::Debug for Proposal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Proposal").field("problems", &self.problems).field("plan", &self.plan).finish_non_exhaustive()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::field::FieldKind;
+    use crate::plan::{Command, Step};
+
+    fn pairs(list: &[(&str, &str)]) -> Vec<(String, String)> {
+        list.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+    }
+
+    fn fields() -> Vec<Field> {
+        vec![
+            Field::new("name", "Name", "n", "", FieldKind::Text { max_len: 8 }, ""),
+            Field::new("password", "Password", "p", "", FieldKind::Secret { max_len: 63 }, ""),
+            Field::new("hidden", "Hidden", "h", "", FieldKind::Toggle, "off"),
+        ]
+    }
+
+    #[test]
+    fn an_unknown_setting_is_a_problem() {
+        let problems = Changes::check(&pairs(&[("colour", "red")]), &fields()).err().unwrap_or_default();
+        assert!(problems[0].says.contains("no setting called \"colour\""));
+    }
+
+    #[test]
+    fn the_last_value_of_a_repeated_key_wins() {
+        let changes = Changes::check(&pairs(&[("hidden", "off"), ("hidden", "on")]), &fields()).unwrap_or_default();
+        assert_eq!(changes.get("hidden"), Some("on"));
+    }
+
+    #[test]
+    fn debug_never_shows_a_new_password() {
+        let changes = Changes::check(&pairs(&[("password", "hunter2hunter2")]), &fields()).unwrap_or_default();
+        assert!(!format!("{changes:?}").contains("hunter2"));
+    }
+
+    #[test]
+    fn an_empty_secret_keeps_the_current_one() {
+        let changes = Changes::check(&pairs(&[("password", "")]), &fields()).unwrap_or_default();
+        assert_eq!(changes.get("password"), None);
+    }
+
+    #[test]
+    fn a_proposal_with_problems_carries_no_plan_and_no_settings() {
+        let plan = Plan::new(vec![Step::new("do it").run(Command::program("true", &[]))]);
+        let p = Proposal::new("{\"password\":\"x\"}".into(), vec![Problem::general("no")], plan);
+        assert!(p.plan().is_empty() && p.settings().is_empty() && !p.is_ready());
+    }
+
+    #[test]
+    fn a_proposal_from_a_way_with_an_undeclared_command_is_refused() {
+        const WAY: WayAbout = WayAbout {
+            job: "test",
+            id: "test",
+            title: "test",
+            trade_off: "",
+            reads: &[],
+            changes: &[Allow::Program { program: "systemctl", args: &["restart", "*"] }],
+            needs: &[],
+            source: "",
+        };
+        let ok = Plan::new(vec![Step::new("restart").run(Command::program("systemctl", &["restart", "x"]))]);
+        assert_eq!(Proposal::from_way(WAY, "{}".into(), ok).way().map(|w| w.id), Some("test"));
+        let bad = Plan::new(vec![Step::new("stop").run(Command::program("systemctl", &["stop", "ssh"]))]);
+        let refused = Proposal::from_way(WAY, "{}".into(), bad);
+        assert!(!refused.is_ready() && refused.way().is_none());
+    }
+}

@@ -1,0 +1,320 @@
+//! The NetworkManager hotspot way of running the wireless network.
+//!
+//! NetworkManager can run an access point itself: a Wi-Fi connection
+//! profile in mode `ap`. The board ran this way before it moved to hostapd.
+//! This way uses the profile named `wick-ap-<interface>` (one per radio, so
+//! the name says which radio it drives).
+//!
+//! What it reads: the profile's Wi-Fi fields (`nmcli -t -f ...`, without
+//! secrets), and `iw` for what the radio is doing. What Apply does: changes
+//! the profile's fields with `nmcli connection modify` and brings it up
+//! again; undo puts the old values back and brings it up again.
+//!
+//! What it cannot do, said as problems rather than hidden:
+//!
+//! - change the password: `nmcli` would carry it on its command line, where
+//!   other users of the router can read it (docs/standard.md F-07). Change it
+//!   in NetworkManager directly, or use the hostapd way;
+//! - choose the channel width: NetworkManager 1.46 picks it itself;
+//! - offer WPA2 and WPA3 together;
+//! - create the profile when it does not exist yet.
+
+use std::collections::BTreeMap;
+
+use wick_core::{Allow, Answers, Command, Look, Need, Plan, Problem, Step, Thing, Way, WayAbout};
+
+use super::{band_label, interface, notice, Band, OnAir, Security, Seen, Settings, WirelessNetwork};
+use crate::programs::{iw, nmcli};
+
+/// The profile fields this way reads (never the password).
+const FIELDS: &str = "GENERAL.STATE,connection.interface-name,802-11-wireless.mode,802-11-wireless.ssid,802-11-wireless.band,802-11-wireless.channel,802-11-wireless.hidden,802-11-wireless.ap-isolation,802-11-wireless-security.key-mgmt";
+
+pub const WAY: WayAbout = WayAbout {
+    job: "wireless-network",
+    id: "nm-hotspot",
+    title: "NetworkManager hotspot",
+    trade_off: "Managed by NetworkManager with the rest of the network and no extra program; cannot set the width, mix WPA2 with WPA3, or change the password safely from here.",
+    reads: &[iw::READ_DEVICES, iw::READ_STATIONS, Allow::Program { program: "nmcli", args: &["-t", "-f", FIELDS, "connection", "show", "wick-ap-*"] }],
+    changes: &[
+        Allow::Program {
+            program: "nmcli",
+            args: &[
+                "connection",
+                "modify",
+                "wick-ap-*",
+                "802-11-wireless.ssid",
+                "?",
+                "802-11-wireless.band",
+                "?",
+                "802-11-wireless.channel",
+                "?",
+                "802-11-wireless.hidden",
+                "?",
+                "802-11-wireless.ap-isolation",
+                "?",
+                "802-11-wireless-security.key-mgmt",
+                "?",
+            ],
+        },
+        Allow::Program { program: "nmcli", args: &["connection", "up", "wick-ap-*"] },
+    ],
+    needs: &[
+        Need { thing: Thing::Program("nmcli"), why: "drives NetworkManager", install: "apt install network-manager" },
+        Need { thing: Thing::Program("iw"), why: "reads what the radio is doing", install: "apt install iw" },
+    ],
+    source: file!(),
+};
+
+/// The profile's Wi-Fi fields, as NetworkManager reports them.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Profile {
+    pub name: String,
+    /// "activated" while it runs.
+    pub state: String,
+    pub ssid: String,
+    /// "a" (5 GHz) or "bg" (2.4 GHz).
+    pub band: String,
+    pub channel: String,
+    pub hidden: String,
+    pub isolation: String,
+    pub key_mgmt: String,
+}
+
+pub struct NmHotspot;
+
+fn profile_name(interface: &str) -> String {
+    format!("wick-ap-{interface}")
+}
+
+fn show(interface: &str) -> Look {
+    Look::command("nmcli", &["-t", "-f", FIELDS, "connection", "show", &profile_name(interface)])
+}
+
+impl Way<WirelessNetwork> for NmHotspot {
+    fn about(&self) -> WayAbout {
+        WAY
+    }
+
+    fn looks(&self, settings: &Settings, seen: &Seen) -> Vec<Look> {
+        let mut looks = vec![iw::devices()];
+        if let Some(interface) = interface(settings, seen) {
+            looks.push(show(&interface));
+            looks.push(iw::stations(&interface));
+        }
+        looks
+    }
+
+    fn see(&self, settings: &Settings, answers: &Answers) -> Seen {
+        let radios = answers.text(&iw::devices()).map(iw::parse_devices).unwrap_or_default();
+        let access_points = radios.iter().filter(|r| r.is_access_point()).map(|r| r.interface.clone()).collect();
+        let mut seen = Seen { access_points, source: "NetworkManager and iw".into(), ..Seen::default() };
+        let Some(interface) = interface(settings, &seen) else { return seen };
+        seen.on_air = radios.iter().find(|r| r.interface == interface && r.is_access_point()).map(|r| OnAir {
+            interface: r.interface.clone(),
+            name: r.ssid.clone(),
+            channel: r.channel,
+            frequency_mhz: r.frequency_mhz,
+            width_mhz: r.width_mhz,
+        });
+        seen.devices = answers.text(&iw::stations(&interface)).map(|t| iw::parse_stations(t).len());
+        match answers.text(&show(&interface)) {
+            Some(text) => seen.hotspot = Some(profile(&profile_name(&interface), &nmcli::parse_fields(text))),
+            None => seen.notes.push(format!("There is no NetworkManager profile called {}.", profile_name(&interface))),
+        }
+        seen
+    }
+
+    fn in_use(&self, seen: &Seen) -> bool {
+        seen.hotspot.as_ref().is_some_and(|p| p.state == "activated")
+    }
+
+    fn adopt(&self, seen: &Seen) -> Settings {
+        let interface =
+            seen.on_air.as_ref().map(|a| a.interface.clone()).or_else(|| seen.access_points.first().cloned()).unwrap_or_default();
+        let mut s = Settings { interface, ..Settings::default() };
+        if let Some(p) = &seen.hotspot {
+            s.name = p.ssid.clone();
+            s.band = if p.band == "bg" { Band::TwoPointFour } else { Band::Five };
+            s.channel = p.channel.parse().unwrap_or(s.channel);
+            s.hidden = p.hidden == "yes";
+            s.isolation = p.isolation == "1";
+            s.security = if p.key_mgmt == "sae" { Security::Wpa3 } else { Security::Wpa2 };
+        }
+        s.width = seen.on_air.as_ref().and_then(|a| a.width_mhz).filter(|w| [20, 40, 80].contains(w)).unwrap_or(20);
+        s
+    }
+
+    fn check(&self, old: &Settings, new: &Settings, seen: &Seen) -> Vec<Problem> {
+        let mut problems = Vec::new();
+        if seen.hotspot.is_none() {
+            problems.push(Problem::general(format!(
+                "There is no NetworkManager profile {} to change, and creating one is not written yet.",
+                profile_name(&new.interface)
+            )));
+        }
+        if new.password != old.password {
+            problems.push(Problem::about(
+                "password",
+                "This way cannot change the password safely: nmcli would carry it on its command line, where other users of the router can read it. Change it in NetworkManager directly, or use the hostapd way.",
+            ));
+        }
+        if new.width != old.width {
+            problems.push(Problem::about("width", "NetworkManager's hotspot picks the channel width itself; this way cannot set it."));
+        }
+        if new.security == Security::Wpa2Wpa3 {
+            problems.push(Problem::about("security", "This way offers WPA2 or WPA3, not both at once; the hostapd way can do both."));
+        }
+        if new.name.starts_with('-') {
+            problems
+                .push(Problem::about("name", "With this way the network name cannot start with \"-\" (nmcli would read it as an option)."));
+        }
+        problems
+    }
+
+    fn plan(&self, old: &Settings, new: &Settings, seen: &Seen) -> Plan {
+        let Some(current) = &seen.hotspot else { return Plan::empty() };
+        let wanted = values(new);
+        let before = [
+            current.ssid.clone(),
+            current.band.clone(),
+            current.channel.clone(),
+            current.hidden.clone(),
+            current.isolation.clone(),
+            current.key_mgmt.clone(),
+        ];
+        if wanted == before {
+            return Plan::empty();
+        }
+        let name = profile_name(&new.interface);
+        // High impact (the default): the radio restarts with new settings.
+        let step = Step::new(format!("Change the NetworkManager profile {name} and bring it up again"))
+            .run(modify(&name, &wanted))
+            .run(Command::program_with("nmcli", vec!["connection".into(), "up".into(), name.clone()]))
+            .undo(modify(&name, &before))
+            .undo(Command::program_with("nmcli", vec!["connection".into(), "up".into(), name.clone()]))
+            .notice(notice(old, new));
+        Plan::new(vec![step])
+    }
+}
+
+/// The values this way sets, in the order of its allowance.
+fn values(s: &Settings) -> [String; 6] {
+    let band = if band_label(s.band) == "2.4" { "bg" } else { "a" };
+    let key_mgmt = if s.security == Security::Wpa3 { "sae" } else { "wpa-psk" };
+    [
+        s.name.clone(),
+        band.into(),
+        s.channel.to_string(),
+        if s.hidden { "yes" } else { "no" }.into(),
+        if s.isolation { "1" } else { "0" }.into(),
+        key_mgmt.into(),
+    ]
+}
+
+fn modify(name: &str, values: &[String; 6]) -> Command {
+    let keys = [
+        "802-11-wireless.ssid",
+        "802-11-wireless.band",
+        "802-11-wireless.channel",
+        "802-11-wireless.hidden",
+        "802-11-wireless.ap-isolation",
+        "802-11-wireless-security.key-mgmt",
+    ];
+    let mut args = vec!["connection".to_string(), "modify".into(), name.into()];
+    for (key, value) in keys.iter().zip(values) {
+        args.push(key.to_string());
+        args.push(value.clone());
+    }
+    Command::program_with("nmcli", args)
+}
+
+fn profile(name: &str, fields: &BTreeMap<String, String>) -> Profile {
+    let get = |key: &str| fields.get(key).cloned().unwrap_or_default();
+    Profile {
+        name: name.to_string(),
+        state: get("GENERAL.STATE"),
+        ssid: get("802-11-wireless.ssid"),
+        band: get("802-11-wireless.band"),
+        channel: get("802-11-wireless.channel"),
+        hidden: get("802-11-wireless.hidden"),
+        isolation: get("802-11-wireless.ap-isolation"),
+        key_mgmt: get("802-11-wireless-security.key-mgmt"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::concept::Concept;
+    use wick_core::{Answer, Proposal};
+
+    // Written by hand in nmcli's terse shape (not recorded: the board no
+    // longer runs this way).
+    const PROFILE: &str = "GENERAL.STATE:activated\nconnection.interface-name:wlp3s0\n802-11-wireless.mode:ap\n802-11-wireless.ssid:Wick\n802-11-wireless.band:a\n802-11-wireless.channel:149\n802-11-wireless.hidden:no\n802-11-wireless.ap-isolation:0\n802-11-wireless-security.key-mgmt:wpa-psk\n";
+
+    /// A board running the hotspot way: the recorded `iw` outputs and the
+    /// profile above. hostapd is not installed, so only this way can run.
+    fn board(way: &WayAbout, look: &Look) -> Answer {
+        let simulated = crate::simulated::Simulated::new();
+        if look == &show("wlp3s0") {
+            return Answer::Text(PROFILE.into());
+        }
+        crate::machine::Machine::look(&simulated, way, look)
+    }
+
+    fn hotspot() -> Concept {
+        let mut concept = super::super::concept();
+        concept.probe(&|thing| thing != &Thing::Program("hostapd"));
+        concept.adopt(&mut board);
+        concept.look(&mut board);
+        concept
+    }
+
+    fn propose(concept: &Concept, typed: &[(&str, &str)]) -> Proposal {
+        let typed: Vec<(String, String)> = typed.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        concept.propose(&typed)
+    }
+
+    #[test]
+    fn without_hostapd_the_hotspot_way_is_used_and_adopted() {
+        let concept = hotspot();
+        assert_eq!(concept.way().map(|w| w.id), Some("nm-hotspot"));
+        assert!(concept.settings().contains("\"name\": \"Wick\""));
+        assert!(concept.settings().contains("\"password\": \"\""), "NetworkManager keeps the password to itself");
+    }
+
+    #[test]
+    fn a_new_name_modifies_the_profile_and_brings_it_up() {
+        let proposal = propose(&hotspot(), &[("name", "Home")]);
+        assert!(proposal.is_ready(), "{:?}", proposal.problems());
+        let shown: Vec<String> = proposal.plan().steps[0].commands.iter().map(Command::shown).collect();
+        assert!(shown[0].starts_with("nmcli connection modify wick-ap-wlp3s0 802-11-wireless.ssid Home"));
+        assert_eq!(shown[1], "nmcli connection up wick-ap-wlp3s0");
+        let undo: Vec<String> = proposal.plan().steps[0].undo.iter().map(Command::shown).collect();
+        assert!(undo[0].contains("802-11-wireless.ssid Wick"));
+    }
+
+    #[test]
+    fn it_refuses_to_put_a_password_on_a_command_line() {
+        let proposal = propose(&hotspot(), &[("password", "a-new-password")]);
+        assert!(proposal.problems().iter().any(|p| p.says.contains("command line")));
+    }
+
+    #[test]
+    fn it_cannot_set_the_width_or_mix_security() {
+        let proposal = propose(&hotspot(), &[("width", "40"), ("security", "wpa2-wpa3")]);
+        assert!(proposal.problems().iter().any(|p| p.setting.as_deref() == Some("width")));
+        assert!(proposal.problems().iter().any(|p| p.setting.as_deref() == Some("security")));
+    }
+
+    #[test]
+    fn on_the_simulated_board_it_is_available_but_not_in_use() {
+        let board = crate::simulated::Simulated::new();
+        let mut concept = super::super::concept();
+        concept.probe(&|thing| crate::machine::Machine::has(&board, thing));
+        concept.adopt(&mut |way, look| crate::machine::Machine::look(&board, way, look));
+        let ways = concept.ways();
+        assert!(ways.iter().any(|w| w.about.id == "hostapd" && w.active));
+        assert!(ways.iter().any(|w| w.about.id == "nm-hotspot" && !w.active && w.missing.is_empty()));
+    }
+}

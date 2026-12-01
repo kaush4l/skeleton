@@ -1,0 +1,6 @@
+# synthetic: what `nmcli -t -f connection.interface-name,ipv4.method,ipv4.addresses,ipv4.shared-dhcp-range,ipv4.shared-dhcp-lease-time connection show wick-lan` prints for a shared profile with no pool settings; not recorded from the board
+connection.interface-name:br-wick
+ipv4.method:shared
+ipv4.addresses:10.77.0.1/24
+ipv4.shared-dhcp-range:
+ipv4.shared-dhcp-lease-time:0

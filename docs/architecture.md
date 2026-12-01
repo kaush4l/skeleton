@@ -5,157 +5,216 @@ person can read the code like a book. This page follows one run of the program f
 start to finish, names every part, and says which choices are **Decided** (with
 where the decision came from) and which are still **Open**.
 
-Words in **bold** are defined in [`GLOSSARY.md`](../GLOSSARY.md).
+Words in **bold** are defined in [`GLOSSARY.md`](../GLOSSARY.md). The same flow, stage
+by stage with the function and file for each, is in [`lifecycle.md`](lifecycle.md)
+and on the program's own `/lifecycle` page.
 
 ## The one idea
 
 A router does a few dozen jobs: hand out addresses, look up names, forward doors,
-keep strangers out, share one internet connection. Each job is a **concept**. Every
-concept goes through the same **lifecycle**:
+keep strangers out, share one internet connection. Each is a **job** (also called a
+**concept**): one issue it solves for people. A job can be done in more than one
+**way**: the Wi-Fi can be run by hostapd or by NetworkManager's hotspot. The job is
+written once (settings, checks, page, guide); each way supplies only what differs
+(what it needs installed, what it reads and changes, how it looks, its plan).
+
+Every job, done any way, goes through the same **lifecycle**:
 
 ```
  look ──> choose ──> check ──> plan ──> apply ──> keep
   ^                                       │
-  │                                       └──(no keep in 90 s)──> undo
+  │                                       └──(no keep in time)──> undo
   └──────────────────── look again ───────────────────────────────────┘
 ```
 
-1. **Look**: read what the machine is doing right now (the **seen** state).
-2. **Choose**: the owner (on a page, or through MCP) changes the **settings**.
-3. **Check**: the concept lists **problems** in plain words ("the address pool is
-   outside the home network"). A plan with problems cannot be applied.
-4. **Plan**: the concept compares settings with what it saw and writes a **plan**: a
-   list of **steps**. Each step has one plain sentence and the exact commands it
-   will run, plus the commands that undo it. Nothing runs that is not in the plan.
+1. **Look**: read what the machine is doing right now (the **seen** state), through
+   the active way, asking only what that way declared.
+2. **Choose**: the owner (on a page, or through MCP) changes the **settings**. Every
+   typed value is checked for shape (known field, bounded length, right kind) before
+   the job sees it.
+3. **Check**: the job and the way list **problems** in plain words ("the address
+   pool is outside the home network"). A plan with problems cannot be applied.
+4. **Plan**: the way compares settings with what it saw and writes a **plan**: a list
+   of **steps**. Each step has one plain sentence, the exact commands it will run, the
+   commands that undo it, what the owner will notice, and its **impact** (low or
+   high). Nothing runs that is not in the plan, and nothing is in a plan that the way
+   did not declare.
 5. **Apply**: the steps run, in order, through the **machine**.
-6. **Keep**: the owner has 90 seconds to press "Keep". If they don't (because the
-   change cut them off, or they changed their mind), every applied step is undone in
-   reverse order. This is the same safety net OpenWrt's web UI uses.
+6. **Keep**: the owner has 90 seconds (a **parameter**) to press "Keep". If they
+   don't (because the change cut them off, or they changed their mind), every applied
+   step is undone in reverse order. This is the same safety net OpenWrt's web UI uses.
 
-Because every concept is the same shape, every screen is just a **layout**: a menu
-that arranges concept pages. A DD-WRT-style tab bar and an OpenWrt-style side menu
-are two layout files over the same pages.
+Because every job is the same shape, every screen is just a **layout**: a menu that
+arranges job pages. A DD-WRT-style tab bar and an OpenWrt-style side menu are two
+layout files over the same pages.
 
 ## Parts
 
 ```
-core/              wick-core     The shape every concept shares: view tree (Node), theme tokens,
-                                 the Concept trait, Plan/Step/Problem, the apply-keep-undo rules.
-                                 Plain Rust, no input/output, no dependencies beyond serde.
-packages/router/   wick-router   The router package: one file per concept (wireless network,
-                                 address pool, road map, gatekeeper, ...), the Machine seam with
-                                 its two adapters (Linux, simulated), layouts as data.
-server/            wickd         The program that runs: actix-web pages (Node -> HTML), a JSON API,
-                                 an MCP endpoint, login, the keep timer, health-check ticks.
-docs/manual/                     The networking manual: one chapter per concept.
+core/              wick-core     The shapes and the rules every job follows: the Job and Way traits,
+                                 declarations and allowances (reach), fields and parameters,
+                                 Plan/Step/Command/Problem and impact, the apply-keep-undo rules
+                                 (keep), the health up/down rule, the view tree (Node) and theme
+                                 tokens, the shared screens. Plain Rust, no input or output.
+                                 Depends on serde only.
+packages/router/   wick-router   The router package. concepts/: one folder per job, the job in
+                                 mod.rs and one file per way. concept.rs: Concept, a job with its
+                                 ways, settings and latest look (the one door the server uses).
+                                 registry.rs: the closed list of 27 jobs, built and planned.
+                                 machine.rs with linux.rs and simulated.rs: the machine seam and its
+                                 two adapters. applier.rs: runs plans, keeps file copies and the
+                                 pending-apply record, undoes. journal.rs. programs/: readers for
+                                 what ip, iw, nmcli, hostapd_cli and dnsmasq print. layout.rs and
+                                 layouts/*.json. fixtures/: outputs recorded on the board.
+                                 Depends on serde and serde_json.
+server/            wickd         The program that runs. guard.rs: Host, Origin, login, token,
+                                 headers, sessions, CSRF. pages.rs, api.rs, mcp.rs: the three ways
+                                 in. lifecycle.rs: the one place all three go through (mode, plan
+                                 ids, impact and approval, keep timer, saving settings). html.rs and
+                                 text.rs: the two renderers of the view tree. config.rs, cli.rs,
+                                 listen.rs, secrets.rs. Adds actix-web and argon2.
+docs/manual/                     The networking manual: one chapter per job, built into the program.
 docs/research/                   Sources behind the manual and the parity list.
-docs/parity.md                   Every DD-WRT and OpenWrt menu item, mapped to our concept pages.
+docs/parity.md                   Every DD-WRT and OpenWrt menu item, mapped to our job pages.
+docs/standard.md                 The written standard independent judges score the work against.
 ```
 
-A **package** is a group of concepts that one server can host. The router is the
-first package. Later packages (a media server, a home-automation hub) plug into the
-same server and the same layouts without touching core.
+A **package** is a group of jobs that one server can host. The router is the first
+package. Later packages (a media server, a home-automation hub) plug into the same
+server and the same layouts without touching core.
 
 ## One run, step by step
 
 ### 1. Start
 
-`wickd --settings /etc/wick --listen 127.0.0.1:8088` (on a laptop:
-`cargo run -p wickd -- --machine simulated`).
+`wickd --settings /etc/wick --listen 10.77.0.1:8088` (on a laptop:
+`cargo run -p wickd -- --machine simulated --dev --listen 127.0.0.1:8199`).
 
-- Reads `wickd.toml` from the settings folder: listen addresses, **mode**
-  (`observe` or `apply`), the admin password hash, the MCP token, the chosen layout
-  and theme.
+- Reads `wickd.json` from the settings folder: listen addresses, **mode**
+  (`observe` or `apply`), extra host names, the admin password's hash, the MCP
+  token's hash with its scope and autonomy, the privilege prefix, the state folder,
+  the starting layout, and the server **parameters**. An unknown key is an error. If
+  other users could read the file, wickd refuses to start.
 - **Refuses to listen** on any address that is not loopback (127.0.0.0/8, ::1), a
   private home-network address (RFC 1918), or the Tailscale range (100.64.0.0/10).
-  The admin page is never offered to the uplink. *Decided: owner's standing rule for
-  this board ("bind only to 127.0.0.1, the hotspot, or Tailscale").*
+  Wildcards and names are refused too. The admin page is never offered to the uplink.
 - Picks the **machine**: `linux` on the router, `simulated` on a laptop or in tests.
+- If a plan was applied and never kept before wickd last stopped, it is undone now
+  (the pending-apply record, step 6), and the journal says so.
+- Probes what each way **needs** (is `hostapd` installed?). A way with a need missing
+  cannot be active; its job's page says what to install instead of breaking.
 - Default mode is `observe`: pages, plans and MCP all work, but Apply is switched
-  off and says why. The owner turns on `apply` in `wickd.toml` when they trust it.
-  *Decided: dry's rule "a new trigger starts in dry run until the owner promotes it".*
+  off and says why. The owner turns on `apply` in `wickd.json` when they trust it.
 
 ### 2. Look
 
-For each concept the server asks the machine for the facts it needs. The Linux
-adapter runs read-only commands with JSON output where the tool has it
-(`ip -j addr`, `ip -j route show table all`, `ip -j rule`, `iw dev <if> station dump`,
-`nft -j list ruleset`, `tc -j qdisc`) and reads files (`/proc/net/dev`, lease files).
-Parsing those outputs is plain Rust inside the concept's file, tested against
-**fixtures**: real outputs recorded from the board, stored in
-`packages/router/fixtures/`. The simulated machine answers from the same fixtures,
-so the laptop shows the board's real world.
+For each job, the active way says what it wants to read: read-only commands with
+JSON output where the tool has it (`ip -j addr`, `ip -j route show table all`,
+`ip -j neigh`), hostapd's control interface (`hostapd_cli status`), and files (the
+hostapd file, the lease file). Core refuses any question the way did not declare,
+and the machine refuses it again. A way may ask again once it knows more (first
+`iw dev` to find the access point, then its station list), at most three rounds.
+Parsing is plain Rust in `programs/`, tested against **fixtures**: real outputs
+recorded from the board. The simulated machine answers from the same fixtures, so
+the laptop shows the board's real world.
 
-Seen state is never stored. The latest look is the truth. *Decided: dry's rule
-"the latest snapshot is the truth".*
+Seen state is never stored. The latest look is the truth; a page reuses a look for
+at most two seconds (a parameter), so one page does not run the same command twice.
 
 ### 3. Settings
 
-Each concept's settings live in their own file: `/etc/wick/<concept-id>.toml`.
-One file per concept keeps a change to one job in one place; backup is a copy of the
-folder. On first start, when a concept has no file, it **adopts** what it sees, so the
-first page shows what is running and nothing changes until the owner changes it.
+Each job's settings live in their own file: `/etc/wick/<job-id>.json`, as
+`{"way": "<way id>", "settings": {...}}`, owner-only (the Wi-Fi password is in one).
+One file per job keeps a change to one job in one place; backup is a copy of the
+folder. On first start, when a job has no file, it **adopts** what it sees through
+the way that is running, so the first page shows what is running and nothing
+changes until the owner changes it. A settings file that cannot be read stops the
+start: wickd does not guess.
 
 ### 4. Pages
 
-Every concept draws its own page as a `Node` tree (from the skeleton: the view is
-data, the renderer only translates). The server turns the tree into HTML, escaping
-every string, with colours and sizes from the **theme tokens** (as CSS variables).
-The **layout** decides the frame around the page: which menu, in which order, with
-which labels.
+Every job draws its own facts as a `Node` tree (from the skeleton: the view is data,
+the renderer only translates). Around them the shared screen adds the ways (which
+is in use, what each needs, its trade-off), the settings form (basic fields first,
+advanced fields and parameters under "Advanced details", each with a "?" that links
+into the guide), the active way's declaration ("What this page may read and change
+on the machine"), what was read just now, and the job's chapter of the manual
+("Learn"). The server turns the tree into HTML, escaping every string, with colours
+and sizes from the **theme tokens** as CSS variables, and no inline script.
 
-Layouts ship as data files in `packages/router/layouts/`:
-- `tabs.toml`: top tabs with sub-tabs, in DD-WRT's order (Setup, Wireless, Services,
-  Security, Access Restrictions, NAT/QoS, Administration, Status).
-- `sidebar.toml`: a side menu in OpenWrt LuCI's order (Status, System, Network, ...).
-- `simple.toml`: the few pages most people need, on one screen.
+Layouts ship as JSON files in `packages/router/layouts/`:
+- `tabs.json`: DD-WRT's tab tree in DD-WRT's order (Setup, Wireless, Services,
+  Security, Access Restrictions, NAT / QoS, Administration, Status), 61 items.
+- `sidebar.json`: OpenWrt LuCI's menu tree in LuCI's order (Status, System, Services,
+  Network, VPN, Statistics), 136 items.
+- `simple.json`: the few pages most people need.
 
-Switching layout changes nothing but the frame. A new layout is a new data file, no
-Rust. *Decided: owner, 2026-11-30, "every UI is now just a layout".*
+Every old menu item lands on our job page, or (when we do not plan that job) on an
+honest page that says why. Switching layout changes nothing but the frame. A new
+layout is a new JSON file (built in, or in `<settings>/layouts/`), no Rust.
 
 ### 5. Change
 
-A form post (or an MCP `propose` call) carries `key = value` pairs for one concept.
-The concept applies them to a copy of its settings, then: check -> plan. The page
-shows the problems, or the plan: each step's sentence, and under it the exact
-commands. Nothing has run yet.
+A form post (or an MCP `propose` call) carries `key = value` pairs for one job. The
+job takes them into a copy of its settings, then: check -> plan. The page shows the
+problems, or the plan: each step's sentence, its impact, and under it the exact
+commands and how each is undone. The plan gets a random, single-use id and is valid
+for 15 minutes (a parameter). Nothing has run yet.
 
 ### 6. Apply, keep, undo
 
-Apply runs the steps through the machine in order. Before a step writes a file, the
-applier saves the old content so undo can put it back. If a step fails, the steps
-already done are undone at once. When all steps succeed, a 90-second timer starts and
-every page shows a banner: "Changes applied. Keep them? 87 s". Keep stops the timer.
-No answer: undo in reverse order. Every apply, keep and undo is written to the
-**journal** (`/var/lib/wick/journal.log`), which the System page shows.
+Apply runs the steps through the machine in order. Before each command, the applier
+writes a pending-apply record (owner-only) saying how to undo everything so far;
+before a step overwrites or removes a file, it keeps the old content. If a step
+fails, the steps already done are undone at once. When all steps succeed, the keep
+timer starts and every page shows a banner: "Changes applied. Keep them? 87 s".
+Keep saves the new settings and clears the record. No answer: undo in reverse order.
+If wickd stops before Keep, the next start undoes the change from the record. Every
+apply, step, keep and undo is written to the **journal**
+(`/var/lib/wick/journal.log`), one line each, with no secret in it.
 
 Commands are always a program plus a list of arguments, never a shell line, so a
-value typed on a page can never become a second command.
+value typed on a page can never become a second command. A free argument may not
+start with `-`, so it can never become an option. A secret may only travel in a
+file, never on a command line.
 
 ### 7. Health checks
 
 A background tick runs each **health check** (ping, TCP connect, HTTP status, DNS
-lookup) on its interval. The rule that turns samples into up/down is pure core code:
-"down after 3 failures in a row, up after 2 successes" (the same idea as OpenWrt's
-mwan3 and watchcat). Load balancing reads the uplink checks to take a failing uplink
-out of the mix.
+lookup) on its interval, for an uplink or any local service. The rule that turns
+samples into up/down is pure core code: "down after 3 failures in a row, up after 2
+successes" (the same idea as OpenWrt's mwan3 and watchcat), with the thresholds as
+parameters. Load balancing will read the uplink checks to take a failing uplink out
+of the mix. (The rule is built; the health-checks job is not yet.)
 
 ### 8. MCP
 
-`POST /mcp` speaks the Model Context Protocol (JSON-RPC 2.0) so an AI agent can run the
-router with the same lifecycle as a person, through five tools:
+`POST /mcp` speaks the Model Context Protocol so an AI agent can run the router with
+the same lifecycle as a person, through five tools:
 
 | Tool | Does |
 |---|---|
-| `look` | settings + seen state of one concept, or the list of concepts |
-| `propose` | change settings of one concept; returns problems or the plan |
-| `apply` | apply a plan (only in `apply` mode); returns the keep deadline |
-| `keep` | confirm an applied plan |
-| `undo` | undo an applied plan now |
+| `look` | settings and seen state of one job, or the list of jobs |
+| `propose` | change settings of one job; returns problems or the plan |
+| `apply` | apply a plan it proposed (only in `apply` mode); low impact runs, high impact waits for the owner |
+| `keep` | confirm a low-impact change it applied itself |
+| `undo` | undo the change in flight; always allowed |
 
-It needs a bearer token from `wickd.toml`. An agent goes through the same checks,
-plans and 90-second undo as a person. *Decided: few tools, grouped (dry rule "few
-tools per engine").*
+Protocol: the current revision is **2026-07-28**. It has no `initialize` handshake
+and no sessions: every request carries its version in
+`params._meta["io.modelcontextprotocol/protocolVersion"]`, mirrored in the
+`MCP-Protocol-Version` header, with the method in `Mcp-Method` and the tool's name in
+`Mcp-Name`. A mismatch is refused with 400 and error -32020; an unknown version with
+400 and -32022 (naming the supported ones); servers answer `server/discover`. wickd
+is "dual-era": it also answers the legacy 2025-11-25 `initialize` and
+`notifications/initialized`, because the spec allows a server to serve both and many
+clients still use the older handshake. It keeps no session either way.
+
+It needs a bearer token in the `Authorization` header (stored only as a hash). An
+agent goes through the same checks, plans and keep timer as a person, and one more
+rule: a plan with a high-impact step does not run when the agent applies it. It
+waits for the owner, who reads it and approves it on the page; only the owner can
+keep it. No tool can change `wickd.json`, so an agent cannot widen its own powers.
 
 ## Decided
 
@@ -163,23 +222,53 @@ tools per engine").*
 |---|---|---|
 | A1 | Rust, from the skeleton: view tree (`Node`) + theme tokens in core, renderers only translate | owner 2026-11-30, "from the skeleton we had" |
 | A2 | actix-web is the server for this program | owner 2026-11-30, "here is exactly where actix web works" (dry itself dropped actix on 11-17; this is a separate program) |
-| A3 | Every router job is a concept with the same lifecycle | owner 2026-11-30, "core objects ... their features and life cycles" |
-| A4 | Every UI is a layout over concept pages; DD-WRT and OpenWrt arrangements are layouts | owner 2026-11-30 |
+| A3 | Every router job has the same lifecycle | owner 2026-11-30, "core objects ... their features and life cycles" |
+| A4 | Every UI is a layout over job pages; DD-WRT and OpenWrt arrangements are layouts | owner 2026-11-30 |
 | A5 | MCP endpoint for changes | owner 2026-11-30, "expose mcp to run any changes" |
 | A6 | Observe mode by default, apply is opt-in | dry rule: dry run until promoted |
 | A7 | Listen only on loopback, home network, Tailscale | owner's standing rule for the board |
-| A8 | Apply-keep-undo with a 90 s timer | OpenWrt LuCI's safety net; owner: "trust once is lost" |
+| A8 | Apply-keep-undo with a 90 s timer (a parameter, 30 to 600 s) | OpenWrt LuCI's safety net; owner: "trust once is lost" |
 | A9 | Commands are argv lists, never shell lines | safety |
 | A10 | Machine seam with two adapters: Linux and simulated (fixtures recorded from the board) | testability; two adapters make the seam real |
 | A11 | Code reads like a book: each file opens with what it does in plain words; plain names with the expert term beside them | owner 2026-11-30, "even a 10 year old reading the code should be able to make out what the file is doing" |
-| A12 | Pure-Rust dependencies only, so one `cargo build --target aarch64-unknown-linux-musl` makes a binary for the board | the board has no Rust toolchain |
+| A12 | Pure-Rust dependencies only, so one `cargo build --target aarch64-unknown-linux-musl` makes a static binary for the board, under the dependency rule of A13 | the board has no Rust toolchain; owner 2026-11-30 |
+| A13 | "0 dependencies apart from serde": core depends on serde alone; the router package adds serde_json (serde's own JSON crate, to read `ip -j`); the server adds actix-web (every default feature off: no C code, no TLS, no macros) and argon2. Reputable community crates are allowed when each is justified. Settings, layouts and `wickd.json` are JSON, so no TOML crate. Measured with `cargo tree -e normal`: wick-core 8 crates, wick-router 13, wickd 116 | owner 2026-11-30, "This project I think will be 0 dependencies apart from serde, giving the ability to be the lightest and fastest"; then "they are the core ... there are reputable ones" |
+| A14 | Job vs way: a job (settings, checks, page, guide) is written once; each way (needs, allowances, look, plan) is one file. The wireless network has two ways (hostapd, NetworkManager hotspot), so the seam is real | owner 2026-11-30, "features are the jobs, are to solve an issue. And the solution also have alternative implementations" |
+| A15 | No magic numbers: every tunable is a named parameter with plain help, unit, default and range, shown under "Advanced details" and changed through the lifecycle (job parameters) or `wickd.json` (server parameters) | owner 2026-11-30, "code is a trust machine. So everyone should be able to read it. And we make it customizable" |
+| A16 | Each way declares, as data, the programs (with the exact shape of their arguments) and files it may read and change, and what it needs installed. Core and both machines refuse anything undeclared; needs are probed at start; each page prints the declaration | owner 2026-11-30 |
+| A17 | Every step has an impact level (high unless its way says low). An agent's high-impact plan waits for the owner's approval on the page; the token's default autonomy is low-impact only (`mcp_autonomy` in `wickd.json`); agents may keep only low-impact changes they applied | docs/standard.md D-07 |
+| A18 | Crash-safe undo: the applier writes `pending-apply.json` (owner-only) before each command; the next start undoes any applied-but-not-kept plan and journals it | networking research (docs/research/networking-sources.md); docs/standard.md E-05 |
+| A19 | The guide is built into the program and shown on each job's page ("Learn"), rendered from a safe Markdown subset; a lifecycle view (`/lifecycle`, `docs/lifecycle.md`) shows every stage and the code that does it | owner 2026-11-30, "documentation and guide baked into the GUI ... Maintain a lifecycle view to help every developer follow the complete code" |
+| A20 | Resource budget for small routers: one worker by default, looks reused for 2 s, one keep tick a second and nothing else in the background, every command time-limited (20 s) and size-limited (4 MiB), idle memory under 20 MB (measured about 5 MB release, 9.4 MB debug, simulated machine), release profile `opt-level = "s"`, `lto`, `codegen-units = 1`, `strip`. `panic` stays "unwind", so one bad request cannot take down the keep timer (docs/standard.md L-06); the pending record covers a real crash. The board binary measured 2,343,072 bytes | owner 2026-11-30, "firmware runs on very efficient hardware ... let's focus on router, and services" |
+| A21 | Admin surface: the Host header must name the router (DNS-rebinding defence); a foreign or `null` Origin is refused for pages and MCP; every form carries a CSRF token; the session cookie is HttpOnly and SameSite=Strict; the content security policy allows no inline script; the MCP token is only accepted in the `Authorization` header | docs/standard.md C-02, C-08, C-09, D-01, D-02 |
 
 ## Open
 
 | # | Question | Leaning |
 |---|---|---|
-| O1 | Who owns the radios on the board: NetworkManager or wickd? Today NetworkManager runs the uplink and the home-network bridge, hostapd runs the access point. | wickd drives NetworkManager (nmcli) for uplinks and bridges and hostapd for access points, rather than replacing them |
-| O2 | How wickd gets root powers on the board | a systemd service with `CAP_NET_ADMIN`, set up by the owner |
+| O1 | Who owns the radios on the board: NetworkManager or wickd? | Now a per-job choice: each job's ways drive the program that owns the work (hostapd for the access point today; NetworkManager for the home network and uplink) |
+| O2 | How wickd gets root powers on the board | a systemd service with only the capabilities it needs (`CAP_NET_ADMIN`), or a fixed privilege prefix (`["sudo", "-n"]`) in `wickd.json`, set up by the owner; not yet tried on the board |
 | O3 | Name of the project | "wick-router" for now |
 | O4 | Bandwidth per device: nft counters vs conntrack accounting | nft counters per address (no new package) |
 | O5 | Final look and interaction | after parity, a design pass using Google's web design guidance (owner 2026-11-30) |
+| O6 | Switching a job from one way to another | refused today with a plain problem; needs handover plans (stop one program, start the other) |
+| O7 | Tamper evidence for the journal | a hash chain over lines (docs/standard.md E-10); today it is append-only and line-safe but not chained |
+| O8 | TLS for the admin page on the home network | docs/standard.md C-11; today plain HTTP on private addresses only |
+| O9 | Re-authentication before high-impact actions on the page | docs/standard.md C-12 |
+| O10 | A password-change page, and listing and revoking MCP tokens | docs/standard.md D-03; today `wickd password` and `wickd token` on the router |
+| O11 | A settings file that cannot be saved after Keep | the machine has the new state but the file does not; today the reply says so; decide whether to undo instead |
+| O12 | Firewall input rules for the admin ports | docs/standard.md A-01; today the only guard is the listen address (A7), until the gatekeeper job exists |
+| O13 | Ideas from the owner's reference `bidhata/untangled` (ideas only; its GPL code is not copied) | a "network doctor" check page, and a network map |
+| O14 | The first run on the real board | everything so far is tested with the simulated machine and the recorded fixtures |
+
+## Deviations from the first draft of this page
+
+- Settings, layouts and `wickd.json` are JSON, not TOML (A13).
+- A concept is now a job plus one or more ways (A14).
+- Every tunable is a named parameter (A15); every way declares what it may touch (A16).
+- MCP follows revision 2026-07-28, and also serves legacy `initialize` clients (step 8).
+- Steps carry an impact level, and agents' high-impact plans wait for approval (A17).
+- There are 27 jobs, not 22: guest network, next-generation addresses (IPv6),
+  software and updates, backup and admin access came from `docs/parity.md`; the
+  system job no longer holds backup and admin.
+- Layout items may be `not_planned`, keeping an old menu item in place with its reason.

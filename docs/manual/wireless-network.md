@@ -1,0 +1,236 @@
+# Wireless network
+
+Think of the router as a lighthouse with a voice. Many times every second it
+calls out a name, "Wick, Wick, Wick", on an invisible radio wave. Phones and
+laptops nearby hear the name and show it in their Wi-Fi list. If you pick it
+and say the right password, the router lets you in, and from then on your
+phone is part of the home network, just as if it were plugged in with a
+cable.
+
+The air is shared by everyone nearby, so the radio talks on one **channel**,
+like one lane of a wide road. A wider lane carries more at once but takes up
+more of the road. Some lanes are also used by weather and airport radar;
+on those, the router must stop and listen for a minute before it may speak,
+and move away if it hears radar.
+
+This page shows what the radio is doing now and who has joined, and lets you
+change the name, the password, the channel and how wide a lane it uses.
+
+## How it really works
+
+The radio runs as an IEEE 802.11 access point ("AP mode"). Devices that join
+are called stations.
+
+- **Security.** WPA2 uses a pre-shared key with CCMP encryption. WPA3 uses
+  SAE, the "dragonfly" handshake (RFC 7664), which resists password guessing
+  from a captured handshake. Both at once is called transition mode: new
+  devices use WPA3, old ones WPA2. WPA3 requires protected management frames
+  (802.11w).
+- **Bands and channels.** 2.4 GHz channels 1 to 11 are allowed in the US;
+  5 GHz channels 36 to 165. The page knows the US rules only, because the
+  board's regulatory domain is `country US: DFS-FCC` (`iw reg get`).
+- **Width.** A 5 GHz channel can be 20, 40 or 80 MHz wide. 40 MHz pairs two
+  channels (the HT40+ or HT40- flag says whether the partner is above or
+  below); 80 MHz uses a fixed block of four (36-48, 52-64, 100-112, 116-128,
+  132-144, 149-161), and the radio is told the block's centre channel
+  (`vht_oper_centr_freq_seg0_idx`, and the same for 802.11ax "HE").
+  Channel 165 has no partner and can only be 20 MHz wide.
+- **Radar (DFS).** Channels 52 to 144 share the air with radar. Before using
+  one, the radio must listen for at least 60 seconds (channel availability
+  check) and must leave if radar appears.
+
+## The ways
+
+Two programs can run the radio. The page shows both, which one is in use,
+and what each needs. Switching from one way to the other needs a handover
+plan (stop one program, start the other), which is not written yet; today
+the way is the one found running when wickd first started.
+
+### hostapd
+
+Trade-off: full control of the radio (width, WPA2 and WPA3 together, every
+timing) from one file; wickd must write that file as root.
+
+- Needs: the `hostapd` program (`apt install hostapd`) and `iw`
+  (`apt install iw`).
+- Reads: `hostapd_cli -i <radio> status` and `hostapd_cli -i <radio> all_sta`
+  (hostapd's own control interface, the stable way to ask it), falling back
+  to `iw dev` and `iw dev <radio> station dump` when the control socket
+  cannot be used (on the board it belongs to root). The page says which
+  source it used. It also reads `/etc/hostapd/<radio>.conf`.
+- Cannot work without a password, and needs the home bridge's name.
+
+### NetworkManager hotspot
+
+Trade-off: managed by NetworkManager with the rest of the network and no
+extra program; it cannot set the width, mix WPA2 with WPA3, or change the
+password safely from here.
+
+- Needs: `nmcli` (`apt install network-manager`) and `iw`.
+- Uses the NetworkManager profile named `wick-ap-<radio>`.
+- Reads the profile's Wi-Fi fields (never the password) and `iw` for what
+  the radio is doing.
+- Refuses, with a plain problem: a new password (nmcli would carry it on its
+  command line, where other users of the router can read it), a new width
+  (NetworkManager picks it), WPA2 + WPA3 together, a network name starting
+  with `-`, and creating the profile if it does not exist.
+
+## What this page shows
+
+- **How this job is done**: both ways, which is in use, their trade-offs,
+  and anything that is not installed.
+- **On the air now**: a badge (on the air, or no access point is running),
+  then the network name being sent, the channel and its frequency, the
+  width, how many devices are joined, and the radio's interface. If the
+  radio reports a different channel from the settings, a note says so
+  (inside one 40 or 80 MHz block the radio may report another channel of the
+  same block). "Read from" says where the facts came from, and any file
+  that could not be read is listed.
+- **Settings**: the name, whether a password is set (never the password
+  itself), security, band, channel and width, whether the name is hidden,
+  and whether devices are kept apart. A radar channel gets a warning badge.
+- The settings form, what this way may read and change on the machine, and
+  what was read just now.
+
+## Settings
+
+### Way
+
+Which program runs the radio: hostapd or NetworkManager's hotspot. Expert
+note: the implementation. Changing it is refused until handover plans exist.
+
+### Network name
+
+The name devices show in their Wi-Fi list. Expert note: the SSID, 1 to 32
+bytes. Line breaks and other control characters are refused.
+
+### Password
+
+What people type to join. Leave it empty to keep the current one. It must be
+8 to 63 characters, plain letters, digits, spaces and the symbols on a US
+keyboard, and cannot start or end with a space. Expert note: the WPA
+passphrase, also used as the SAE password for WPA3. It is never shown back,
+never written to the journal, and appears as `(hidden)` in every plan.
+
+### Security
+
+How joining is protected. WPA2 + WPA3 (recommended) lets new devices use the
+stronger WPA3 while old ones still join. WPA3 only is for networks of new
+devices. WPA2 only is for very old devices. Expert note: WPA2-PSK,
+WPA3-SAE, or transition mode.
+
+### Band
+
+5 GHz is faster but reaches less far through walls. 2.4 GHz reaches further
+but is slower and busier. Expert note: 2.4 GHz (802.11b/g/n/ax) or 5 GHz
+(802.11a/n/ac/ax).
+
+### Channel
+
+Which slice of the air to use. Pick one your neighbours use less. Channels
+marked "radar check" wait at least a minute before sending. Expert note: the
+802.11 channel number, US rules.
+
+### Channel width
+
+Wider is faster but uses more of the air. 80 MHz exists only on 5 GHz and
+needs a channel inside one block. Expert note: 20, 40 or 80 MHz (HT40,
+VHT80/HE80).
+
+### Hide the network name
+
+Devices must type the name to join. This hides nothing from anyone who
+looks, and some devices struggle with it. Expert note:
+`ignore_broadcast_ssid`.
+
+### Keep devices apart
+
+Devices on this Wi-Fi can reach the internet but not each other. Good for
+guests; it breaks casting to a TV. Expert note: client isolation
+(`ap_isolate`).
+
+### Most devices at once
+
+How many devices may be joined at the same time; more are turned away.
+Unit: devices. Default 32, range 1 to 2007. Expert note: hostapd
+`max_num_sta`.
+
+### Time between name announcements
+
+How often the radio announces the network name. 100 is the usual value;
+longer saves a little power but devices find the network more slowly. Unit:
+time units of 1.024 ms. Default 100, range 15 to 65535. Expert note: hostapd
+`beacon_int`.
+
+### Wake-up interval for sleeping devices
+
+Every how many announcements sleeping phones wake to collect messages.
+Higher saves their battery but can delay messages. Unit: announcements.
+Default 2, range 1 to 255. Expert note: hostapd `dtim_period`.
+
+## Exactly what Apply does on the board
+
+### With hostapd
+
+One step: "Write the new Wi-Fi settings to /etc/hostapd/wlp3s0.conf and
+restart the access point". If the new file has the same meaningful lines as
+the old one, nothing runs.
+
+```
+write /etc/hostapd/wlp3s0.conf   (the whole file; wpa_passphrase=(hidden))
+systemctl restart hostapd@wlp3s0.service
+```
+
+The file follows the template that works on the board today: 39 lines on
+5 GHz, in the same order, with the password last. Because it holds the
+password, it is written owner-only (mode 0600), and the password reaches
+hostapd only through this file, never through a command line.
+
+Undo: put back the old `/etc/hostapd/wlp3s0.conf`, then
+`systemctl restart hostapd@wlp3s0.service`.
+
+### With the NetworkManager hotspot
+
+One step: "Change the NetworkManager profile wick-ap-wlp3s0 and bring it up
+again".
+
+```
+nmcli connection modify wick-ap-wlp3s0 802-11-wireless.ssid <name> 802-11-wireless.band <a or bg> 802-11-wireless.channel <channel> 802-11-wireless.hidden <yes or no> 802-11-wireless.ap-isolation <1 or 0> 802-11-wireless-security.key-mgmt <wpa-psk or sae>
+nmcli connection up wick-ap-wlp3s0
+```
+
+Undo: the same `modify` with the values read before, then
+`nmcli connection up wick-ap-wlp3s0`.
+
+### Impact and what you will notice
+
+Every Wi-Fi step is **high impact**: a radio or security change can cut off
+every Wi-Fi device, including yours. An agent's Wi-Fi plan waits for you to
+approve it.
+
+You will notice: Wi-Fi devices drop for about 5 s while the access point
+restarts. If the name, password, security or hiding changed, devices must
+join again with the new settings. On a radar channel, Wi-Fi is off for over
+a minute while the radio listens.
+
+## Safety notes
+
+- **Keep or undo.** After Apply you have 90 seconds (the server parameter
+  `keep_window_seconds`) to press Keep. If you are on this Wi-Fi and the
+  change cut you off, join the network again (with the new name or password)
+  and press Keep in time. If you cannot, the router undoes everything by
+  itself. If wickd stops before you press Keep, the change is undone when it
+  starts again.
+- **Radar channels.** On channels 52 to 144 the radio waits at least 60
+  seconds before it sends. With a 90 second keep window, rejoin quickly.
+- **Lock-out.** Changing the Wi-Fi from a device on that Wi-Fi is the
+  classic way to lock yourself out. Prefer a cable, or the other band, when
+  you change the password or security.
+- **Secrets.** The password is never shown on a page, in a plan, in the
+  journal, or in anything an agent can read. It never goes on a command
+  line. The settings file and the hostapd file that hold it are owner-only.
+- **Country rules.** Only the US channel rules are written. Another country
+  code is refused rather than guessed.
+- **Agents.** An AI agent using MCP sees the same checks and plans, cannot
+  read the password, and cannot apply a Wi-Fi change without your approval
+  on this page.

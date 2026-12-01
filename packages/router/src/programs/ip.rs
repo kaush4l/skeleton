@@ -1,0 +1,160 @@
+//! `ip`, from iproute2: the addresses, routes and neighbours of the machine.
+//!
+//! `ip -j` prints JSON, so these readers are serde structs with only the
+//! fields we use; any other field is ignored, a missing optional one is
+//! `None`. Expert names: `ip -j addr` lists interfaces and their addresses,
+//! `ip -j route show table all` every routing table, `ip -j neigh` the
+//! neighbour table (ARP for IPv4, NDP for IPv6: which hardware address
+//! answered for which IP address).
+
+use serde::Deserialize;
+use wick_core::{Allow, Look};
+
+pub const READ_ADDRESSES: Allow = Allow::Program { program: "ip", args: &["-j", "addr"] };
+pub const READ_ROUTES: Allow = Allow::Program { program: "ip", args: &["-j", "route", "show", "table", "all"] };
+pub const READ_ROUTES_V6: Allow = Allow::Program { program: "ip", args: &["-j", "-6", "route", "show", "table", "all"] };
+pub const READ_NEIGHBOURS: Allow = Allow::Program { program: "ip", args: &["-j", "neigh"] };
+
+pub fn addresses() -> Look {
+    Look::command("ip", &["-j", "addr"])
+}
+
+pub fn routes() -> Look {
+    Look::command("ip", &["-j", "route", "show", "table", "all"])
+}
+
+pub fn routes_v6() -> Look {
+    Look::command("ip", &["-j", "-6", "route", "show", "table", "all"])
+}
+
+pub fn neighbours() -> Look {
+    Look::command("ip", &["-j", "neigh"])
+}
+
+/// One interface from `ip -j addr`.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+pub struct Interface {
+    pub ifname: String,
+    #[serde(default)]
+    pub operstate: Option<String>,
+    /// The bridge this interface is a port of, if any.
+    #[serde(default)]
+    pub master: Option<String>,
+    #[serde(default)]
+    pub addr_info: Vec<Address>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+pub struct Address {
+    /// "inet" (IPv4) or "inet6".
+    pub family: String,
+    pub local: String,
+    pub prefixlen: u8,
+}
+
+/// One route from `ip -j route show table all`.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+pub struct Route {
+    /// "default", an address range, or one address.
+    pub dst: String,
+    #[serde(default)]
+    pub gateway: Option<String>,
+    #[serde(default)]
+    pub dev: Option<String>,
+    /// Who made it: "kernel", "dhcp", "static", "boot", or a number.
+    #[serde(default)]
+    pub protocol: Option<String>,
+    #[serde(default)]
+    pub scope: Option<String>,
+    #[serde(default)]
+    pub prefsrc: Option<String>,
+    #[serde(default)]
+    pub metric: Option<u32>,
+    /// Missing means the main table.
+    #[serde(default)]
+    pub table: Option<String>,
+    /// "unicast" when missing; "local", "broadcast", "unreachable"...
+    #[serde(default, rename = "type")]
+    pub kind: Option<String>,
+    #[serde(default)]
+    pub flags: Vec<String>,
+}
+
+impl Route {
+    /// The table's name, with the main table spelt out.
+    pub fn table(&self) -> &str {
+        self.table.as_deref().unwrap_or("main")
+    }
+
+    pub fn kind(&self) -> &str {
+        self.kind.as_deref().unwrap_or("unicast")
+    }
+}
+
+/// One entry of `ip -j neigh`.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+pub struct Neighbour {
+    pub dst: String,
+    pub dev: String,
+    /// The hardware (MAC) address; missing while unresolved or failed.
+    #[serde(default)]
+    pub lladdr: Option<String>,
+    /// "REACHABLE", "STALE", "FAILED"...
+    #[serde(default)]
+    pub state: Vec<String>,
+}
+
+pub fn parse_interfaces(text: &str) -> Result<Vec<Interface>, String> {
+    serde_json::from_str(text).map_err(|e| format!("Could not read the output of `ip -j addr`: {e}."))
+}
+
+pub fn parse_routes(text: &str) -> Result<Vec<Route>, String> {
+    serde_json::from_str(text).map_err(|e| format!("Could not read the output of `ip -j route`: {e}."))
+}
+
+pub fn parse_neighbours(text: &str) -> Result<Vec<Neighbour>, String> {
+    serde_json::from_str(text).map_err(|e| format!("Could not read the output of `ip -j neigh`: {e}."))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::programs::fixture;
+
+    #[test]
+    fn the_board_has_its_home_bridge_with_the_wifi_port_in_it() {
+        let interfaces = parse_interfaces(&fixture("ip-addr.json")).unwrap_or_default();
+        let bridge = interfaces.iter().find(|i| i.ifname == "br-wick");
+        assert!(bridge.is_some_and(|b| b.addr_info.iter().any(|a| a.local == "10.77.0.1" && a.prefixlen == 24)));
+        let wifi = interfaces.iter().find(|i| i.ifname == "wlp3s0");
+        assert_eq!(wifi.and_then(|w| w.master.as_deref()), Some("br-wick"));
+    }
+
+    #[test]
+    fn routes_without_a_table_are_in_the_main_table() {
+        let routes = parse_routes(&fixture("ip-route-all.json")).unwrap_or_default();
+        let default = routes.iter().find(|r| r.dst == "default");
+        assert!(default.is_some_and(|r| r.table() == "main" && r.gateway.as_deref() == Some("192.168.8.1") && r.metric == Some(100)));
+        assert!(routes.iter().any(|r| r.table() == "52" && r.dev.as_deref() == Some("tailscale0")));
+        assert!(routes.iter().any(|r| r.table() == "local" && r.kind() == "broadcast"));
+    }
+
+    #[test]
+    fn ipv6_routes_read_the_same_way() {
+        let routes = parse_routes(&fixture("ip6-route-all.json")).unwrap_or_default();
+        assert!(routes.iter().any(|r| r.dst == "fd7a:115c:a1e0::/48" && r.table() == "52"));
+    }
+
+    #[test]
+    fn failed_neighbours_have_no_hardware_address() {
+        let neighbours = parse_neighbours(&fixture("ip-neigh.json")).unwrap_or_default();
+        assert_eq!(neighbours.len(), 5);
+        let failed = neighbours.iter().find(|n| n.dst == "192.168.11.71");
+        assert!(failed.is_some_and(|n| n.lladdr.is_none() && n.state == ["FAILED"]));
+    }
+
+    #[test]
+    fn output_that_is_not_json_is_a_sentence_not_a_crash() {
+        assert!(parse_routes("Error: ipv4: FIB table does not exist.").is_err_and(|e| e.starts_with("Could not read")));
+    }
+}

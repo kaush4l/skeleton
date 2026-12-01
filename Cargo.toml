@@ -1,43 +1,38 @@
 [workspace]
 resolver = "2"
-members = [
-    "crates/core",
-    "crates/dioxus-ui",
-    "crates/gpui-ui",
-    "crates/tui",
-    "apps/skeleton",
-]
-# `cargo check` / `cargo test` with no `-p` touch only core and the terminal:
-# the light, every-host crates. The GUI crates build when named or pulled in
-# by an app feature.
-default-members = ["crates/core", "crates/tui"]
+members = ["core", "packages/router", "server"]
 
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 
-# Exact pins (checked on crates.io 2026-11-18). Cargo.lock pins the rest.
+# Exact pins (checked on crates.io 2026-11-30). Cargo.lock pins the rest.
+#
+# The dependency rule (docs/architecture.md, A12 and A13): core and the
+# router package depend on serde only (the router adds serde_json to read
+# `ip -j` output). The server adds actix-web and argon2, and nothing else.
 [workspace.dependencies]
-skeleton-core = { path = "crates/core" }
-skeleton-dioxus = { path = "crates/dioxus-ui" }
-skeleton-gpui = { path = "crates/gpui-ui" }
-skeleton-tui = { path = "crates/tui" }
+wick-core = { path = "core" }
+wick-router = { path = "packages/router" }
 
-# Latest stable 0.7 (0.8 is alpha).
-dioxus = { version = "=0.7.10" }
-# Latest 0.30; it re-exports crossterm 0.29 as `ratatui::crossterm`.
-ratatui = { version = "=0.30.2" }
-# 0.3.12, not the latest 0.3.13: it is the exact version gpui-component
-# 0.10.0 pins, so adding that component library later does not skew types,
-# and it is the build dry runs on this Mac. The window entry point
-# (`application()`) lives in the separate platform crate.
-gpui = { package = "gpui-pre", version = "=0.3.12", default-features = false, features = ["font-kit"] }
-# runtime_shaders: compile Metal shaders at startup, so the build needs no
-# Metal toolchain in Xcode. Both features only touch the macOS/iOS backends.
-gpui_platform = { package = "gpui-pre-platform", version = "=0.3.12", default-features = false, features = ["font-kit", "runtime_shaders"] }
+# Turns our Rust values into JSON and back (settings files, layouts, the API).
+serde = { version = "=1.0.229", features = ["derive"] }
+# serde's own JSON crate: reads `ip -j` output and writes settings files.
+serde_json = { version = "=1.0.154" }
+# The web server. Every default feature is off: no compression (brotli, gzip
+# and zstd are C code), no TLS, no HTTP/2, no macros, no cookie crate.
+actix-web = { version = "=4.20.0", default-features = false }
+# Password hashing for the admin login (Argon2id, pure Rust). The random salt
+# comes from /dev/urandom, so the getrandom feature stays off.
+argon2 = { version = "=0.6.0", default-features = false, features = ["alloc", "password-hash"] }
 
-# GPUI's text and Metal code is slow unoptimised; deps at opt-level 1 keep
-# debug runs usable. Our own crates stay at 0 for fast rebuilds.
-[profile.dev.package."*"]
-opt-level = 1
+# The board binary: small and fast. `panic` stays "unwind" on purpose: a
+# panic in one request then ends that request, not the daemon (and with it
+# the keep timer), as docs/standard.md L-06 asks. The pending-apply record
+# still covers a real crash.
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true

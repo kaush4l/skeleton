@@ -1,0 +1,13 @@
+[package]
+name = "wick-router"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "The router package: one file per router job (concept), the machine seam with its Linux and simulated adapters, the applier and the layouts."
+
+[dependencies]
+wick-core = { workspace = true }
+# Settings files and layout files are JSON; serde turns them into Rust values.
+serde = { workspace = true }
+# Reads `ip -j` output (iproute2's JSON) and writes settings files.
+serde_json = { workspace = true }

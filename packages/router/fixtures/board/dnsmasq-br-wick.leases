@@ -1,0 +1,4 @@
+# synthetic: dnsmasq lease format (expiry-seconds mac address name client-id); the board's real file needs root. 02:00:00:00:00:0d is the phone seen in ip-neigh.json and the station dump; 00:00:5e:00:53:xx are documentation MAC addresses (RFC 7042)
+1796088963 02:00:00:00:00:0d 10.77.0.203 pixel-9 01:02:00:00:00:00:0d
+1796087000 00:00:5e:00:53:01 10.77.0.150 printer *
+1796086000 00:00:5e:00:53:02 10.77.0.151 * *

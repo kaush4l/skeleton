@@ -1,0 +1,40 @@
+//! wick-router: the router package. Every router job, and how each is done
+//! on a Linux machine.
+//!
+//! Read it in this order:
+//!
+//! - [`concepts`]: one folder per job (the Wi-Fi, the address pool, the road
+//!   map, the devices list), each with the job in `mod.rs` and one file per
+//!   way of doing it.
+//! - [`concept`]: [`Concept`], a job with its ways, its settings and its
+//!   latest look; the one door the server uses.
+//! - [`registry`]: the closed list of jobs, built and planned.
+//! - [`machine`]: the seam to the computer, with two adapters,
+//!   [`linux::Linux`] (the real board) and [`simulated::Simulated`]
+//!   (recorded outputs, for laptops and tests).
+//! - [`applier`]: runs a plan's steps, keeps copies of files, undoes on
+//!   failure, keeps a record on disk so a crash is undone at the next start.
+//! - [`journal`]: one line per thing that changed.
+//! - [`programs`]: readers for what `ip`, `iw`, `nmcli`, `hostapd_cli` and
+//!   dnsmasq print, tested against outputs recorded on the board.
+//! - [`layout`]: menus as data (DD-WRT tabs, OpenWrt side menu, simple).
+//! - [`net`], [`files`]: small helpers (address ranges, MAC addresses,
+//!   interface names; writing files atomically).
+//!
+//! The package works without the server: `examples/look.rs` looks at the
+//! simulated board and proposes a change, in a few lines.
+
+pub mod applier;
+pub mod concept;
+pub mod concepts;
+pub mod files;
+pub mod journal;
+pub mod layout;
+pub mod linux;
+pub mod machine;
+pub mod net;
+pub mod programs;
+pub mod registry;
+pub mod simulated;
+
+pub use concept::Concept;

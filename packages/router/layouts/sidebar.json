@@ -1,0 +1,708 @@
+{
+  "id": "sidebar",
+  "title": "Side menu (OpenWrt LuCI order)",
+  "frame": "sidebar",
+  "follows": "OpenWrt",
+  "sections": [
+    {
+      "label": "Status",
+      "pages": [
+        {
+          "label": "Overview",
+          "concept": "system",
+          "section": "status",
+          "also": [
+            "devices",
+            "uplink",
+            "wireless-network"
+          ]
+        },
+        {
+          "label": "Routing",
+          "concept": "road-map",
+          "section": "table",
+          "also": [
+            "devices"
+          ]
+        },
+        {
+          "label": "Firewall",
+          "concept": "gatekeeper",
+          "section": "live"
+        },
+        {
+          "label": "System Log",
+          "concept": "system",
+          "section": "logs"
+        },
+        {
+          "label": "System Log › System Log",
+          "concept": "system",
+          "section": "logs"
+        },
+        {
+          "label": "System Log › Kernel Log",
+          "concept": "system",
+          "section": "logs"
+        },
+        {
+          "label": "Babeld",
+          "not_planned": "Dynamic routing protocols are not planned."
+        },
+        {
+          "label": "Processes",
+          "concept": "system",
+          "section": "processes"
+        },
+        {
+          "label": "Channel Analysis",
+          "concept": "wireless-network",
+          "section": "scan"
+        },
+        {
+          "label": "xDSL (Stats, Spectrum)",
+          "not_planned": "There is no DSL hardware to drive."
+        },
+        {
+          "label": "Realtime Graphs › Load",
+          "concept": "system",
+          "section": "status"
+        },
+        {
+          "label": "Realtime Graphs › Bandwidth",
+          "concept": "usage",
+          "section": "now"
+        },
+        {
+          "label": "Realtime Graphs › Wireless",
+          "concept": "devices",
+          "section": "details"
+        },
+        {
+          "label": "Realtime Graphs › Connections",
+          "concept": "usage",
+          "section": "connections"
+        },
+        {
+          "label": "Realtime Graphs › Rate",
+          "concept": "usage",
+          "section": "per-device"
+        },
+        {
+          "label": "VRRP",
+          "not_planned": "A spare router (VRRP) needs a second board to fail over to; there is one."
+        },
+        {
+          "label": "DAWN (Network Overview, Hearing Map)",
+          "concept": "wireless-network",
+          "section": "roaming"
+        },
+        {
+          "label": "strongSwan IPsec",
+          "not_planned": "IPsec tunnels are not planned now."
+        },
+        {
+          "label": "Traffic Monitor",
+          "concept": "usage",
+          "section": "history"
+        },
+        {
+          "label": "Traffic Monitor › Graphs",
+          "concept": "usage",
+          "section": "history"
+        },
+        {
+          "label": "Traffic Monitor › Configuration",
+          "concept": "usage",
+          "section": "settings"
+        },
+        {
+          "label": "WireGuard",
+          "concept": "tunnel",
+          "section": "status"
+        },
+        {
+          "label": "SoftEther Status",
+          "not_planned": "SoftEther VPN is not planned."
+        },
+        {
+          "label": "MultiWAN Manager",
+          "concept": "load-balancing",
+          "section": "status"
+        },
+        {
+          "label": "MultiWAN Manager › Overview",
+          "concept": "load-balancing",
+          "section": "status"
+        },
+        {
+          "label": "MultiWAN Manager › Status",
+          "concept": "health-checks",
+          "section": "history"
+        },
+        {
+          "label": "MultiWAN Manager › Diagnostics",
+          "concept": "diagnostics",
+          "section": "ping"
+        },
+        {
+          "label": "MultiWAN Manager › Troubleshooting",
+          "concept": "diagnostics",
+          "section": "doctor"
+        }
+      ]
+    },
+    {
+      "label": "System",
+      "pages": [
+        {
+          "label": "System",
+          "concept": "system",
+          "section": "name"
+        },
+        {
+          "label": "Administration › Router Password",
+          "concept": "admin-access",
+          "section": "password"
+        },
+        {
+          "label": "Administration › SSH Access",
+          "concept": "admin-access",
+          "section": "ssh"
+        },
+        {
+          "label": "Administration › SSH-Keys",
+          "concept": "admin-access",
+          "section": "ssh"
+        },
+        {
+          "label": "Administration › HTTP(S) Access",
+          "concept": "admin-access",
+          "section": "https"
+        },
+        {
+          "label": "Administration › Repo Public Keys",
+          "concept": "software",
+          "section": "repo-keys"
+        },
+        {
+          "label": "ACL Settings",
+          "concept": "admin-access",
+          "section": "users"
+        },
+        {
+          "label": "Software",
+          "concept": "software",
+          "section": "missing"
+        },
+        {
+          "label": "Startup",
+          "not_planned": "Starting arbitrary services and local scripts is never offered (no shell); the System page lists the services wick's ways use."
+        },
+        {
+          "label": "Scheduled Tasks",
+          "concept": "schedules",
+          "section": "timetable"
+        },
+        {
+          "label": "Mount Points",
+          "not_planned": "Drives and file sharing belong to a later storage package."
+        },
+        {
+          "label": "Attended Sysupgrade",
+          "concept": "software",
+          "section": "updates"
+        },
+        {
+          "label": "Attended Sysupgrade › Overview",
+          "concept": "software",
+          "section": "updates"
+        },
+        {
+          "label": "Attended Sysupgrade › Configuration",
+          "concept": "software",
+          "section": "settings"
+        },
+        {
+          "label": "LED Configuration",
+          "not_planned": "LEDs and pins are board-specific; revisit per board."
+        },
+        {
+          "label": "Backup / Flash Firmware",
+          "concept": "backup",
+          "section": "save"
+        },
+        {
+          "label": "Custom Commands (Dashboard, Configure)",
+          "not_planned": "Running shell commands is never offered (no shell, every change is a plan of commands)."
+        },
+        {
+          "label": "File Browser",
+          "not_planned": "File sharing belongs to a later storage package."
+        },
+        {
+          "label": "File Manager",
+          "not_planned": "File sharing belongs to a later storage package."
+        },
+        {
+          "label": "Advanced Reboot",
+          "not_planned": "Booting from a second partition is board-specific."
+        },
+        {
+          "label": "Reboot",
+          "concept": "system",
+          "section": "reboot"
+        }
+      ]
+    },
+    {
+      "label": "Services",
+      "pages": [
+        {
+          "label": "VRRP (Globals, IP Address, Route, URLs, Scripts, Interfaces, Peers, Instance, Servers, Sync Group, Notification)",
+          "not_planned": "A spare router (VRRP) needs a second board to fail over to; there is one."
+        },
+        {
+          "label": "Aria2 (Configuration, Files, Log)",
+          "not_planned": "Downloading belongs to a later media package."
+        },
+        {
+          "label": "Chrony",
+          "concept": "system",
+          "section": "clock"
+        },
+        {
+          "label": "ACME certificates",
+          "concept": "hosting",
+          "section": "certificates"
+        },
+        {
+          "label": "Dynamic DNS",
+          "concept": "hosting",
+          "section": "public-name"
+        },
+        {
+          "label": "Privoxy WEB proxy",
+          "not_planned": "A filtering web proxy cannot see inside HTTPS; blocking ads by name is the Blocklist page."
+        },
+        {
+          "label": "Adblock",
+          "concept": "blocklist"
+        },
+        {
+          "label": "Adblock › Overview",
+          "concept": "blocklist",
+          "section": "lists"
+        },
+        {
+          "label": "Adblock › Edit Allowlist",
+          "concept": "blocklist",
+          "section": "allow"
+        },
+        {
+          "label": "Adblock › Edit Blocklist",
+          "concept": "blocklist",
+          "section": "block"
+        },
+        {
+          "label": "Adblock › Custom Feed Editor",
+          "concept": "blocklist",
+          "section": "lists"
+        },
+        {
+          "label": "Adblock › DNS Report",
+          "concept": "blocklist",
+          "section": "report"
+        },
+        {
+          "label": "Adblock › Log View",
+          "concept": "system",
+          "section": "logs"
+        },
+        {
+          "label": "banIP (Overview, Edit Allowlist, Edit Blocklist, Custom Feed Editor, Set Reporting, Firewall Log, Processing Log)",
+          "concept": "blocklist",
+          "section": "ip-sets"
+        },
+        {
+          "label": "HDD Idle",
+          "not_planned": "Drives belong to a later storage package."
+        },
+        {
+          "label": "NextDNS (Overview, Logs)",
+          "concept": "name-lookup",
+          "section": "upstream"
+        },
+        {
+          "label": "QoS over Nftables",
+          "concept": "traffic-shaping",
+          "section": "per-device"
+        },
+        {
+          "label": "p910nd - Printer server",
+          "not_planned": "Printer sharing belongs to a later package."
+        },
+        {
+          "label": "Tor onion router (Tor Onion Services, Tor Onion router)",
+          "not_planned": "Anonymity networks and proxies are not a router job."
+        },
+        {
+          "label": "Travelmate",
+          "concept": "uplink",
+          "section": "wifi"
+        },
+        {
+          "label": "Travelmate › Overview",
+          "concept": "uplink",
+          "section": "status"
+        },
+        {
+          "label": "Travelmate › Wireless Stations",
+          "concept": "uplink",
+          "section": "wifi"
+        },
+        {
+          "label": "Travelmate › Log View",
+          "concept": "system",
+          "section": "logs"
+        },
+        {
+          "label": "LLDP (Status, Settings)",
+          "not_planned": "Neighbour discovery protocols are not planned now."
+        },
+        {
+          "label": "Bandwidth Monitor",
+          "concept": "usage"
+        },
+        {
+          "label": "Bandwidth Monitor › Display",
+          "concept": "usage",
+          "section": "per-device"
+        },
+        {
+          "label": "Bandwidth Monitor › Configuration",
+          "concept": "usage",
+          "section": "settings"
+        },
+        {
+          "label": "Bandwidth Monitor › Backup",
+          "concept": "backup",
+          "section": "save"
+        },
+        {
+          "label": "HTTPS DNS Proxy",
+          "concept": "name-lookup",
+          "section": "upstream"
+        },
+        {
+          "label": "Policy Routing",
+          "concept": "road-rules",
+          "section": "by-device"
+        },
+        {
+          "label": "Watchcat",
+          "concept": "health-checks",
+          "section": "recovery",
+          "also": [
+            "schedules"
+          ]
+        },
+        {
+          "label": "Wake on LAN",
+          "concept": "devices",
+          "section": "wake"
+        },
+        {
+          "label": "AdBlock Fast",
+          "concept": "blocklist",
+          "section": "lists"
+        },
+        {
+          "label": "CoovaChilli",
+          "not_planned": "A captive portal for guests is not planned now; the Guest network page covers guest access."
+        },
+        {
+          "label": "frp Client",
+          "not_planned": "Not planned: the Hosting page covers reaching a home service from outside."
+        },
+        {
+          "label": "frp Server",
+          "not_planned": "Not planned: a relay server for others is not a home router's job."
+        },
+        {
+          "label": "Network Shares",
+          "not_planned": "File sharing belongs to a later storage package."
+        },
+        {
+          "label": "miniDLNA",
+          "not_planned": "Media serving belongs to a later media package."
+        },
+        {
+          "label": "NATMap",
+          "not_planned": "Not planned: the Hosting page covers reaching a home service from outside."
+        },
+        {
+          "label": "Network UPS Tools (NUT Server, NUT Monitor, NUT CGI)",
+          "not_planned": "Extra servers such as UPS tools are not router jobs."
+        },
+        {
+          "label": "omcproxy",
+          "not_planned": "Group TV (multicast routing) is not planned: there is no IPTV provider to test against."
+        },
+        {
+          "label": "RP PPPoE Relay",
+          "not_planned": "A dial-in (PPPoE) server or relay is an internet provider's job."
+        },
+        {
+          "label": "RP PPPoE Server",
+          "not_planned": "A dial-in (PPPoE) server is an internet provider's job."
+        },
+        {
+          "label": "Network Shares",
+          "not_planned": "File sharing belongs to a later storage package."
+        },
+        {
+          "label": "SmartDNS",
+          "not_planned": "Another name resolver is not planned; the Name lookup page covers the job."
+        },
+        {
+          "label": "SNMPD",
+          "not_planned": "Long-term monitoring exports would add another listener; the JSON API and MCP look already serve reads."
+        },
+        {
+          "label": "Squid",
+          "not_planned": "Anonymity networks and proxies are not a router job."
+        },
+        {
+          "label": "Tinyproxy",
+          "not_planned": "Anonymity networks and proxies are not a router job."
+        },
+        {
+          "label": "Transmission",
+          "not_planned": "Downloading belongs to a later media package."
+        },
+        {
+          "label": "Terminal (Terminal, Config)",
+          "not_planned": "A web terminal is never offered (no shell, every change is a plan of commands)."
+        },
+        {
+          "label": "udpxy",
+          "not_planned": "Group TV (multicast routing) is not planned: there is no IPTV provider to test against."
+        },
+        {
+          "label": "uHTTPd",
+          "concept": "admin-access",
+          "section": "https"
+        },
+        {
+          "label": "UPnP IGD & PCP",
+          "concept": "door-forwarding",
+          "section": "auto"
+        },
+        {
+          "label": "wifischedule",
+          "concept": "schedules",
+          "section": "wifi-off"
+        },
+        {
+          "label": "Reverse proxy",
+          "concept": "hosting",
+          "section": "reverse-proxy"
+        }
+      ]
+    },
+    {
+      "label": "Network",
+      "pages": [
+        {
+          "label": "Interfaces",
+          "concept": "home-network",
+          "also": [
+            "uplink",
+            "ipv6",
+            "address-pool",
+            "gatekeeper"
+          ]
+        },
+        {
+          "label": "Wireless",
+          "concept": "wireless-network",
+          "also": [
+            "uplink",
+            "guest-network"
+          ]
+        },
+        {
+          "label": "Switch",
+          "concept": "home-network",
+          "section": "vlans"
+        },
+        {
+          "label": "Routing",
+          "concept": "road-map",
+          "section": "routes",
+          "also": [
+            "road-rules"
+          ]
+        },
+        {
+          "label": "DHCP and DNS",
+          "concept": "address-pool",
+          "section": "fixed",
+          "also": [
+            "name-lookup",
+            "access-rules"
+          ]
+        },
+        {
+          "label": "Diagnostics",
+          "concept": "diagnostics",
+          "section": "ping"
+        },
+        {
+          "label": "SQM QoS",
+          "concept": "traffic-shaping",
+          "section": "line"
+        },
+        {
+          "label": "DAWN",
+          "not_planned": "Not planned: the Wireless network page covers roaming (802.11k/v)."
+        },
+        {
+          "label": "Firewall",
+          "concept": "gatekeeper"
+        },
+        {
+          "label": "Firewall › General Settings",
+          "concept": "gatekeeper",
+          "section": "zones",
+          "also": [
+            "address-sharing"
+          ]
+        },
+        {
+          "label": "Firewall › Port Forwards",
+          "concept": "door-forwarding",
+          "section": "forwards"
+        },
+        {
+          "label": "Firewall › Traffic Rules",
+          "concept": "gatekeeper",
+          "section": "rules",
+          "also": [
+            "access-rules"
+          ]
+        },
+        {
+          "label": "Firewall › NAT Rules",
+          "concept": "address-sharing",
+          "section": "snat"
+        },
+        {
+          "label": "Firewall › IP Sets",
+          "concept": "gatekeeper",
+          "section": "ip-sets"
+        },
+        {
+          "label": "Firewall › BCP38",
+          "concept": "gatekeeper",
+          "section": "shields"
+        },
+        {
+          "label": "Firewall › Custom Rules",
+          "not_planned": "Raw firewall rule text skips check and plan, and could inject rules; every rule is made from checked values."
+        },
+        {
+          "label": "Usteer",
+          "concept": "wireless-network",
+          "section": "roaming"
+        },
+        {
+          "label": "MultiWAN Manager",
+          "concept": "load-balancing"
+        },
+        {
+          "label": "MultiWAN Manager › Globals",
+          "concept": "load-balancing",
+          "section": "policy"
+        },
+        {
+          "label": "MultiWAN Manager › Interface",
+          "concept": "load-balancing",
+          "section": "uplinks",
+          "also": [
+            "health-checks"
+          ]
+        },
+        {
+          "label": "MultiWAN Manager › Member",
+          "concept": "load-balancing",
+          "section": "uplinks"
+        },
+        {
+          "label": "MultiWAN Manager › Policy",
+          "concept": "load-balancing",
+          "section": "policy"
+        },
+        {
+          "label": "MultiWAN Manager › Rule",
+          "concept": "load-balancing",
+          "section": "rules"
+        },
+        {
+          "label": "MultiWAN Manager › Notify",
+          "concept": "health-checks",
+          "section": "notify"
+        },
+        {
+          "label": "EoIP tunnel",
+          "not_planned": "EoIP and similar tunnels are not planned."
+        },
+        {
+          "label": "QoS",
+          "concept": "traffic-shaping",
+          "section": "priorities"
+        }
+      ]
+    },
+    {
+      "label": "VPN",
+      "pages": [
+        {
+          "label": "Cloudflare Zero Trust Tunnel (Configuration, Tunnels, Log)",
+          "not_planned": "Not planned now; the Hosting page compares ways to reach a home service from outside."
+        },
+        {
+          "label": "Libreswan IPSec (Overview, IPSec Globals, IPSec Proposals, IPSec Tunnels)",
+          "not_planned": "IPsec tunnels are not planned now."
+        },
+        {
+          "label": "strongSwan IPsec",
+          "not_planned": "IPsec tunnels are not planned now."
+        },
+        {
+          "label": "OpenVPN",
+          "concept": "tunnel",
+          "section": "openvpn"
+        }
+      ]
+    },
+    {
+      "label": "Statistics",
+      "pages": [
+        {
+          "label": "Graphs",
+          "concept": "usage",
+          "section": "history",
+          "also": [
+            "system"
+          ]
+        },
+        {
+          "label": "Setup",
+          "not_planned": "Long-term monitoring exports (collectd) would add another listener; the JSON API and MCP look already serve reads."
+        }
+      ]
+    }
+  ]
+}

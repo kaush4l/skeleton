@@ -1,0 +1,145 @@
+{
+  "id": "simple",
+  "title": "Simple (what most people need)",
+  "frame": "simple",
+  "sections": [
+    {
+      "label": "Wi-Fi and devices",
+      "pages": [
+        {
+          "label": "Wi-Fi",
+          "concept": "wireless-network"
+        },
+        {
+          "label": "Guests",
+          "concept": "guest-network"
+        },
+        {
+          "label": "Who is connected",
+          "concept": "devices"
+        }
+      ]
+    },
+    {
+      "label": "Internet",
+      "pages": [
+        {
+          "label": "Internet connection",
+          "concept": "uplink"
+        },
+        {
+          "label": "Is it working?",
+          "concept": "health-checks"
+        },
+        {
+          "label": "Two connections",
+          "concept": "load-balancing"
+        }
+      ]
+    },
+    {
+      "label": "Home network",
+      "pages": [
+        {
+          "label": "Home network",
+          "concept": "home-network"
+        },
+        {
+          "label": "Addresses",
+          "concept": "address-pool"
+        },
+        {
+          "label": "New addresses (IPv6)",
+          "concept": "ipv6"
+        },
+        {
+          "label": "Names",
+          "concept": "name-lookup"
+        },
+        {
+          "label": "Block ads",
+          "concept": "blocklist"
+        }
+      ]
+    },
+    {
+      "label": "Safety",
+      "pages": [
+        {
+          "label": "Firewall",
+          "concept": "gatekeeper"
+        },
+        {
+          "label": "Who may go online",
+          "concept": "access-rules"
+        },
+        {
+          "label": "Bedtime",
+          "concept": "schedules"
+        },
+        {
+          "label": "Open a door",
+          "concept": "door-forwarding"
+        },
+        {
+          "label": "Sharing one address",
+          "concept": "address-sharing"
+        }
+      ]
+    },
+    {
+      "label": "More",
+      "pages": [
+        {
+          "label": "Roads",
+          "concept": "road-map"
+        },
+        {
+          "label": "Road rules",
+          "concept": "road-rules"
+        },
+        {
+          "label": "Private tunnel",
+          "concept": "tunnel"
+        },
+        {
+          "label": "Smooth calls",
+          "concept": "traffic-shaping"
+        },
+        {
+          "label": "Host a service",
+          "concept": "hosting"
+        },
+        {
+          "label": "Usage",
+          "concept": "usage"
+        },
+        {
+          "label": "Find a problem",
+          "concept": "diagnostics"
+        }
+      ]
+    },
+    {
+      "label": "The router itself",
+      "pages": [
+        {
+          "label": "The router",
+          "concept": "system"
+        },
+        {
+          "label": "Who may change it",
+          "concept": "admin-access"
+        },
+        {
+          "label": "Updates",
+          "concept": "software"
+        },
+        {
+          "label": "Backup",
+          "concept": "backup"
+        }
+      ]
+    }
+  ]
+}

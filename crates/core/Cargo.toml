@@ -1,9 +1,0 @@
-[package]
-name = "skeleton-core"
-version.workspace = true
-edition.workspace = true
-license.workspace = true
-description = "Components as data plus behaviour: state, messages, update, a view tree and theme tokens. No renderer."
-
-# Deliberately no dependencies: core must not know any renderer exists.
-[dependencies]

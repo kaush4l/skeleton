@@ -1,0 +1,289 @@
+//! What a concept may touch on the machine, and what it needs there.
+//!
+//! Every concept declares, as data in its [`crate::About`]:
+//!
+//! - what it **reads**: programs (with the exact shape of their arguments)
+//!   and files;
+//! - what it **changes**: programs it runs and files it writes;
+//! - what it **needs**: programs or files that must exist for it to work at
+//!   all (the `hostapd` program, say), with how to install them.
+//!
+//! Nothing else can happen. Core checks every look and every plan against
+//! the declaration ([`check_look`], [`check_command`]) and both machines
+//! check again before they do anything, so a concept that tries something it
+//! did not declare is refused, and the refusal is shown as a problem. There is
+//! no way to run "any program". Each page lists the declaration ("What this
+//! page reads / changes on the machine"), so the code documents itself.
+//!
+//! An allowance is a pattern, written the way the command reads:
+//!
+//! - `iw dev * station dump`: every word is fixed, except `*`, which stands
+//!   for exactly one **name** (letters, digits, `.`, `_`, `-`, `@`, like an
+//!   interface name). A `*` may sit inside a word: `hostapd@*.service`.
+//! - `?` stands for one **value**: any text (even empty) that does not start
+//!   with `-`, like an address range `10.77.0.100,10.77.0.200`.
+//! - `…` as the last word stands for any further values, none starting with
+//!   `-`: `ip route replace …`.
+//! - A file allowance is a path, with the same `*`: `/etc/hostapd/*.conf`
+//!   allows `/etc/hostapd/wlp3s0.conf` and nothing in any other folder.
+//!
+//! No free word may start with `-`, so a value (a name, an address) can
+//! never turn into an option of the program it is passed to.
+//!
+//! A file a concept may change it may also read, so the applier can keep a
+//! copy of it before writing over it.
+
+use serde::Serialize;
+
+use crate::concept::{Look, WayAbout};
+use crate::plan::{Command, Plan, Problem};
+
+/// This file, for the lifecycle view.
+pub const SOURCE: &str = file!();
+
+/// One thing a concept may read or change.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub enum Allow {
+    /// Run `program` with arguments matching `args` (see the file header).
+    Program { program: &'static str, args: &'static [&'static str] },
+    /// The file at `path` (a `*` stands for one name).
+    File { path: &'static str },
+}
+
+impl Allow {
+    /// As a person reads it: `iw dev * station dump`, `/etc/hostapd/*.conf`.
+    pub fn shown(&self) -> String {
+        match self {
+            Allow::Program { program, args } => std::iter::once(*program).chain(args.iter().copied()).collect::<Vec<_>>().join(" "),
+            Allow::File { path } => path.to_string(),
+        }
+    }
+
+    fn allows_program(&self, program: &str, given: &[String]) -> bool {
+        match self {
+            Allow::Program { program: allowed, args } => *allowed == program && args_match(args, given),
+            Allow::File { .. } => false,
+        }
+    }
+
+    fn allows_file(&self, path: &str) -> bool {
+        match self {
+            Allow::File { path: pattern } => path_matches(pattern, path),
+            Allow::Program { .. } => false,
+        }
+    }
+}
+
+/// Something that must be on the machine for a concept to work.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct Need {
+    pub thing: Thing,
+    /// Why the concept needs it: "runs the access point".
+    pub why: &'static str,
+    /// How to get it: "apt install hostapd".
+    pub install: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub enum Thing {
+    /// A program, found by name in the system folders.
+    Program(&'static str),
+    /// A file at this exact path.
+    File(&'static str),
+}
+
+impl Thing {
+    pub fn shown(&self) -> String {
+        match self {
+            Thing::Program(name) => format!("the {name} program"),
+            Thing::File(path) => format!("the file {path}"),
+        }
+    }
+}
+
+/// May this way ask this question?
+pub fn check_look(about: &WayAbout, look: &Look) -> Result<(), String> {
+    let allowed = match look {
+        Look::Command { program, args } => about.reads.iter().any(|a| a.allows_program(program, args)),
+        Look::File { path } => plain_path(path) && about.reads.iter().chain(about.changes).any(|a| a.allows_file(path)),
+    };
+    if allowed {
+        Ok(())
+    } else {
+        Err(format!("Refused: {} ({} way) did not declare that it reads `{}`.", about.job, about.id, look.shown()))
+    }
+}
+
+/// May this way carry out this command?
+pub fn check_command(about: &WayAbout, command: &Command) -> Result<(), String> {
+    let allowed = match command {
+        Command::Run { program, args, .. } => about.changes.iter().any(|a| a.allows_program(program, args)),
+        Command::WriteFile { path, .. } | Command::RemoveFile { path } => {
+            plain_path(path) && about.changes.iter().any(|a| a.allows_file(path))
+        }
+    };
+    if allowed {
+        Ok(())
+    } else {
+        Err(format!("Refused: {} ({} way) did not declare that it may run `{}`.", about.job, about.id, command.short()))
+    }
+}
+
+/// Every reason a plan's commands may not run: a command (or undo command)
+/// the way did not declare, or a secret on a command line, where other users
+/// of the machine can read it (`/proc/<pid>/cmdline`). Secrets go into files.
+pub fn refused_commands(way: &WayAbout, plan: &Plan) -> Vec<Problem> {
+    let commands = plan.steps.iter().flat_map(|step| step.commands.iter().chain(&step.undo));
+    let mut problems = Vec::new();
+    for command in commands {
+        if let Err(refused) = check_command(way, command) {
+            problems.push(Problem::general(refused));
+        }
+        if matches!(command, Command::Run { .. }) && command.holds_a_secret() {
+            let says = format!(
+                "Refused: `{}` would put a secret on a command line, where other users of the router can read it. Secrets go into files only.",
+                command.short()
+            );
+            problems.push(Problem::general(says));
+        }
+    }
+    problems
+}
+
+/// Do the given arguments fit the pattern, word by word?
+fn args_match(pattern: &[&str], given: &[String]) -> bool {
+    match pattern.split_last() {
+        Some((&"…", fixed)) => {
+            given.len() >= fixed.len()
+                && fixed.iter().zip(given).all(|(p, g)| word_matches(p, g))
+                && given[fixed.len()..].iter().all(|free| is_value(free))
+        }
+        _ => pattern.len() == given.len() && pattern.iter().zip(given).all(|(p, g)| word_matches(p, g)),
+    }
+}
+
+fn word_matches(pattern: &str, word: &str) -> bool {
+    match pattern {
+        "?" => is_value(word),
+        _ => path_matches(pattern, word),
+    }
+}
+
+/// One value: any text that does not start with `-` and has no control
+/// characters.
+fn is_value(word: &str) -> bool {
+    !word.starts_with('-') && !word.chars().any(char::is_control)
+}
+
+/// Absolute, no `..`, no NUL: the only paths wickd touches.
+fn plain_path(path: &str) -> bool {
+    path.starts_with('/') && !path.contains('\0') && !path.split('/').any(|part| part == ".." || part == ".")
+}
+
+fn path_matches(pattern: &str, path: &str) -> bool {
+    match pattern.split_once('*') {
+        None => pattern == path,
+        Some((before, after)) => path.strip_prefix(before).and_then(|rest| rest.strip_suffix(after)).is_some_and(is_one_name),
+    }
+}
+
+/// One name: an interface or service name, never a path.
+fn is_one_name(name: &str) -> bool {
+    !name.is_empty()
+        && name != "."
+        && name != ".."
+        && name.len() <= 64
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || "._-@".contains(c))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ABOUT: WayAbout = WayAbout {
+        job: "test",
+        id: "test",
+        title: "Test",
+        trade_off: "test",
+        source: "",
+        reads: &[
+            Allow::Program { program: "iw", args: &["dev", "*", "station", "dump"] },
+            Allow::File { path: "/var/lib/NetworkManager/dnsmasq-*.leases" },
+        ],
+        changes: &[
+            Allow::Program { program: "systemctl", args: &["restart", "hostapd@*.service"] },
+            Allow::Program { program: "nmcli", args: &["connection", "modify", "*", "ipv4.shared-dhcp-range", "?"] },
+            Allow::Program { program: "ip", args: &["route", "replace", "…"] },
+            Allow::File { path: "/etc/hostapd/*.conf" },
+        ],
+        needs: &[],
+    };
+
+    #[test]
+    fn a_declared_command_may_run() {
+        assert!(check_look(&ABOUT, &Look::command("iw", &["dev", "wlp3s0", "station", "dump"])).is_ok());
+        assert!(check_command(&ABOUT, &Command::program("systemctl", &["restart", "hostapd@wlp3s0.service"])).is_ok());
+        let range = Command::program("nmcli", &["connection", "modify", "wick-lan", "ipv4.shared-dhcp-range", "10.77.0.100,10.77.0.200"]);
+        assert!(check_command(&ABOUT, &range).is_ok());
+        let empty = Command::program("nmcli", &["connection", "modify", "wick-lan", "ipv4.shared-dhcp-range", ""]);
+        assert!(check_command(&ABOUT, &empty).is_ok(), "a value may be empty");
+        let route = Command::program("ip", &["route", "replace", "10.20.0.0/24", "via", "10.77.0.5", "metric", "10"]);
+        assert!(check_command(&ABOUT, &route).is_ok());
+    }
+
+    #[test]
+    fn any_other_word_is_refused() {
+        assert!(check_look(&ABOUT, &Look::command("iw", &["dev", "wlp3s0", "del"])).is_err());
+        assert!(check_command(&ABOUT, &Command::program("systemctl", &["stop", "hostapd@wlp3s0.service"])).is_err());
+        assert!(check_command(&ABOUT, &Command::program("systemctl", &["restart", "ssh.service"])).is_err());
+        assert!(check_command(&ABOUT, &Command::program("systemctl", &["restart", "hostapd@wlp3s0.service", "ssh"])).is_err());
+    }
+
+    #[test]
+    fn a_name_is_never_a_path_or_a_value_with_spaces() {
+        assert!(check_command(&ABOUT, &Command::program("systemctl", &["restart", "hostapd@../x.service"])).is_err());
+        assert!(check_command(&ABOUT, &Command::program("systemctl", &["restart", "hostapd@a b.service"])).is_err());
+    }
+
+    #[test]
+    fn a_free_word_can_never_become_an_option() {
+        let sneaky = Command::program("ip", &["route", "replace", "-batch", "/tmp/x"]);
+        assert!(check_command(&ABOUT, &sneaky).is_err());
+        let sneaky = Command::program("nmcli", &["connection", "modify", "wick-lan", "ipv4.shared-dhcp-range", "--help"]);
+        assert!(check_command(&ABOUT, &sneaky).is_err());
+    }
+
+    #[test]
+    fn reading_is_not_changing() {
+        assert!(check_command(&ABOUT, &Command::program("iw", &["dev", "wlp3s0", "station", "dump"])).is_err());
+    }
+
+    #[test]
+    fn a_star_matches_one_name_and_never_a_folder() {
+        assert!(check_command(&ABOUT, &Command::write_file("/etc/hostapd/wlp3s0.conf", "")).is_ok());
+        assert!(check_command(&ABOUT, &Command::write_file("/etc/hostapd/a/b.conf", "")).is_err());
+        assert!(check_command(&ABOUT, &Command::write_file("/etc/hostapd/../shadow.conf", "")).is_err());
+        assert!(check_command(&ABOUT, &Command::write_file("/etc/hostapd/.conf", "")).is_err());
+    }
+
+    #[test]
+    fn a_file_that_may_change_may_also_be_read() {
+        assert!(check_look(&ABOUT, &Look::file("/etc/hostapd/wlp3s0.conf")).is_ok());
+        assert!(check_look(&ABOUT, &Look::file("/etc/shadow")).is_err());
+    }
+
+    #[test]
+    fn a_refusal_names_the_concept_and_the_command() {
+        let refused = check_command(&ABOUT, &Command::program("rm", &["x"])).err().unwrap_or_default();
+        assert_eq!(refused, "Refused: test (test way) did not declare that it may run `rm x`.");
+    }
+
+    #[test]
+    fn a_secret_on_a_command_line_is_refused_without_showing_it() {
+        let leaky = Command::program("systemctl", &["restart", "pw-hunter2"]).hiding("hunter2");
+        let plan = Plan::new(vec![crate::plan::Step::new("leak").run(leaky)]);
+        let problems = refused_commands(&ABOUT, &plan);
+        assert!(problems.iter().any(|p| p.says.contains("secret on a command line")));
+        assert!(problems.iter().all(|p| !p.says.contains("hunter2")));
+    }
+}

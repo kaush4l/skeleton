@@ -23,3 +23,14 @@ file. Files for those, when present, are marked **synthetic** in their first lin
 
 `board/` holds one file per command; the file name says which command made it
 (`ip-route-all.json` = `ip -j route show table all`).
+
+## Synthetic files
+
+Three files were written by hand, because reading the real ones needs root on the
+board (and two of them hold private values). Each says **synthetic** in its first line.
+
+| File | Stands in for |
+|---|---|
+| `hostapd-wlp3s0.conf` | `/etc/hostapd/wlp3s0.conf`: the board's working template, with the password `example-passphrase` |
+| `dnsmasq-br-wick.leases` | `/var/lib/NetworkManager/dnsmasq-br-wick.leases`: one lease for the phone seen in `ip-neigh.json`, two for documentation MAC addresses (RFC 7042) |
+| `nmcli-wick-lan.txt` | the `wick-lan` profile's address and pool settings, as `nmcli -t -f ... connection show wick-lan` prints them |
