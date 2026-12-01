@@ -44,25 +44,44 @@ are called stations.
   (802.11w). With WPA3 only, the hostapd way also sends "transition
   disable", so a device that joined once never falls back to WPA2 for this
   network again.
-- **Bands and channels.** 2.4 GHz channels 1 to 11 are allowed in the US;
-  5 GHz channels 36 to 165. The page knows the US rules only, because the
-  board's regulatory domain is `country US: DFS-FCC` (`iw reg get`).
+- **Bands and channels, and the country.** Each country has its own radio
+  rules: which channels may be used, how loud, and where the radio must
+  listen for radar first, and for how long. The US allows 2.4 GHz channels
+  1 to 11; most of Europe 1 to 13. wick keeps no list of countries. The
+  kernel holds the rules (its regulatory database), and the radio says, per
+  channel, what the country it follows allows (`iw phy`: "disabled", "no
+  IR", "radar detection", the power in dBm, and on newer iw "DFS CAC time",
+  the radar wait). `iw reg get` names that country (`country US: DFS-FCC`
+  on the board). The owner chooses the country ("Country", under Advanced
+  details); the hostapd way writes it (`country_code=`, with `ieee80211d=1`,
+  so devices hear it too). A channel the country does not allow is refused,
+  naming the country. The form offers every channel of the bands (2.4 GHz
+  1 to 13, 5 GHz 36 to 165); the radio's list decides. Some radios choose
+  their country themselves ("self-managed" in `iw reg get`, as the board's
+  Intel radio does): the page says so when the country chosen and the one
+  the radio follows differ, and checks channels against the one it follows.
 - **Width.** A 5 GHz channel can be 20, 40 or 80 MHz wide. 40 MHz pairs two
   channels (the HT40+ or HT40- flag says whether the partner is above or
   below); 80 MHz uses a fixed block of four (36-48, 52-64, 100-112, 116-128,
   132-144, 149-161), and the radio is told the block's centre channel
   (`vht_oper_centr_freq_seg0_idx`, and the same for 802.11ax "HE").
   Channel 165 has no partner and can only be 20 MHz wide.
-- **Radar (DFS).** Channels 52 to 144 share the air with radar. Before using
-  one, the radio must listen for at least 60 seconds (channel availability
-  check, 47 CFR §15.407(h)(2)(ii) in the US) and must leave if radar
-  appears. Only some radios can do this while
+- **Radar (DFS).** Channels 52 to 144 share the air with radar in the US
+  and Europe (the radio's list marks each one for its country). Before
+  using one, the radio must listen for at least 60 seconds (channel
+  availability check, 47 CFR §15.407(h)(2)(ii) in the US), and for ten
+  minutes on the weather radar channels 120 to 128 in Europe (ETSI EN 301
+  893, section 4.2.6); it must leave if radar appears. Where `iw phy`
+  prints "DFS CAC time" under a channel, the page, the ranking and the
+  plan's notice give that wait; where it does not (the board's iw), at
+  least 60 s. Only some radios can do this while
   they are an access point: the radio says so in `iw phy` ("radar detect
   widths" under its valid interface combinations). Both ways read the
   radio's rules there, and a radar channel is refused unless the radio can
   listen for radar at the chosen width; a channel the radio lists as
   disabled, or "no IR" (it may not start a network there), is refused too.
-  When the rules cannot be read, radar channels are refused. The hostapd
+  When the rules cannot be read, radar channels (52 to 144) are refused,
+  and so are 2.4 GHz channels 12 and 13, which not every country allows. The hostapd
   way turns radar listening on (`ieee80211h=1`, with `ieee80211d=1`) on a
   radar channel.
 - **The radio's abilities.** `iw phy` lists, per band, numbers that say
@@ -202,7 +221,8 @@ timing) from one file; wickd must write that file as root.
   to `iw dev` and `iw dev <radio> station dump` when the control socket
   cannot be used (on the board it belongs to root). The page says which
   source it used. It also reads `/etc/hostapd/<radio>.conf`, the radio's
-  rules (`iw phy`) and hostapd's version (`hostapd_cli -v`).
+  rules (`iw phy`), the country it follows (`iw reg get`) and hostapd's
+  version (`hostapd_cli -v`).
 - Its own numbers: how many devices may join, the time between name
   announcements and the wake-up interval for sleeping devices are this
   way's parameters (NetworkManager's hotspot cannot set them, so its form
@@ -238,7 +258,8 @@ password safely from here.
 - Needs: `nmcli` (`apt install network-manager`) and `iw`.
 - Uses the NetworkManager profile named `wick-ap-<radio>`.
 - Reads the profile's Wi-Fi fields (never the password) and `iw` for what
-  the radio is doing and the radio's rules (`iw phy`).
+  the radio is doing, the radio's rules (`iw phy`) and the country it
+  follows (`iw reg get`). It cannot change the country.
 - With WPA3 it requires protected management frames
   (`802-11-wireless-security.pmf 3`); with WPA2 the profile keeps its own
   value.
@@ -376,8 +397,10 @@ Default: 5 GHz.
 Which slice of the air to use. Pick one your neighbours use less. Channels
 marked "radar check" wait at least a minute before sending, and only work
 with a radio that can listen for radar as an access point; the radio's own
-rules (`iw phy`) decide, and a channel it cannot use is refused with a
-reason. Expert note: the 802.11 channel number, US rules.
+rules (`iw phy`) decide, for the country it follows, and a channel that
+country does not allow is refused, saying so. Expert note: the 802.11
+channel number; 2.4 GHz 1 to 13 and 5 GHz 36 to 165 are offered, each
+country allows some of them.
 
 Default: 36 (5 GHz) for a fresh copy; the board's adopted settings keep 149, as hostapd runs it.
 
@@ -563,6 +586,24 @@ the Wi-Fi. The cap covers the guest network too (same radio). Expert note:
 interface, `iw dev`, only when the radio's name could not be read).
 
 Default: as the radio decides (`auto`).
+
+### Country
+
+Under "Advanced details". The two letters of the country the router is in
+(ISO 3166-1 alpha-2: US, DE, JP), in either case; kept in capitals. Codes
+left for private use (AA, QM to QZ, XA to XZ, ZZ) are refused. Each
+country allows its own channels, power and radar waits; wick keeps no list
+of them, the radio reports them once it follows the country. So change the
+country on its own, keep it, and then choose a channel: a new country
+together with a new channel is refused, because the new country's channels
+are known only once the radio follows it. If the channel in use is not
+allowed in the new country, the access point does not start, and without
+Keep the old country comes back. The NetworkManager hotspot way cannot set
+it (NetworkManager has no such setting). Expert note: hostapd
+`country_code` with `ieee80211d=1`; the kernel's regulatory domain
+(`iw reg get`).
+
+Default: US (the board's adopted settings keep what its hostapd file says).
 
 ### Networks count from
 
@@ -879,6 +920,11 @@ a minute while the radio listens.
   https://www.kb.cert.org/vuls/id/723755
 - Linux 6.8, `net/mac80211/cfg.c` `ieee80211_set_tx_power` (a cap in whole
   dBm; the channel's limit still applies).
+- ETSI EN 301 893 (5 GHz RLAN), section 4.2.6 (DFS; a 10-minute channel
+  availability check on 5600 to 5650 MHz); the kernel's regulatory
+  database is where each country's rules live, read here only through what
+  the radio reports (`iw reg get`, `iw phy`). ISO 3166-1 (two-letter
+  country codes, and the ones left for private use).
 - 47 CFR §15.407 (US rules for 5 GHz devices; (h) dynamic frequency
   selection, with the 60-second channel availability check):
   https://www.ecfr.gov/current/title-47/chapter-I/subchapter-A/part-15/subpart-E/section-15.407

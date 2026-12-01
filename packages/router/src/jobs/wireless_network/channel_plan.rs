@@ -59,7 +59,7 @@
 use serde::{Deserialize, Serialize};
 use wick_core::{Parameter, Tuning};
 
-use super::{check_channel, check_radio, Band, Settings, BLOCKS_80, CHANNELS_2_4, CHANNELS_5, HT_40_MHZ, RADAR_CHANNELS};
+use super::{check_channel, check_radio, radar_wait_seconds, Band, Settings, BLOCKS_80, CHANNELS_2_4, CHANNELS_5, HT_40_MHZ};
 use crate::programs::iw::{channel_frequency, ChannelLoad, Neighbour, RadioRules, CHANNEL_MHZ};
 
 // ---------------------------------------------------------------------------
@@ -474,6 +474,10 @@ pub struct Candidate {
     pub noise_dbm: Option<i32>,
     /// Any part is shared with radar.
     pub radar: bool,
+    /// How long the radio listens before it sends on this block, in
+    /// seconds (the longest `DFS CAC time` of its parts, else
+    /// [`super::RADAR_LISTEN_SECONDS`]); only read when `radar`.
+    pub radar_wait_seconds: u32,
     /// The most power the rules allow on every part, in mBm.
     pub most_power_mbm: Option<i32>,
     /// How far below the band's strongest allowed power, width included, in mBm.
@@ -528,7 +532,8 @@ impl Air<'_> {
             overlapping,
             busy_per_mille: loads.iter().filter_map(|l| l.busy_per_mille()).max(),
             noise_dbm: loads.iter().filter_map(|l| l.noise_dbm).max(),
-            radar: five && parts.iter().any(|c| RADAR_CHANNELS.contains(c)),
+            radar: five && rules.iter().any(|rule| rule.radar),
+            radar_wait_seconds: radar_wait_seconds(Some(self.radio), block.band, block.channel, block.width),
             most_power_mbm,
             range_lost_mbm: short + SPREAD_PER_DOUBLING_MBM * i64::from(block.doublings()),
             settable: block.width <= WIDEST_SETTABLE_MHZ,
@@ -559,11 +564,11 @@ impl Air<'_> {
             five && block.width == 160
         };
         let at = Settings { band: block.band, channel: block.channel, width: block.width, ..Settings::default() };
-        let radio_allows = check_radio(&at, Some(self.radio)).is_empty();
+        let radio_allows = check_radio(&at, Some(self.radio), None).is_empty();
         let every_part = parts.iter().all(|&c| match self.radio.channel(c, five) {
             None => false,
             Some(rule) if rule.disabled => false,
-            Some(_) if five && RADAR_CHANNELS.contains(&c) => self.radio.radar_widths_mhz.contains(&block.width),
+            Some(rule) if rule.radar => self.radio.radar_widths_mhz.contains(&block.width),
             Some(rule) => !rule.no_ir,
         });
         job_allows && radio_allows && every_part && self.wide_enough(block)

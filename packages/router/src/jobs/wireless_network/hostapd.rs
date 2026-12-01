@@ -85,8 +85,9 @@ use wick_core::{
 };
 
 use super::{
-    air_looks, channel_check_step, check_alone, interface, is_radar, mobility_domain, notice, radio_rules, see_air, Band, Guest,
-    GuestSecurity, OnAir, Radius, RadiusSecret, Security, Seen, Settings, Ssid, WirelessNetwork, BLOCKS_80, WIDTHS_MHZ,
+    air_looks, channel_check_step, check_alone, check_country_change, interface, is_radar, mobility_domain, notice, radio_rules, see_air,
+    see_country, Band, Country, Guest, GuestSecurity, OnAir, Radius, RadiusSecret, Security, Seen, Settings, Ssid, WirelessNetwork,
+    BLOCKS_80, WIDTHS_MHZ,
 };
 use crate::net::{is_interface_name, parse_mac};
 use crate::programs::hostapd::{self as cli, Version, FIXED_SINCE, GUEST_BRIDGE, GUEST_SUFFIX};
@@ -106,6 +107,7 @@ pub const WAY: WayAbout = WayAbout {
         iw::READ_DEVICES,
         iw::READ_STATIONS,
         iw::READ_RADIOS,
+        iw::READ_REGULATORY,
         iw::READ_SURVEY,
         iw::READ_CHANNEL_LOAD,
         ip::READ_ADDRESSES,
@@ -270,6 +272,9 @@ pub struct RadioFacts {
     /// (`own_ip_addr`, the NAS-IP-Address; hostapd's default 127.0.0.1
     /// names nobody).
     pub bridge_addresses: Vec<IpAddr>,
+    /// The block is shared with radar under the country the radio follows
+    /// ([`is_radar`]), so hostapd must listen first (802.11h).
+    pub radar: bool,
 }
 
 impl RadioFacts {
@@ -277,6 +282,7 @@ impl RadioFacts {
         let abilities = seen.radio.as_ref().and_then(|r| r.abilities(settings.band == Band::Five)).cloned();
         RadioFacts {
             abilities,
+            radar: is_radar(seen.radio.as_ref(), settings.band, settings.channel, settings.width),
             address: facts.radio_address,
             address_mask: facts.address_mask,
             bridge_addresses: facts.bridge_addresses.clone(),
@@ -316,7 +322,7 @@ impl Way<WirelessNetwork> for Hostapd {
     }
 
     fn looks(&self, settings: &Settings, _own: &Own, seen: &Seen, _facts: &Facts) -> Vec<Look> {
-        let mut looks = vec![iw::devices(), iw::radios(), cli::version(), ip::addresses(), nft::ruleset()];
+        let mut looks = vec![iw::devices(), iw::radios(), iw::regulatory(), cli::version(), ip::addresses(), nft::ruleset()];
         if let Some(interface) = interface(settings, seen) {
             looks.push(cli::status(&interface));
             looks.push(cli::stations(&interface));
@@ -340,6 +346,7 @@ impl Way<WirelessNetwork> for Hostapd {
             return (seen, facts);
         };
         seen.radio = radio_rules(settings, &seen, answers.text(&iw::devices()), answers.text(&iw::radios()));
+        see_country(&mut seen, answers);
         let mine = radios.iter().find(|r| r.interface == interface);
         seen.power_mbm = mine.and_then(|r| r.power_mbm);
         facts.radio_address = mine.and_then(|r| r.address.as_deref()).and_then(parse_mac);
@@ -443,7 +450,8 @@ impl Way<WirelessNetwork> for Hostapd {
                 "The hostapd way needs the home bridge's name, like br-wick (\"bridge\" under \"way_settings\" in wireless-network.json).";
             return vec![Problem::general(says)];
         }
-        let mut problems = check_guest_parts(new, own, facts);
+        let mut problems = check_country_change(old, new);
+        problems.extend(check_guest_parts(new, own, facts));
         if new.fast_roaming && facts.radio_address.is_none() {
             problems.push(Problem::about(
                 "fast_roaming",
@@ -503,7 +511,7 @@ impl Way<WirelessNetwork> for Hostapd {
                     .run(write)
                     .run(Command::program("systemctl", &["restart", &service]))
                     .undo(Command::program("systemctl", &["restart", &service]))
-                    .notice(notice(old, new)),
+                    .notice(notice(old, new, seen.radio.as_ref())),
             );
         } else if !sending {
             steps.push(
@@ -749,7 +757,7 @@ fn radio_lines(s: &Settings, own: &Own, radio: &RadioFacts) -> Vec<String> {
         format!("country_code={}", s.country),
         "ieee80211d=1".into(),
     ];
-    if is_radar(s.band, s.channel) {
+    if radio.radar {
         // Listen for radar first, and leave the channel when it is heard
         // (DFS): hostapd does this only with 802.11h on, which needs 802.11d.
         lines.push("ieee80211h=1".into());
@@ -1035,7 +1043,7 @@ fn from_file(text: &str, interface: &str) -> (Settings, Own) {
         resist_key_reinstallation: get("wpa_disable_eapol_key_retries") == Some("1"),
         ..Own::default()
     };
-    s.country = get("country_code").unwrap_or("US").to_string();
+    s.country = get("country_code").and_then(|code| Country::parse(code).ok()).unwrap_or_default();
     s.name = Ssid::parse(get("ssid").unwrap_or_default()).unwrap_or_default();
     s.password = Passphrase::parse(get("wpa_passphrase").or_else(|| get("sae_password")).unwrap_or_default()).unwrap_or_default();
     s.band = if get("hw_mode") == Some("g") { Band::TwoPointFour } else { Band::Five };
@@ -1170,6 +1178,57 @@ mod tests {
             Some(Command::WriteFile { content, .. }) => content.clone(),
             _ => String::new(),
         }
+    }
+
+    /// The board with its radio set to Germany: `iw phy` and `iw reg get`
+    /// made up in iw's shape (fixtures README, synthetic), and the board's
+    /// hostapd file with `country_code=DE`.
+    fn in_germany() -> Concept {
+        let file = crate::programs::fixture("hostapd-wlp3s0.conf").replace("country_code=US", "country_code=DE");
+        adopted_with(&[
+            (iw::radios(), crate::programs::fixture("iw-phy-de.txt")),
+            (iw::regulatory(), crate::programs::fixture("iw-reg-de.txt")),
+            (Look::file("/etc/hostapd/wlp3s0.conf"), file),
+        ])
+    }
+
+    #[test]
+    fn a_radio_set_to_germany_offers_channel_13_and_waits_ten_minutes_on_weather_radar() {
+        let germany = in_germany();
+        let thirteen = propose(&germany, &[("band", "2.4"), ("channel", "13"), ("width", "20")]);
+        assert!(thirteen.is_ready(), "{:?}", thirteen.problems());
+        assert!(written_file(&thirteen).contains("country_code=DE\n"));
+        let weather = propose(&germany, &[("channel", "124"), ("width", "20")]);
+        assert!(weather.is_ready(), "{:?}", weather.problems());
+        let notice = weather.plan().steps[0].notice.clone().unwrap_or_default();
+        assert!(notice.contains("listens for 10 minutes (600 s) before it sends"), "{notice}");
+        assert!(written_file(&weather).contains("ieee80211h=1\n"));
+        let ordinary = propose(&germany, &[("channel", "100"), ("width", "20")]);
+        let notice = ordinary.plan().steps[0].notice.clone().unwrap_or_default();
+        assert!(notice.contains("listens for 60 s before it sends"), "the radio's own 60 s elsewhere: {notice}");
+        let refused = propose(&germany, &[("channel", "149"), ("width", "20")]);
+        let says: Vec<&str> = refused.problems().iter().map(|p| p.says.as_str()).collect();
+        assert_eq!(says, ["Channel 149 is not allowed under DE's rules (the radio's list, iw phy)."]);
+    }
+
+    #[test]
+    fn the_us_board_refuses_channel_12_saying_whose_rules_say_so() {
+        let proposal = propose(&adopted(), &[("band", "2.4"), ("channel", "12"), ("width", "20")]);
+        let says: Vec<&str> = proposal.problems().iter().map(|p| p.says.as_str()).collect();
+        assert_eq!(says, ["Channel 12 is not allowed under US's rules (the radio's list, iw phy)."]);
+    }
+
+    #[test]
+    fn the_country_changes_on_its_own_and_is_written_for_hostapd() {
+        let both = propose(&adopted(), &[("country", "de"), ("channel", "36")]);
+        assert!(both.problems().iter().any(|p| p.setting.as_deref() == Some("country") && p.says.contains("on its own")));
+        let alone = propose(&adopted(), &[("country", "de")]);
+        assert!(alone.is_ready(), "{:?}", alone.problems());
+        assert!(written_file(&alone).contains("country_code=DE\nieee80211d=1\n"));
+        let notice = alone.plan().steps[0].notice.clone().unwrap_or_default();
+        assert!(notice.contains("The radio follows DE's rules after the restart") && notice.contains("US comes back"), "{notice}");
+        let wrong = propose(&adopted(), &[("country", "X1")]);
+        assert!(wrong.problems().iter().any(|p| p.says.contains("is not a country code")));
     }
 
     #[test]
@@ -1371,7 +1430,7 @@ mod tests {
     fn a_channel_the_radio_lists_as_disabled_is_refused() {
         let radio = radar_ready_radio().replace("5180.0 MHz [36] (24.0 dBm)", "5180.0 MHz [36] (disabled)");
         let proposal = propose(&adopted_with(&[(iw::radios(), radio)]), &[("channel", "36")]);
-        assert!(proposal.problems().iter().any(|p| p.says.contains("may not use channel 36")));
+        assert!(proposal.problems().iter().any(|p| p.says == "Channel 36 is not allowed under US's rules (the radio's list, iw phy)."));
     }
 
     #[test]

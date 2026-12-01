@@ -396,3 +396,11 @@ The basic networking words the course for young learners uses, each explained in
 | **heat sensor** | thermal zone (`/sys/class/thermal/thermal_zone*`) | A sensor that says how warm a part of the board is, in thousandths of a degree Celsius. |
 | **little light** | LED class device (`/sys/class/leds`) | A board's small lamp (power, activity), with what makes it light up (its trigger). |
 | **temperature** (a reading) | `Reading::MilliCelsius` | A number's unit when it is a temperature: thousandths of a degree Celsius, as Linux counts, shown as "48.3 °C". |
+
+## Words added by the wifi builder (wave 1, 2026-12-01)
+
+| Word | Expert term | Meaning |
+|---|---|---|
+| **country** (the Wi-Fi's) | regulatory domain, ISO 3166-1 alpha-2 (`country_code`) | The country whose radio rules apply where the router stands: which channels, how loud, where to listen for radar and for how long. wick keeps no list: the radio reports them for the country it follows (`iw phy`, `iw reg get`). |
+| **radar wait** | DFS channel availability check (CAC) | How long a radio listens on a radar channel before it may send: at least 60 s, ten minutes on some channels in some countries; `iw phy` prints it as "DFS CAC time" where it can. |
+| **self-managed radio** | self-managed regulatory (`iw reg get`: `phy#0 (self-managed)`) | A radio whose own firmware or driver decides its country; a country asked from outside may not change it. |
