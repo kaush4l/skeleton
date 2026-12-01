@@ -335,11 +335,19 @@ pub struct FromWickd {
     /// What wickd does once the job's plan is kept, besides saving its
     /// settings.
     pub after_keep: AfterKeep,
+    /// Which of the job's rules work only while the router's guard (the
+    /// job whose `at_restart` is [`AtRestart::Guard`]) runs on the
+    /// machine, in a few words ("rules that match mark road 1 to 7"), or
+    /// `None`. While the guard's table is not loaded, the job's page and
+    /// its plans say these rules do nothing yet, with a link to turn the
+    /// guard on (round-3 judging UI3-03).
+    pub needs_guard: Option<&'static str>,
 }
 
 impl FromWickd {
     /// Nothing more than the lifecycle: what most jobs ask.
-    pub const NOTHING: FromWickd = FromWickd { at_restart: AtRestart::Kept, card: None, after_keep: AfterKeep::SaveSettings };
+    pub const NOTHING: FromWickd =
+        FromWickd { at_restart: AtRestart::Kept, card: None, after_keep: AfterKeep::SaveSettings, needs_guard: None };
 }
 
 /// What a restart does to a job's work. Read by `wickd apply-kept`

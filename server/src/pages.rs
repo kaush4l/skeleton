@@ -615,16 +615,23 @@ async fn job_page(req: HttpRequest, wick: web::Data<Wick>, job: web::Path<String
 }
 
 /// The "does nothing yet" card for the gatekeeper's own page and plans,
-/// when its table is not running on the machine: rules saved meanwhile
-/// block, mark and log nothing (docs/judging UI3-03). The fact is the
-/// machine's (`boot::guard_on_machine`), read only for the guard's job.
-/// `turn_on` goes where it is turned on.
+/// and for every job whose declaration says some of its rules need the
+/// gatekeeper's table (`FromWickd::needs_guard`), when that table is not
+/// running on the machine: rules saved meanwhile block, mark and log
+/// nothing (docs/judging UI3-03). The fact is the machine's
+/// (`boot::guard_on_machine`), read only for those jobs. `turn_on` goes
+/// where the guard is turned on on its own page; another job's card links
+/// to the guard's settings.
 fn guard_not_running(life: &Lifecycle, job: &str, turn_on: Action) -> Option<Node<Action>> {
-    if !life.is_the_guard(job) || crate::boot::guard_on_machine(life) != Ok(false) {
+    let own = life.is_the_guard(job);
+    let which = if own { "the rules saved here" } else { life.concept(job)?.about().wickd.needs_guard? };
+    if crate::boot::guard_on_machine(life) != Ok(false) {
         return None;
     }
-    let title = life.concept(job)?.about().title;
-    Some(does_nothing_yet(title, turn_on))
+    let guard = life.guard_job()?;
+    let title = life.concept(guard)?.about().title;
+    let turn_on = if own { turn_on } else { Action::OpenSection { job: guard.to_string(), section: SETTINGS_ANCHOR.into() } };
+    Some(does_nothing_yet(title, which, turn_on))
 }
 
 /// Add a line another page suggested (`?add=<setting>&line=<line>`, from
@@ -877,7 +884,10 @@ async fn plan_page(req: HttpRequest, wick: web::Data<Wick>, plan: web::Path<Stri
                     screen = under_title(screen, handover_card(&from, to, &proposal.plan().steps));
                 }
             }
-            if proposal.plan().is_empty() {
+            // The guard's own plan says it only when it runs nothing (turning
+            // the guard on is a plan that runs); another job's rules wait
+            // for the guard whatever their plan runs.
+            if proposal.plan().is_empty() || !life.is_the_guard(&job) {
                 let turn_on = Action::OpenSection { job: job.clone(), section: SETTINGS_ANCHOR.into() };
                 if let Some(card) = guard_not_running(&life, &job, turn_on) {
                     screen = under_title(screen, card);
@@ -1811,7 +1821,14 @@ mod tests {
         let guard = t.life.guard_job().unwrap_or_else(|| unreachable!());
         let card = guard_not_running(&t.life, guard, Action::open(guard)).map(|c| c.labels().join("|"));
         assert!(card.as_deref().is_some_and(|c| c.contains("does nothing yet") && c.contains("not running on the machine")), "{card:?}");
-        assert!(guard_not_running(&t.life, "devices", Action::open("devices")).is_none(), "only the guard's own rules wait for it");
+        assert!(guard_not_running(&t.life, "devices", Action::open("devices")).is_none(), "a job that needs no guard says nothing");
+        let road = guard_not_running(&t.life, "road-rules", Action::open("road-rules")).map(|c| c.labels().join("|"));
+        assert!(
+            road.as_deref().is_some_and(|c| c.contains("rules that match mark road 1 to 7") && c.contains("Turn Gatekeeper on")),
+            "{road:?}"
+        );
+        let link = guard_not_running(&t.life, "road-rules", Action::open("road-rules")).map(|c| format!("{c:?}")).unwrap_or_default();
+        assert!(link.contains("job: \"gatekeeper\""), "another job's card links to the gatekeeper's settings: {link}");
     }
 
     /// Every job whose form offers Way on the simulated board: moving it

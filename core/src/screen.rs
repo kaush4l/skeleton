@@ -201,15 +201,17 @@ pub fn approval_banner(plan_id: &str, concept_title: &str, who: &str) -> Node<Ac
 /// A card for settings that are saved but do nothing yet, because a switch
 /// they depend on is off on the machine: the gatekeeper's rules (a country
 /// block, a kill switch, a forward rule) while its table is not running
-/// (docs/judging UI3-03). `switch_title` names what must run; `turn_on`
+/// (docs/judging UI3-03), and another job's rules that need that table
+/// (`FromWickd::needs_guard`), named by `which_rules`. `switch_title`
+/// names what must run; `turn_on`
 /// goes where it is turned on (the settings form below, on the job's own
 /// page; the job's page, from a plan). Shown under a plan's title and
 /// above the page of the job whose rules wait.
-pub fn does_nothing_yet(switch_title: &str, turn_on: Action) -> Node<Action> {
+pub fn does_nothing_yet(switch_title: &str, which_rules: &str, turn_on: Action) -> Node<Action> {
     Node::card(vec![
         Node::row(vec![
             Node::badge("does nothing yet", Status::Warning),
-            Node::body(format!("{switch_title} is not running on the machine, so the rules saved here do nothing until it runs.")),
+            Node::body(format!("{switch_title} is not running on the machine, so {which_rules} do nothing until it runs.")),
         ]),
         Node::muted(
             "Saving keeps them, and they start working the moment it is on. Until then nothing is blocked, marked or logged by them.",
@@ -982,7 +984,7 @@ mod tests {
 
     #[test]
     fn rules_saved_while_their_switch_is_off_say_they_do_nothing_yet() {
-        let shown = text(&does_nothing_yet("Gatekeeper", Action::open("gatekeeper")));
+        let shown = text(&does_nothing_yet("Gatekeeper", "the rules saved here", Action::open("gatekeeper")));
         assert!(shown.contains("does nothing yet") && shown.contains("Gatekeeper is not running on the machine"));
         assert!(shown.contains("Turn Gatekeeper on"));
     }

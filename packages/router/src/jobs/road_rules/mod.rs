@@ -63,6 +63,8 @@ pub const ABOUT: wick_core::About = wick_core::About {
     source: file!(),
     wickd: wick_core::FromWickd {
         at_restart: wick_core::AtRestart::PlannedAgain { why: "ip rules live in the kernel", watched: false },
+        // The gatekeeper's marks chain sets the road marks these rules match.
+        needs_guard: Some("rules that match mark road 1 to 7 (the gatekeeper marks that traffic)"),
         ..wick_core::FromWickd::NOTHING
     },
 };
