@@ -2512,6 +2512,28 @@ mod tests {
         assert!(rules_for("nav.tools").contains("overflow: visible"), "the tools never scroll");
     }
 
+    /// UX-29, UX-30: the bar's title is as wide as its words (24 characters
+    /// at most), never boxed to the brand's width; it takes over as the
+    /// large title leaves; the bar is one row from 1024 px; and whatever
+    /// sticks stops 16 px under the bar's end at every width.
+    #[test]
+    fn the_bars_title_is_whole_and_nothing_sticks_under_the_bar() {
+        let title = rules_for("header.top .page-title");
+        assert!(!title.contains("contain: inline-size"), "the title is not boxed to the brand: {title}");
+        assert!(title.contains("max-width: min(24ch,calc(100% - 38px))"), "{title}");
+        assert!(rules_for("main h1").contains("view-timeline: --page-title block"));
+        assert!(title.contains("animation-timeline: --page-title"), "{title}");
+        let root = rules_for(":root");
+        for (bottom, top) in [("53px", "12px"), ("102px", "118px"), ("72px", "88px")] {
+            assert!(root.contains(&format!("--bar-bottom: {bottom}")), "{root}");
+            assert!(root.contains(&format!("--sticky-top: {top}")), "{root}");
+        }
+        let bar = rules_for("header.top");
+        assert!(bar.contains("grid-template-areas: \"brand modes tools account\""), "{bar}");
+        assert!(!minify(STYLE).contains("@media (min-width: 1440px){:root{--content: 1240px}header.top"), "one row from 1024, not 1440");
+        assert!(minify(STYLE).contains("@media (max-width: 719px),(min-width: 1024px){.modes .badge .short"), "a mode is a word from 1024");
+    }
+
     /// UX-6: no card, menu card or banner blurs what is behind it (there is
     /// nothing behind them to bend); a banner is glass only while it sticks.
     #[test]

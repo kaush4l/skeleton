@@ -109,8 +109,10 @@
   --chip-height: 36px;
   /* The phone bar's row of mode badges, which scrolls away above it. */
   --modes-row: 32px;
-  /* Where sticky things stop under the top bar. */
+  /* Where the top bar ends once scrolled, and where sticky things stop
+     under it: 16 px lower (UX-30). */
   --bar-h: 0px;
+  --bar-bottom: 53px;
   --sticky-top: 12px;
   --gutter: 14px;
 }
@@ -317,11 +319,11 @@ header.top::before { background: var(--bar-rim) }
 
 .modes { grid-area: modes; display: flex; flex-wrap: wrap; gap: 6px }
 .modes .badge { white-space: normal }
-/* Where the bar is short of room (a phone; the one-row bar of a wide
-   screen) a mode badge is its dot and one word; its sentence stays for
-   screen readers, and in its title. */
+/* Where the bar is short of room (a phone; the one-row bar from 1024 px)
+   a mode badge is its dot and one word; its sentence stays for screen
+   readers, and in its title. */
 .badge .short { display: none }
-@media (max-width: 719px), (min-width: 1440px) {
+@media (max-width: 719px), (min-width: 1024px) {
   .modes .badge .short { display: inline }
   .modes .badge .long { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap }
 }
@@ -346,9 +348,9 @@ header.top::before { background: var(--bar-rim) }
     radial-gradient(circle, currentColor 0 2.2px, transparent 2.6px) 8px 5.5px / 6px 6px no-repeat;
 }
 .display-tab:has(+ form.prefs:popover-open) { background: rgb(var(--accent-rgb) / .14); color: var(--accent) }
-/* Below a laptop's width the button is its sign alone (the tools need the
-   room); its words stay for screen readers. */
-@media (max-width: 1023px) {
+/* Below 1280 px the button is its sign alone (the tools and the page's
+   title need the room); its words stay for screen readers. */
+@media (max-width: 1279px) {
   .display-tab { width: var(--btn-height); padding: 0 }
   .display-tab > span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap }
 }
@@ -478,10 +480,12 @@ nav.tools .sign-menu { --sign: linear-gradient(#000 0 0) 3.5px 3.5px / 7.5px 7.5
 header.top .page-title {
   grid-area: brand;
   align-self: center;
-  justify-self: stretch;
-  /* It takes the brand's room, never widens it. */
-  contain: inline-size;
+  /* As wide as its words, up to 24 characters, then an ellipsis; never
+     wider than the brand's cell, which is half of what the tools leave
+     (UX-29). */
+  justify-self: start;
   min-width: 0;
+  max-width: min(24ch, calc(100% - 38px));
   margin-left: 38px;
   overflow: hidden;
   white-space: nowrap;
@@ -497,6 +501,15 @@ header.top .page-title {
 @supports (animation-timeline: scroll()) {
   header.top .page-title { animation: bar-title-in linear both; animation-timeline: scroll(root); animation-range: 80px 140px }
   header.top .brand .name { animation: bar-name-out linear both; animation-timeline: scroll(root); animation-range: 60px 110px }
+}
+/* Where the browser can follow the large title itself, the hand-over
+   follows it: the bar's title is whole by the time half the large one is
+   under the bar, so at no moment are both faint (UX-29). */
+@supports (timeline-scope: --a) {
+  body { timeline-scope: --page-title }
+  main h1 { view-timeline: --page-title block; view-timeline-inset: var(--bar-bottom) 0 }
+  header.top .page-title { animation-timeline: --page-title; animation-range: exit 0% exit 50% }
+  header.top .brand .name { animation-timeline: --page-title; animation-range: exit 0% exit 40% }
 }
 @keyframes edge-in { to { opacity: 1 } }
 @keyframes bar-title-in { from { opacity: 0; visibility: hidden } to { opacity: 1; visibility: visible } }
@@ -1558,7 +1571,9 @@ meter, progress { width: 100%; height: 8px; border-radius: 999px; accent-color: 
 }
 
 @media (min-width: 720px) {
-  :root { --gutter: 24px; --bar-h: 76px; --sticky-top: 88px }
+  /* The bar is two rows here (92 px from 10 px down): sticky things stop
+     16 px under it (UX-30). */
+  :root { --gutter: 24px; --bar-h: 92px; --bar-bottom: 102px; --sticky-top: 118px }
   body { padding-bottom: 0 }
   /* A floating bar: 10 px from the window all round, its ends on the
      cards' edges (13 px in, plus its 1 px edge). */
@@ -1568,7 +1583,10 @@ meter, progress { width: 100%; height: 8px; border-radius: 999px; accent-color: 
     width: min(calc(100% - 20px), calc(var(--content) + 28px));
     max-width: none;
     margin: 10px auto 0;
-    grid-template-columns: auto minmax(0, 1fr) auto;
+    /* The brand (or the page's title) takes what the tools and the
+       account leave: where room is short the title comes first. From
+       1024 px, with room to spare, the tools stand in the middle. */
+    grid-template-columns: minmax(0, 1fr) auto auto;
     grid-template-areas: "brand tools account" "modes modes modes";
     padding: 8px 13px;
     padding-inline: 13px;
@@ -1579,10 +1597,9 @@ meter, progress { width: 100%; height: 8px; border-radius: 999px; accent-color: 
     view-transition-name: wick-bar;
   }
   .modes .badge { white-space: nowrap }
-  /* Where five tools barely fit, the mark stands for the name (still read
-     out) and the tools are a little tighter. */
-  @media (max-width: 799px) { .brand { font-size: 0; gap: 0 } }
-  @media (max-width: 1023px) { nav.tools :is(a, .menu-tab) { padding-inline: 9px; font-size: var(--small); letter-spacing: var(--small-tracking) } }
+  /* Where five tools barely fit, they and the bar's gaps are a little
+     tighter. */
+  @media (max-width: 1023px) { header.top { column-gap: 10px } nav.tools :is(a, .menu-tab) { padding-inline: 9px; font-size: var(--small); letter-spacing: var(--small-tracking) } }
   /* Content scrolling up fades out above the floating bar. */
   /* It appears only as content scrolls under the bar (a fade driven by
      the scroll); at rest, and where a browser cannot drive it, it is not
@@ -1665,10 +1682,15 @@ meter, progress { width: 100%; height: 8px; border-radius: 999px; accent-color: 
   nav.tools .menu-tab { display: none }
 }
 
+/* From 1024 px the bar is one row, 62 px (UX-30): the modes are a word
+   each and sit before the tools. */
+@media (min-width: 1024px) {
+  :root { --bar-h: 62px; --bar-bottom: 72px; --sticky-top: 88px }
+  header.top { grid-template-columns: minmax(0, 1fr) auto auto minmax(max-content, 1fr); grid-template-areas: "brand modes tools account" }
+  .modes { flex-wrap: nowrap }
+}
 @media (min-width: 1440px) {
   :root { --content: 1240px }
-  header.top { grid-template-columns: auto auto minmax(0, 1fr) auto; grid-template-areas: "brand modes tools account" }
-  .modes { flex-wrap: nowrap }
 }
 
 /* Corners: continuous where the browser can draw them (a squircle's
