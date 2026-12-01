@@ -49,7 +49,7 @@ use wick_core::{Allow, Answer, Answers, Change, Command, Look, Need, Plan, Probl
 
 use super::nm_bridge::{self, NmBridge, Own};
 use super::{HomeNetwork, Seen, Settings};
-use crate::programs::{dnsmasq, hostapd, ip, iw, nft, nmcli};
+use crate::programs::{self, nmcli};
 
 /// NetworkManager's IPv4 method for a plain routed bridge.
 pub const MANUAL: &str = "manual";
@@ -60,42 +60,13 @@ const FORWARDING_NOW: &str = "/proc/sys/net/ipv4/ip_forward";
 /// The drop-in that keeps forwarding on at every boot.
 const FORWARDING_DROP_IN: &str = "/etc/sysctl.d/90-wick-home-routed.conf";
 
-pub const WAY: WayAbout = WayAbout {
-    job: "home-network",
-    id: "nm-routed",
-    title: "NetworkManager bridges, routed (wick lends and shares)",
-    trade_off: "The main home network is a plain routed bridge, so doors, the DMZ, one-to-one addresses and tunnels to home devices work, and wick's own pool and table do what NetworkManager did; it needs both of them running first, names wait for the pool's next plan, and Name lookup's own settings do not reach this bridge until Name lookup has a way for it.",
-    reads: &[
-        nmcli::READ_HOME,
-        nmcli::READ_LIST,
-        nmcli::READ_VLAN,
-        nmcli::READ_PARENT,
-        nmcli::READ_DEVICE_LIST,
-        ip::READ_ADDRESSES,
-        ip::READ_ROUTES_V4,
-        iw::READ_DEVICES,
-        dnsmasq::READ_FIXED_ADDRESSES,
-        dnsmasq::READ_OLD_FIXED_ADDRESSES,
-        dnsmasq::READ_OWN_FIXED_ADDRESSES,
-        dnsmasq::READ_POOL_UNIT,
-        dnsmasq::READ_IPV6_DROP_IN,
-        nft::READ_RULESET,
-        Allow::File { path: FORWARDING_NOW },
-    ],
-    changes: &[
-        nmcli::SET_HOME_METHOD,
-        Change::high(
-            Allow::Program { program: "nmcli", args: &["connection", "modify", "*", "ipv4.addresses", "?", "bridge.stp", "*"] },
-            "changes the router's home address or loop protection: every device must ask for a new address",
-        ),
-        nmcli::BRING_UP,
-        hostapd::RESTART,
-        dnsmasq::RESTART_POOL_UNIT,
-        nmcli::ADD_NETWORK,
-        nmcli::CHANGE_NETWORK,
-        nmcli::REMOVE_NETWORK,
-        nmcli::ADD_VLAN,
-        nmcli::REMOVE_VLAN,
+/// The shared way's reads, and whether Linux forwards now.
+const READS: [Allow; nm_bridge::READS.len() + 1] = programs::join(&[nm_bridge::READS, &[Allow::File { path: FORWARDING_NOW }]]);
+
+/// The shared way's changes, and forwarding turned on now and at boot.
+const CHANGES: [Change; nm_bridge::CHANGES.len() + 2] = programs::join(&[
+    nm_bridge::CHANGES,
+    &[
         Change::high(
             Allow::File { path: FORWARDING_DROP_IN },
             "keeps the router passing traffic between the home network and the uplink at every boot",
@@ -105,6 +76,15 @@ pub const WAY: WayAbout = WayAbout {
             "turns passing traffic between the home network and the uplink on now (off cuts the home off the internet)",
         ),
     ],
+]);
+
+pub const WAY: WayAbout = WayAbout {
+    job: "home-network",
+    id: "nm-routed",
+    title: "NetworkManager bridges, routed (wick lends and shares)",
+    trade_off: "The main home network is a plain routed bridge, so doors, the DMZ, one-to-one addresses and tunnels to home devices work, and wick's own pool and table do what NetworkManager did; it needs both of them running first, names wait for the pool's next plan, and Name lookup's own settings do not reach this bridge until Name lookup has a way for it.",
+    reads: &READS,
+    changes: &CHANGES,
     needs: &[Need { thing: Thing::Program("nmcli"), why: "drives NetworkManager, which runs the bridges", install: "apt install network-manager" }],
     source: file!(),
 };
@@ -225,6 +205,7 @@ mod tests {
     use super::*;
     use crate::concept::Concept;
     use crate::machine::Machine;
+    use crate::programs::{dnsmasq, nft};
     use crate::simulated::Simulated;
     use wick_core::{Impact, Proposal};
 

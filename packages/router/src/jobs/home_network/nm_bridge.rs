@@ -62,7 +62,7 @@
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
-use wick_core::{Answer, Answers, Change, Command, Look, Need, Plan, Problem, Step, Thing, Way, WayAbout};
+use wick_core::{Allow, Answer, Answers, Change, Command, Look, Need, Plan, Problem, Step, Thing, Way, WayAbout};
 
 use super::{CablePort, HomeNetwork, HomeNetworkName, Joins, Member, Network, NetworkSeen, Seen, Settings, Vlan, VlanId, VlanSeen};
 use crate::address_plan::{self, Prefix};
@@ -73,49 +73,52 @@ use crate::programs::{dnsmasq, hostapd, ip, iw, nft, nmcli, systemctl};
 /// The profile the board's home network uses, when the settings name none.
 const DEFAULT_PROFILE: &str = nmcli::HOME_PROFILE;
 
+/// What both NetworkManager ways read; the routed way adds whether Linux
+/// forwards (ARCH-18: named once). The address pool's fixed-address files
+/// and its unit's state are read only, so a new address never strands a
+/// fixed address and a rebuilt bridge gets its pool back (A23: jobs meet on
+/// the machine, never in each other's settings).
+pub const READS: &[Allow] = &[
+    nmcli::READ_HOME,
+    nmcli::READ_LIST,
+    nmcli::READ_VLAN,
+    nmcli::READ_PARENT,
+    nmcli::READ_DEVICE_LIST,
+    ip::READ_ADDRESSES,
+    ip::READ_ROUTES_V4,
+    iw::READ_DEVICES,
+    dnsmasq::READ_FIXED_ADDRESSES,
+    dnsmasq::READ_OLD_FIXED_ADDRESSES,
+    dnsmasq::READ_OWN_FIXED_ADDRESSES,
+    dnsmasq::READ_POOL_UNIT,
+    dnsmasq::READ_IPV6_DROP_IN,
+    nft::READ_RULESET,
+];
+
+/// What both NetworkManager ways change; the routed way adds forwarding.
+pub const CHANGES: &[Change] = &[
+    nmcli::SET_HOME_METHOD,
+    Change::high(
+        Allow::Program { program: "nmcli", args: &["connection", "modify", "*", "ipv4.addresses", "?", "bridge.stp", "*"] },
+        "changes the router's home address or loop protection: every device must ask for a new address",
+    ),
+    nmcli::BRING_UP,
+    hostapd::RESTART,
+    dnsmasq::RESTART_POOL_UNIT,
+    nmcli::ADD_NETWORK,
+    nmcli::CHANGE_NETWORK,
+    nmcli::REMOVE_NETWORK,
+    nmcli::ADD_VLAN,
+    nmcli::REMOVE_VLAN,
+];
+
 pub const WAY: WayAbout = WayAbout {
     job: "home-network",
     id: "nm-bridge",
     title: "NetworkManager bridges, shared mode",
     trade_off: "One setting gives each network its bridge, address pool, local names and a share of the uplink, with nothing extra to install, and VLAN ports are NetworkManager profiles too; NetworkManager chooses dnsmasq's options and its own NAT rules, and every change to a network brings its whole bridge down and up (its devices drop for a few seconds).",
-    // The address pool's fixed-address files and its unit's state are read
-    // only, so a new address never strands a fixed address and a rebuilt
-    // bridge gets its pool back (A23: jobs meet on the machine, never in
-    // each other's settings).
-    reads: &[
-        nmcli::READ_HOME,
-        nmcli::READ_LIST,
-        nmcli::READ_VLAN,
-        nmcli::READ_PARENT,
-        nmcli::READ_DEVICE_LIST,
-        ip::READ_ADDRESSES,
-        ip::READ_ROUTES_V4,
-        iw::READ_DEVICES,
-        dnsmasq::READ_FIXED_ADDRESSES,
-        dnsmasq::READ_OLD_FIXED_ADDRESSES,
-        dnsmasq::READ_OWN_FIXED_ADDRESSES,
-        dnsmasq::READ_POOL_UNIT,
-        dnsmasq::READ_IPV6_DROP_IN,
-        nft::READ_RULESET,
-    ],
-    changes: &[
-        nmcli::SET_HOME_METHOD,
-        Change::high(
-            wick_core::Allow::Program {
-                program: "nmcli",
-                args: &["connection", "modify", "*", "ipv4.addresses", "?", "bridge.stp", "*"],
-            },
-            "changes the router's home address or loop protection: every device must ask for a new address",
-        ),
-        nmcli::BRING_UP,
-        hostapd::RESTART,
-        dnsmasq::RESTART_POOL_UNIT,
-        nmcli::ADD_NETWORK,
-        nmcli::CHANGE_NETWORK,
-        nmcli::REMOVE_NETWORK,
-        nmcli::ADD_VLAN,
-        nmcli::REMOVE_VLAN,
-    ],
+    reads: READS,
+    changes: CHANGES,
     needs: &[Need { thing: Thing::Program("nmcli"), why: "drives NetworkManager, which runs the bridges", install: "apt install network-manager" }],
     source: file!(),
 };
