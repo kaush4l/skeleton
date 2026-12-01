@@ -30,7 +30,8 @@
 
 use std::collections::BTreeMap;
 
-use wick_core::{Allow, Answer, Answers, Change, Command, Look, Need, Plan, Problem, Step, Thing, Way, WayAbout};
+use serde::Deserialize;
+use wick_core::{Allow, Answer, Answers, Change, Command, Look, Need, Plan, Problem, Step, Thing, Verdict, Way, WayAbout};
 
 use super::{cost, Hop, LoadBalancing, Seen, Settings, SharedRoad, UplinkNow, CHECK_SECONDS, SHARED_COST};
 use crate::jobs::health_checks;
@@ -127,8 +128,8 @@ impl Way<LoadBalancing> for RouteMetric {
         let mut facts = Facts::default();
         let devices = answers.text(&nmcli::device_list()).map(nmcli::parse_device_list).unwrap_or_default();
         let health = match answers.get(&Look::file(health_checks::STATE)) {
-            Some(Answer::Text(text)) => match health_checks::read_state(text) {
-                Ok(state) => state.checks,
+            Some(Answer::Text(text)) => match read_verdicts(text) {
+                Ok(checks) => checks,
                 Err(why) => {
                     seen.notes.push(why);
                     Vec::new()
@@ -206,8 +207,17 @@ impl Way<LoadBalancing> for RouteMetric {
         (Settings { uplinks: road.hops.iter().filter_map(member).collect(), share: true, ..Settings::default() }, ())
     }
 
-    fn check(&self, _old: &Settings, new: &Settings, _own: &(), _seen: &Seen, facts: &Facts) -> Vec<Problem> {
+    fn check(&self, _old: &Settings, new: &Settings, _own: &(), seen: &Seen, facts: &Facts) -> Vec<Problem> {
         let mut problems = Vec::new();
+        // Sharing may change the multipath hash setting; without its value
+        // now, an undo could not put it back exactly (round-2 judging,
+        // CD-08), so sharing waits until it can be read, as costs do.
+        if new.share && seen.hash_policy.is_none() {
+            problems.push(Problem::about(
+                "share",
+                format!("The multipath hash setting ({HASH_POLICY}) could not be read, so a change to the shared road could not be undone exactly."),
+            ));
+        }
         for member in &new.uplinks {
             match facts.profiles.get(member.interface.as_str()) {
                 None => problems.push(Problem::about(
@@ -257,13 +267,42 @@ impl Way<LoadBalancing> for RouteMetric {
     }
 }
 
+/// The part of the health checks' results file this way reads: each
+/// check's name, the uplink it is bound to, and its verdict as core's typed
+/// [`Verdict`]. The jobs meet on the machine (architecture A23): the file is
+/// what the health tick left there, not the health checks' settings.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct BoundCheck {
+    pub name: String,
+    pub via: Option<String>,
+    pub verdict: Verdict,
+}
+
+#[derive(Deserialize)]
+struct ResultsFile {
+    format: String,
+    version: u32,
+    checks: Vec<BoundCheck>,
+}
+
+/// Read the results file. A verdict that is not `up`, `down` or `unknown`
+/// makes the whole file unreadable, so a typo can never count as "up".
+pub fn read_verdicts(text: &str) -> Result<Vec<BoundCheck>, String> {
+    let file: ResultsFile =
+        serde_json::from_str(text).map_err(|e| format!("The health checks' results file {} cannot be read: {e}.", health_checks::STATE))?;
+    if file.format != "wick-health" || file.version != 1 {
+        return Err(format!("{} is not a version 1 \"wick-health\" file.", health_checks::STATE));
+    }
+    Ok(file.checks)
+}
+
 /// The health checks bound to this uplink (`via <interface>`), from the
 /// results file; `None` when no check is bound to it.
-fn upstream_of(checks: &[health_checks::CheckState], interface: &str) -> Option<super::Upstream> {
-    let bound: Vec<&health_checks::CheckState> = checks.iter().filter(|c| c.via.as_deref() == Some(interface)).collect();
+fn upstream_of(checks: &[BoundCheck], interface: &str) -> Option<super::Upstream> {
+    let bound: Vec<&BoundCheck> = checks.iter().filter(|c| c.via.as_deref() == Some(interface)).collect();
     (!bound.is_empty()).then(|| super::Upstream {
         checks: bound.iter().map(|c| c.name.clone()).collect(),
-        verdicts: bound.iter().map(|c| c.verdict.clone()).collect(),
+        verdicts: bound.iter().map(|c| c.verdict).collect(),
     })
 }
 
@@ -435,6 +474,12 @@ mod tests {
     }
 
     fn two_uplinks_with_health(shared: bool, health: Option<String>) -> Concept {
+        two_uplinks_on(shared, health, true)
+    }
+
+    /// Two uplinks (synthetic), with the health results file given, and the
+    /// multipath hash setting readable or not.
+    fn two_uplinks_on(shared: bool, health: Option<String>, hash_readable: bool) -> Concept {
         let devices = "wlx020000000a90:wifi:connected:guest-a9000\nend0:ethernet:connected:wired-uplink\nwlp3s0:wifi:unmanaged:\n";
         let mut routes = String::from(
             r#"[{"dst":"default","gateway":"192.168.8.1","dev":"wlx020000000a90","protocol":"dhcp","metric":100,"flags":[]},{"dst":"default","gateway":"198.51.100.1","dev":"end0","protocol":"dhcp","metric":101,"flags":[]}"#,
@@ -448,6 +493,7 @@ mod tests {
             _ if look == &ip::routes_v4() => Answer::Text(routes.clone()),
             _ if look == &nmcli::show(nmcli::METRIC_FIELDS, "wired-uplink") => Answer::Text("ipv4.route-metric:-1\n".into()),
             _ if look == &Look::file(health_checks::STATE) => health.clone().map_or(Answer::NoSuchFile, Answer::Text),
+            _ if look == &Look::file(HASH_POLICY) && !hash_readable => Answer::Failed("Permission denied".into()),
             _ => Simulated::new().look(way, look),
         };
         let mut concept = super::super::concept();
@@ -472,6 +518,26 @@ mod tests {
         let commands: Vec<String> =
             propose(&healthy, &[("uplinks", "wlx020000000a90\nend0")]).plan().steps.iter().flat_map(|s| shown(&s.commands)).collect();
         assert!(commands.contains(&"nmcli connection modify wired-uplink ipv4.route-metric 200".to_string()), "the owner's order stands");
+    }
+
+    #[test]
+    fn a_misspelt_verdict_in_the_results_file_is_an_error_and_never_counts_as_up() {
+        let concept = two_uplinks_with_health(false, Some(health_file("dwon")));
+        let page = concept.page().labels().join("\n");
+        assert!(page.contains("cannot be read"), "{page}");
+        assert!(read_verdicts(&health_file("dwon")).is_err());
+        let read = read_verdicts(&health_file("down")).unwrap_or_default();
+        assert_eq!(read.iter().map(|c| c.verdict).collect::<Vec<_>>(), [Verdict::Down, Verdict::Up]);
+    }
+
+    #[test]
+    fn sharing_is_refused_when_the_hash_setting_cannot_be_read_so_undo_stays_exact() {
+        let concept = two_uplinks_on(false, None, false);
+        let proposal = propose(&concept, &[("uplinks", "wlx020000000a90\nend0 weight 2"), ("share", "on")]);
+        let said: String = proposal.problems().iter().map(|p| p.says.clone()).collect();
+        assert!(said.contains("multipath hash setting") && said.contains("undone exactly"), "{said}");
+        let costs_only = propose(&concept, &[("uplinks", "end0\nwlx020000000a90")]);
+        assert!(costs_only.is_ready(), "changing costs alone does not touch the hash setting: {:?}", costs_only.problems());
     }
 
     #[test]

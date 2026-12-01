@@ -35,7 +35,7 @@
 pub mod route_metric;
 
 use serde::{Deserialize, Serialize};
-use wick_core::{Action, Changes, ColumnName, Field, FieldKind, Job, Node, Parameter, Problem, Status, Tuning};
+use wick_core::{Action, Changes, ColumnName, Field, FieldKind, Job, Node, Parameter, Problem, Status, Tuning, Verdict};
 
 use crate::net::IfName;
 use crate::programs::curl::{self, Internet, ProbeUrl};
@@ -177,23 +177,24 @@ pub struct UplinkNow {
 pub struct Upstream {
     /// The checks' names.
     pub checks: Vec<String>,
-    /// Each check's verdict: `up`, `down` or `unknown`.
-    pub verdicts: Vec<String>,
+    /// Each check's verdict, typed (core's [`Verdict`]): a word the results
+    /// file misspells is a reading error, never a silent "up".
+    pub verdicts: Vec<Verdict>,
 }
 
 impl Upstream {
     /// Dead: at least one check has a verdict, and every check with one
     /// says down (one passing check is enough to keep the uplink).
     pub fn is_dead(&self) -> bool {
-        let said: Vec<&String> = self.verdicts.iter().filter(|v| *v != "unknown").collect();
-        !said.is_empty() && said.iter().all(|v| *v == "down")
+        let said: Vec<&Verdict> = self.verdicts.iter().filter(|v| **v != Verdict::Unknown).collect();
+        !said.is_empty() && said.iter().all(|v| **v == Verdict::Down)
     }
 
     /// In words: `down (uplink-router)`.
     pub fn says(&self) -> String {
         let word = if self.is_dead() {
             "down"
-        } else if self.verdicts.iter().any(|v| v == "up") {
+        } else if self.verdicts.contains(&Verdict::Up) {
             "up"
         } else {
             "not known yet"

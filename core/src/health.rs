@@ -49,7 +49,13 @@ impl Default for UpDownRule {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+/// What a health check says now. The one type for it everywhere: the
+/// health checks' results file stores it as the word `up`, `down` or
+/// `unknown` (serde, lower case), and load balancing reads it back as this
+/// type, so a misspelt word is an error, never a silent "up" (round-2
+/// judging, CD-07).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Verdict {
     /// Not enough results yet.
     #[default]
@@ -64,6 +70,17 @@ pub struct Health {
     verdict: Verdict,
     failures_in_a_row: u32,
     successes_in_a_row: u32,
+}
+
+impl Verdict {
+    /// The word for it, as the results file and the pages write it.
+    pub fn word(self) -> &'static str {
+        match self {
+            Verdict::Up => "up",
+            Verdict::Down => "down",
+            Verdict::Unknown => "unknown",
+        }
+    }
 }
 
 impl Health {
