@@ -367,3 +367,18 @@ The basic networking words the course for young learners uses, each explained in
 | **nvram** | DD-WRT nvram (name=value store) | Where DD-WRT keeps every setting as `name=value`; `nvram show` prints them, Administration › Backup saves them as `nvrambak.bin`. |
 | **settings from DD-WRT** | settings import | DD-WRT's nvram read into each job's form and shown as one plan per job, never applied unseen (`/import/dd-wrt`, the MCP tool `import_dd_wrt`, `packages/router/src/dropin/`). |
 | **left out** | not imported, with a reason | A DD-WRT setting that did not come across, listed by name with why; its value is never shown. |
+
+## Words added by the board member (2026-12-01)
+
+| Word | Expert term | Meaning |
+|---|---|---|
+| **this board** | hardware inventory (the `board` job) | The router's identity card and parts list: its name, Wi-Fi radios and antennas, cable ports, lights and heat sensors (`/c/board`; read by `packages/router/src/board/`, which any job may use). |
+| **board facts** | `board::Board` | What wick knows about the machine it runs on; each part that could not be read carries the reason, never an empty list. |
+| **known board** | board profile (`board/profiles.rs`) | A board in wick's short table, found by its device tree name, with the facts no chip reports (the antenna, the port's top speed) and the papers they came from. |
+| **device tree** | flattened device tree, `/proc/device-tree` (`model`, `compatible`) | The description an ARM board hands to Linux at start: its model in words and its short names, most exact first. |
+| **short names** | device tree `compatible` | `raspberrypi,4-model-b`, then the chip (`brcm,bcm2711`): what wick matches known boards by. |
+| **antenna mask** | `Available Antennas` / `Configured Antennas` (nl80211) | A radio's antennas as bits, one per antenna (`0x3` is two), as `iw phy` prints them; some drivers (brcmfmac) report none. |
+| **antenna choice** | `dtparam=ant1` / `ant2` / `noant` in `config.txt` | Which antenna a Compute Module uses, chosen when it starts; wick reads it, never writes it. |
+| **heat sensor** | thermal zone (`/sys/class/thermal/thermal_zone*`) | A sensor that says how warm a part of the board is, in thousandths of a degree Celsius. |
+| **little light** | LED class device (`/sys/class/leds`) | A board's small lamp (power, activity), with what makes it light up (its trigger). |
+| **temperature** (a reading) | `Reading::MilliCelsius` | A number's unit when it is a temperature: thousandths of a degree Celsius, as Linux counts, shown as "48.3 °C". |

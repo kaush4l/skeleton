@@ -33,6 +33,11 @@ gate after each; [docs/plan.md](docs/plan.md) says what runs now and what waits.
   clearly wins; nothing moves on its own ([swarm-wifi](docs/judging/swarm-wifi.md)).
 - **wick against a DD-WRT full build**: efficiency, parity and stability, and when C
   libraries are worth linking (A144) ([dd-wrt.md](docs/comparison/dd-wrt.md)).
+- **This board** (`/c/board`): what machine the router is and its parts: each Wi-Fi
+  radio's bands, widths, antennas and access point limits, the cable ports, lights and
+  heat sensors, and for known boards (Raspberry Pi 5, 4, 400, CM4, CM5, 3B+, Zero 2 W) the
+  facts no chip reports; changes nothing. **Raspberry Pi out of the box**:
+  [docs/boards/raspberry-pi.md](docs/boards/raspberry-pi.md) ([swarm-board](docs/judging/swarm-board.md)).
 
 #### Fixed
 
