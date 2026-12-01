@@ -64,7 +64,7 @@ use serde::{Deserialize, Serialize};
 use wick_core::{Allow, Answer, Answers, Change, Command, Look, Need, Plan, Problem, Step, Thing, Way, WayAbout};
 
 use super::options::{self, DhcpOption};
-use super::{AddressPool, Fixed, Seen, Settings};
+use super::{nm_shared, AddressPool, Fixed, Seen, Settings};
 use crate::net::{is_interface_name, Cidr};
 use crate::programs::{chrony, dnsmasq, hostname, ip, nmcli, systemctl};
 
@@ -324,6 +324,7 @@ impl Way<AddressPool> for Dnsmasq {
             Some(IpAddr::V4(router)) => router,
             _ => return Err(vec![Problem::general(format!("{interface} has no IPv4 address; the pool lends IPv4 addresses only."))]),
         };
+        let new = &ranged(new, seen);
         let automatic = time_options(interface, seen, &facts.time_served, &new.options);
         let names_by = facts.shared_by_nm.then_some(router);
         let Some(conf) = conf_text(interface, new, names_by, &automatic) else { return Err(Vec::new()) };
@@ -382,14 +383,15 @@ impl Way<AddressPool> for Dnsmasq {
         if seen.home.is_none() {
             return vec![Problem::general(format!("{} has no IPv4 address, so this dnsmasq has nothing to serve.", own.interface()))];
         }
-        if new.first.is_none() || new.last.is_none() {
-            return vec![Problem::about("first", "The dnsmasq way needs the first and last address to lend (it has no range of its own).")];
+        if ranged(new, seen).first.is_none() {
+            return vec![Problem::about("first", NO_RANGE)];
         }
         Vec::new()
     }
 
     fn plan(&self, _old: &Settings, new: &Settings, own: &Own, seen: &Seen, facts: &Facts) -> Plan {
         let interface = own.interface();
+        let new = &ranged(new, seen);
         let automatic = time_options(interface, seen, &facts.time_served, &new.options);
         let Some(conf) = conf_text(interface, new, handed_over_router(seen, facts), &automatic) else { return Plan::empty() };
         let hosts = hosts_file(&new.fixed);
@@ -441,16 +443,32 @@ fn handed_over_router(seen: &Seen, facts: &Facts) -> Option<Ipv4Addr> {
     }
 }
 
+/// Why no range can be lent: neither one typed nor one worked out.
+const NO_RANGE: &str = "Give the first and last address to lend: no range could be worked out from the network's address.";
+
+/// The settings with the range to lend: the one typed, or, with both left
+/// empty, the one NetworkManager's shared mode lends in this network
+/// ([`nm_shared::networkmanager_range`]), so a pool handed over from it
+/// lends the same addresses and devices keep theirs (round-5 UI-18). Both
+/// stay empty when the network's address is not known.
+fn ranged(new: &Settings, seen: &Seen) -> Settings {
+    let mut ranged = new.clone();
+    if let (None, None, Some((first, last))) = (new.first, new.last, seen.home.and_then(nm_shared::networkmanager_range)) {
+        (ranged.first, ranged.last) = (Some(first), Some(last));
+    }
+    ranged
+}
+
 /// What must hold before this way takes the pool over on `interface`: a
-/// range (dnsmasq has none of its own), and every fixed address and option
+/// range (typed, or NetworkManager's own), and every fixed address and option
 /// on that one network (this dnsmasq serves one).
 fn takeover_problems(interface: &str, new: &Settings, seen: &Seen) -> Vec<Problem> {
     let Some(network) = seen.home else {
         return vec![Problem::general(format!("{interface}'s address could not be read, so nothing can be planned."))];
     };
     let mut problems = Vec::new();
-    if new.first.is_none() || new.last.is_none() {
-        problems.push(Problem::about("first", "Choose the first and last address to lend: dnsmasq of its own has no range of its own."));
+    if ranged(new, seen).first.is_none() {
+        problems.push(Problem::about("first", NO_RANGE));
     }
     for fixed in new.fixed.iter().filter(|f| !network.contains(IpAddr::V4(f.address))) {
         problems.push(Problem::about(
@@ -625,10 +643,14 @@ mod tests {
         assert_eq!(step.impact(), Impact::High);
     }
 
+    /// UI-18: with the range left empty this way lends the range
+    /// NetworkManager's shared mode would lend in the network.
     #[test]
-    fn this_way_needs_a_range_of_its_own() {
+    fn an_empty_range_is_the_one_networkmanager_lends_in_the_network() {
         let proposal = propose(&running(), &[("first", ""), ("last", "")]);
-        assert!(proposal.problems().iter().any(|p| p.says.contains("needs the first and last address")));
+        assert!(proposal.is_ready(), "{:?}", proposal.problems());
+        let step = &proposal.plan().steps[0];
+        assert!(step.commands[0].shown().contains("dhcp-range=10.77.0.10,10.77.0.254,3600"), "{}", step.commands[0].shown());
     }
 
     #[test]

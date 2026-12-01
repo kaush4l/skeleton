@@ -248,7 +248,7 @@ impl Job for AddressPool {
                 "first",
                 "First address to lend",
                 "dynamic range start",
-                "Leave both empty for the program's own range.",
+                "Leave both empty for the range NetworkManager lends in the network (10.77.0.10 to 10.77.0.254 for 10.77.0.1/24), whichever way lends.",
                 FieldKind::Text { max_len: IPV4_TEXT_MOST },
                 text(s.first),
             ),

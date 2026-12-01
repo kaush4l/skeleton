@@ -524,7 +524,7 @@ chapter says what each option does in full.
 
 | Key | Label | Kind | Default | First start (recorded board) | Level | From | What it does |
 |---|---|---|---|---|---|---|---|
-| `first` | First address to lend | text, up to 15 bytes | (empty) | as default | basic | job | Leave both empty for the program's own range. |
+| `first` | First address to lend | text, up to 15 bytes | (empty) | as default | basic | job | Leave both empty for the range NetworkManager lends in the network (10.77.0.10 to 10.77.0.254 for 10.77.0.1/24), whichever way lends. |
 | `last` | Last address to lend | text, up to 15 bytes | (empty) | as default | basic | job | Must not be lower than the first, and must leave out the router's own address. |
 | `lease_seconds` | How long an address is lent | number, from 0 to 604800 seconds | `0` | as default | basic | job | 0 means the program's own default; any other time is from 120 to 604800 seconds (the two lease limits under Advanced details). One hour (3600) suits most homes. |
 | `fixed` | Fixed addresses | list, up to 256 lines | (empty) | as default | basic | job | One device per line: its hardware (MAC) address, the address it should always get, and a name if you like. |
