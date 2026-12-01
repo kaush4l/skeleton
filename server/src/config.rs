@@ -295,6 +295,13 @@ pub const SURVEY_KEPT: Parameter = Parameter {
     max: 30,
 };
 
+// The lifecycle's own defaults (`lifecycle/said.rs`, which its tests use)
+// are these parameters' defaults: checked when wickd is built.
+const _: () = assert!(
+    ANSWERS_KEPT_MOST.default * 1024 == crate::lifecycle::ANSWERS_KEPT_MOST as i64
+        && SURVEY_KEPT.default * 60 == crate::lifecycle::SURVEY_KEPT.as_secs() as i64
+);
+
 /// The web server's stability limits (A147, `steady.rs`): each one keeps
 /// wickd answering when a request is too big, too slow, or one of too many.
 /// The web server's own hard ceilings (actix-http: 96 header lines, a
@@ -711,15 +718,6 @@ mod tests {
         let loaded = Config::load(&dir);
         assert!(loaded.as_ref().is_ok_and(|c| c.get(&MOST_TOKENS) == 12), "{says}: {:?}", loaded.err());
         let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    /// The two parameters of what the machine said start where the
-    /// lifecycle's own defaults are (`lifecycle/said.rs`).
-    #[test]
-    fn what_the_machine_said_is_kept_by_its_defaults_until_tuned() {
-        let defaults = Tuning::default();
-        assert_eq!(wick_router::machine::bytes_from_kib(defaults.get(&ANSWERS_KEPT_MOST)), crate::lifecycle::ANSWERS_KEPT_MOST);
-        assert_eq!(defaults.get(&SURVEY_KEPT) * 60, i64::try_from(crate::lifecycle::SURVEY_KEPT.as_secs()).unwrap_or(0));
     }
 
     #[test]
