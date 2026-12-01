@@ -745,7 +745,9 @@ impl<J: Job> Holding<J> {
     fn look_beside(&mut self, answer: &mut dyn FnMut(&WayAbout, &Look) -> Answer, answers: &mut Answers) {
         for index in self.handover_targets() {
             let Some(way) = self.ways.get_mut(index) else { continue };
-            let known = answers.clone();
+            // The active way's answers are read where they are, not copied
+            // for each way beside (research RQ-H4).
+            let known: &Answers = answers;
             let more = way.look_beside(&self.settings, &mut |about, look| known.get(look).cloned().unwrap_or_else(|| answer(about, look)));
             for (look, reply) in more.iter() {
                 answers.insert(look.clone(), reply.clone());

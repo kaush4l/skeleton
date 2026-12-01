@@ -200,6 +200,17 @@ struct Record {
     done: Vec<DoneStep>,
 }
 
+/// The same record, written from the [`Applied`] it describes without
+/// copying it: it is written before every command, and its steps hold the
+/// old content of every file changed so far (research RQ-H4).
+#[derive(Serialize)]
+struct RecordToWrite<'a> {
+    plan: &'a str,
+    job: &'a str,
+    way: &'a str,
+    done: &'a [DoneStep],
+}
+
 impl Pending {
     /// A record in this file, for a machine whose answers are at most
     /// `answer_limit` bytes (see [`RECORD_ANSWERS`]).
@@ -220,12 +231,7 @@ impl Pending {
 
     fn save(&self, applied: &Applied) -> Result<(), String> {
         let Some(path) = &self.path else { return Ok(()) };
-        let record = Record {
-            plan: applied.plan.clone(),
-            job: applied.about.job.to_string(),
-            way: applied.about.id.to_string(),
-            done: applied.done.clone(),
-        };
+        let record = RecordToWrite { plan: &applied.plan, job: applied.about.job, way: applied.about.id, done: &applied.done };
         let text = serde_json::to_string(&record).map_err(|e| format!("Could not write the pending record: {e}."))?;
         if u64::try_from(text.len()).unwrap_or(u64::MAX) > self.limit {
             return Err(format!(

@@ -17,7 +17,11 @@
 //! - **Plans are single-use and short-lived.** A plan has a random id; it
 //!   can be applied once, within the plan lifetime. Applying a plan forgets
 //!   every other one (they were made against an older machine); saving a
-//!   job's settings forgets that job's other plans.
+//!   job's settings forgets that job's other plans. An asker keeps one plan
+//!   per job (a newer one replaces it), and the once-a-second tick lets go
+//!   of plans too old to apply and of looks no page will reuse, so what
+//!   wickd holds comes back down (research RQ-H4). Plans and looks are
+//!   shared (`Arc`) with the pages that show them, never copied.
 //! - **Agents** (docs/standard.md D-04, D-07). An agent may apply only plans
 //!   it proposed, one change at a time, and not again until the
 //!   `agent_apply_pause_seconds` parameter has passed since its last change
@@ -178,7 +182,9 @@ pub struct Rules {
 pub struct Planned {
     pub id: String,
     pub job: String,
-    pub proposal: Proposal,
+    /// Shared, so a page or a tool that shows the plan holds it without
+    /// copying the files it writes (research RQ-H4).
+    pub proposal: Arc<Proposal>,
     pub by: Actor,
     /// An agent asked to apply it, and it waits for the owner.
     pub waiting_for_owner: bool,
@@ -219,9 +225,16 @@ pub enum Outcome {
 /// twice).
 struct Cached {
     when: Duration,
-    answers: Answers,
+    /// Shared with every page drawn from it, never copied (research RQ-H4).
+    answers: Arc<Answers>,
     handed: bool,
 }
+
+/// How long a look handed in by [`Lifecycle::take_look`] waits for the page
+/// that ordered it, whatever `look_cache_seconds` says; after that the tick
+/// lets it go (research RQ-H4). The page takes it at once, so this only
+/// bounds a look nobody came back for.
+const HANDED_LOOK_WAIT: Duration = Duration::from_secs(30);
 
 /// A look to run without holding the lifecycle: a copy of one job, with
 /// the same settings and the same ways available, and the machine.
@@ -576,18 +589,18 @@ impl Lifecycle {
     /// [`Lifecycle::take_look`] and not used yet, or one younger than the
     /// look-cache parameter, or (for a caller that did not look first) a
     /// fresh look made here, while the caller holds the lifecycle.
-    pub fn look(&mut self, id: &str, now: Duration) -> Option<Answers> {
+    pub fn look(&mut self, id: &str, now: Duration) -> Option<Arc<Answers>> {
         self.adopt_now(id);
         if let Some(cached) = self.looked.get_mut(id) {
             if cached.handed || now.saturating_sub(cached.when) < self.rules.look_cache {
                 cached.handed = false;
-                return Some(cached.answers.clone());
+                return Some(Arc::clone(&cached.answers));
             }
         }
         let machine = self.machine.as_ref();
         let concept = self.concepts.iter_mut().find(|c| c.about().id == id)?;
-        let answers = concept.look(&mut |way, look| machine.look(way, look));
-        self.looked.insert(id.to_string(), Cached { when: now, answers: answers.clone(), handed: false });
+        let answers = Arc::new(concept.look(&mut |way, look| machine.look(way, look)));
+        self.looked.insert(id.to_string(), Cached { when: now, answers: Arc::clone(&answers), handed: false });
         Some(answers)
     }
 
@@ -623,7 +636,7 @@ impl Lifecycle {
         let recorded = &looked.answers;
         let not_asked = || Answer::Failed("This question was not asked in the look just made; look again.".into());
         let answers = concept.look(&mut |_, look| recorded.get(look).cloned().unwrap_or_else(not_asked));
-        self.looked.insert(looked.job, Cached { when: now, answers, handed: true });
+        self.looked.insert(looked.job, Cached { when: now, answers: Arc::new(answers), handed: true });
     }
 
     /// A job's page (after a fresh look), or the honest page of a planned
@@ -675,10 +688,14 @@ impl Lifecycle {
             Vec::new()
         };
         let hidden = self.concept(id).map(|c| secret_values(c, &proposal)).unwrap_or_default();
+        // One plan per job and asker: a newer one replaces the older, so a
+        // page checked again and again does not pile up plans that each
+        // hold whole files (research RQ-H4).
+        self.plans.retain(|p| !(p.job == id && p.by == by));
         self.plans.push(Planned {
             id: plan_id.clone(),
             job: id.to_string(),
-            proposal,
+            proposal: Arc::new(proposal),
             by,
             waiting_for_owner: false,
             approvals,
@@ -1073,11 +1090,36 @@ impl Lifecycle {
         }
     }
 
-    /// Time passed: undo the change in flight if its time ran out.
+    /// Time passed: undo the change in flight if its time ran out, and let
+    /// go of what can no longer be used.
     pub fn tick(&mut self, now: Duration) {
         if let Ok(Order::UndoSteps(why)) = self.keeper.handle(Event::Tick { now }) {
             self.undo_now(why, now);
         }
+        self.let_go(now);
+    }
+
+    /// Let go of looks no page will reuse (older than look_cache_seconds,
+    /// or handed in and not taken within [`HANDED_LOOK_WAIT`]) and of plans
+    /// too old to apply (plan_lifetime_minutes), so what wickd keeps comes
+    /// back down after a crawl of every page (research RQ-H4). An agent's
+    /// plan that waited for the owner past its lifetime is journaled.
+    fn let_go(&mut self, now: Duration) {
+        let cache = self.rules.look_cache;
+        self.looked.retain(|_, c| {
+            let age = now.saturating_sub(c.when);
+            age < cache || (c.handed && age < HANDED_LOOK_WAIT)
+        });
+        let lifetime = self.rules.plan_lifetime;
+        let too_old = |p: &Planned| now.saturating_sub(p.made) > lifetime;
+        let expired: Vec<(String, String)> =
+            self.plans.iter().filter(|p| p.waiting_for_owner && too_old(p)).map(|p| (p.id.clone(), p.job.clone())).collect();
+        for (plan, job) in expired {
+            let _ = self
+                .journal
+                .note(&plan, &format!("the agent's plan to change {job} waited for the owner too long and is let go; nothing ran"));
+        }
+        self.plans.retain(|p| !too_old(p));
     }
 
     fn undo_now(&mut self, why: UndoReason, now: Duration) -> String {
@@ -1581,8 +1623,11 @@ mod tests {
     fn an_address_pool_plan_that_brings_the_bridge_up_is_high_impact_and_waits_for_the_owner() {
         let mut t = start("bridge", Mode::Apply, Simulated::new());
         let plan = agent_adds_a_fixed_address(&mut t, "02:00:00:00:00:0e 10.77.0.50 tablet", 1);
-        let proposal =
-            &t.life.plan(&plan).map(|p| p.proposal.clone()).unwrap_or_else(|| Proposal::refused(wick_core::Problem::general("none")));
+        let proposal = &t
+            .life
+            .plan(&plan)
+            .map(|p| p.proposal.clone())
+            .unwrap_or_else(|| Arc::new(Proposal::refused(wick_core::Problem::general("none"))));
         assert!(proposal.is_ready(), "{:?}", proposal.problems());
         assert!(proposal.plan().steps.iter().flat_map(|s| &s.commands).any(|c| c.shown() == "nmcli connection up wick-lan"));
         assert_eq!(proposal.impact(), Impact::High);
@@ -1897,5 +1942,46 @@ mod tests {
             rules(Mode::Observe),
         );
         assert!(again.is_err_and(|e| e.contains("road-map.json")));
+    }
+
+    /// Research RQ-H4: what a look read and what a plan holds are let go
+    /// once they can no longer be used, by the once-a-second tick, not
+    /// kept until the next change.
+    #[test]
+    fn the_tick_lets_go_of_old_looks_and_plans_past_their_lifetime() {
+        let rules = Rules { look_cache: secs(2), plan_lifetime: secs(60), ..rules(Mode::Apply) };
+        let mut t = start_with("let-go", rules, Box::new(Simulated::new()));
+        let plan = propose_channel(&mut t, Actor::Owner);
+        assert!(t.life.looked.contains_key("wireless-network") && t.life.plan(&plan).is_some());
+        t.life.tick(secs(30));
+        assert!(!t.life.looked.contains_key("wireless-network"), "a look older than look_cache_seconds is let go");
+        assert!(t.life.plan(&plan).is_some(), "a plan still young enough to apply stays");
+        t.life.tick(secs(62));
+        assert!(t.life.plan(&plan).is_none(), "a plan too old to apply is let go");
+    }
+
+    /// Research RQ-H4: one asker keeps one plan per job; a newer one
+    /// replaces it, so a person checking the same page again and again
+    /// does not pile up plans that each hold whole files.
+    #[test]
+    fn a_newer_plan_for_the_same_job_by_the_same_asker_replaces_the_older() {
+        let mut t = start("one-per-job", Mode::Apply, Simulated::new());
+        let older = propose_channel(&mut t, Actor::Owner);
+        let agents = propose_channel(&mut t, AGENT);
+        let newer = t.life.propose("wireless-network", &typed(&[("channel", "40")]), Actor::Owner, secs(2)).unwrap_or_default();
+        assert!(t.life.plan(&older).is_none(), "the owner's older plan for the same job is replaced");
+        assert!(t.life.plan(&newer).is_some() && t.life.plan(&agents).is_some(), "another asker's plan stays");
+    }
+
+    /// Research RQ-H4: pages drawn from the look cache share its answers;
+    /// they are not copied for every page.
+    #[test]
+    fn pages_share_the_cached_look_instead_of_copying_it() {
+        let rules = Rules { look_cache: secs(10), ..rules(Mode::Observe) };
+        let mut t = start_with("shared-look", rules, Box::new(Simulated::new()));
+        let (Some(first), Some(second)) = (t.life.look("wireless-network", secs(1)), t.life.look("wireless-network", secs(2))) else {
+            panic!("the job looks")
+        };
+        assert!(Arc::ptr_eq(&first, &second), "both pages hold the same answers");
     }
 }
