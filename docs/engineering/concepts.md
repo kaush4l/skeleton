@@ -179,6 +179,7 @@ Every value here is passed in by the caller and returned by value or by borrow.
 | places | where each stage happens in the code, for `/lifecycle` and `docs/lifecycle.md` | `PLACES`, `Spot`, `Part`, `places::markdown` | `server/src/places.rs` |
 | pages | the HTML routes: overview, job pages, plans, guide, lifecycle, old menus, login | `pages::routes`, `pages::job_page`, `pages::propose`, `pages::act` | `server/src/pages.rs` |
 | HTML renderer | draws a `Node` tree as HTML, every value escaped | `html::node`, `html::draw`, `html::escape` | `server/src/html.rs` |
+| rows editor | a list drawn as rows: an input per word (a choice for a column of fixed words), a remove box per row, blank rows to add; marks the cells a problem names (UI-16) | `rows::draw`, `rows::cells_named` | `server/src/html/rows.rs` |
 | text renderer | draws a `Node` tree as text for agents, values cleaned | `text::render`, `text::clean` | `server/src/text.rs` |
 | JSON API | read-only: the jobs and one job | `/api/jobs`, `/api/jobs/{id}` | `server/src/api.rs` |
 | MCP | the agent's endpoint: seven tools through the same lifecycle (GLOSSARY, **MCP**) | `mcp::endpoint`, `mcp::call`, `mcp::tools`; protocol revision 2026-07-28 (and 2025-11-25) | `server/src/mcp.rs` |

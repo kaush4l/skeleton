@@ -241,7 +241,8 @@ impl Job for System {
                 "Letters, digits and -, like home-router. Leave it empty to keep the name the router has.",
                 FieldKind::Text { max_len: crate::net::LABEL_MOST },
                 text(s.hostname.as_ref().map(HostName::to_string)),
-            ),
+            )
+            .empty_keeps(),
             Field::new(
                 "time_zone",
                 "Time zone",

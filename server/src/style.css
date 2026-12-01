@@ -228,6 +228,9 @@ pre code { padding: 0; background: none; font-size: inherit; border-radius: 0 }
 
 ::selection { background: rgb(var(--accent-rgb) / .22) }
 
+/* Words for a screen reader only (the keep warning, UI-30). */
+.spoken { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap }
+
 /* The skip link: hidden until a keyboard reaches it. */
 .skip {
   position: fixed;
@@ -418,7 +421,7 @@ form.prefs legend { padding: 0; margin-bottom: 6px }
 form.prefs .segmented { width: 100% }
 form.prefs button.primary { width: 100% }
 
-/* The tools: Status, Guide, How a change happens. On a phone they float
+/* The tools: Status, Guide, Concepts, Lifecycle. On a phone they float
    at the bottom as a tab bar, within reach of a thumb. */
 nav.tools {
   position: fixed;
@@ -547,6 +550,11 @@ nav.tools a[aria-current] { view-transition-name: wick-tool; color: var(--accent
   }
   nav.tools :is(a, .menu-tab) > span { max-width: 100%; overflow: hidden; text-overflow: ellipsis }
   nav.tools :is(a, .menu-tab)::before { content: ""; width: 24px; height: 24px; flex: none; background: currentColor; mask: var(--sign) }
+}
+/* On the narrowest phones a tab is as wide as its word, so no word is cut
+   (K-73): the five words and their room fit in 300 px. */
+@media (max-width: 359px) {
+  nav.tools :is(a, .menu-tab) { flex-basis: auto }
 }
 
 /* The frame around a page */
@@ -733,6 +741,14 @@ nav.simple ul.after:empty { display: none }
   }
 }
 
+/* A narrow browser with no popovers draws the sheet in place: under the
+   page, though it comes first in the page (UI-22). */
+@supports not selector(:popover-open) {
+  @media (max-width: 1023px) {
+    .frame.simple > nav.menu.simple { order: 1 }
+  }
+}
+
 /* A disclosure's chevron, turning as it opens. */
 nav.sidebar summary::after, nav.simple summary::after, details.advanced > summary::before, details.lines > summary::before, details.fold > summary::before {
   content: "";
@@ -883,6 +899,8 @@ dl.metrics .metric {
   box-shadow: inset 0 0 0 1px var(--hairline);
 }
 dl.metrics dt { font-size: var(--small); font-weight: 600; color: var(--text); line-height: 1.3; letter-spacing: var(--small-tracking) }
+/* A tile's name is two lines at most (UX-23); the whole name is in its title. */
+dl.metrics dt .name { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden }
 dl.metrics dt small { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: var(--caption); font-weight: 400; letter-spacing: var(--caption-tracking); color: var(--muted) }
 dl.metrics dd {
   margin: 0;
@@ -899,7 +917,7 @@ dl.metrics .problem dd { color: var(--problem) }
    stay for screen readers, and why is written once under the tiles. */
 dl.metrics .warning dd { font-size: 0 }
 dl.metrics .warning dd::before { content: "—" / ""; font-size: var(--heading-lg); color: var(--muted) }
-dl.metrics .metric:is(.ok, .problem, .warning) dt::before { content: ""; display: inline-block; width: 7px; height: 7px; margin-right: 6px; border-radius: 50%; background: var(--m); vertical-align: 1px }
+dl.metrics .metric:is(.ok, .problem, .warning) dt .name::before { content: ""; display: inline-block; width: 7px; height: 7px; margin-right: 6px; border-radius: 50%; background: var(--m); vertical-align: 1px }
 dl.metrics .ok { --m: var(--ok) }
 dl.metrics .problem { --m: var(--problem) }
 dl.metrics .warning { --m: var(--warning) }
@@ -1473,6 +1491,11 @@ svg.timeline .slowdown { fill: var(--warning) }
 /* Three hues for three kinds of drop: an outage red, a slowdown amber, a
    signal or rate drop the blue of what comes in. */
 svg.timeline .signal-drop, svg.timeline .rate-drop { fill: var(--received) }
+/* The swatch before each drop in the monitor's list: its lane's colour. */
+.swatch { display: inline-block; width: 8px; height: 8px; border-radius: 0; flex: none; align-self: center }
+.swatch.outage { background: var(--problem) }
+.swatch.slowdown { background: var(--warning) }
+.swatch.signal-drop, .swatch.rate-drop { background: var(--received) }
 
 /* A badge and its sentence (a drop, a banner): from 560 px the sentence
    wraps beside its badge; on a phone it takes the full width under it. */
