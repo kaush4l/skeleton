@@ -97,9 +97,15 @@ down, not an accident:
 
 ```sh
 rustup target add aarch64-unknown-linux-musl
-cargo build --release --locked -p wickd --target aarch64-unknown-linux-musl
+cargo build --release --locked -p wickd --target aarch64-unknown-linux-musl \
+  --config "target.aarch64-unknown-linux-musl.rustflags = ['--remap-path-prefix=$HOME=~']"
 scp target/aarch64-unknown-linux-musl/release/wickd board:   # then wickd install, below
 ```
+
+The `--remap-path-prefix` keeps your home folder (and so your account name) out of the
+binary: the libraries' panic messages name their source files by full path. Cargo's
+`trim-paths` would do it by itself but is not stable yet, and a config file cannot name
+`$HOME`; `scripts/check.sh` builds this way and fails if a home folder is left in it.
 
 ### Who runs as what
 
@@ -148,7 +154,8 @@ sudo -u wick wickd token --settings /etc/wick --name desk-agent   # optional: a 
 ```
 
 The steps are the ones this section used to list by hand: the group and user `wick`;
-`/etc/wick` and `/var/lib/wick` (mode 0700, `wick`'s); the program copied to
+`/etc/wick` and `/var/lib/wick` (mode 0700, `wick`'s); `/etc/wick-hosting` (mode 0700,
+root's: the public name's curl files); the program copied to
 `/usr/local/bin/wickd`, the path every unit names (unless it already is that file);
 `/usr/lib/wick` with the two first-guard files, both checked with `nft -c -f` before the
 guard is enabled; NetworkManager's drop-in
@@ -161,7 +168,11 @@ the words say what was done, what failed (in the program's own words) and what w
 tried; run it again once mended and it goes on from there. **To upgrade**, run `sudo
 ./wickd install --apply` with the newer binary: it writes only what changed and starts
 again only the helper and wickd (never a running first guard: it would load over the
-rules you kept; a changed guard file takes effect at the next boot). It never asks for,
+rules you kept; a changed guard file takes effect at the next boot). A unit, guard file or
+drop-in whose text differs from what the new binary ships (your own edit, or an older
+wick's) is kept beside it as `<file>.wick-old` (mode 0600) before it is replaced, and the
+plan says so first. Install runs every program by its full path with a clean environment,
+and never writes through a link. It never asks for,
 reads or prints the admin password or a token. Until the password is set nobody can log
 in; the pages answer on `http://127.0.0.1:8088/` (this machine only) until you put a
 `listen` address in `/etc/wick/wickd.json` (it must stay `chmod 600` and belong to
@@ -430,7 +441,8 @@ scripts/check.sh
    `unsafe` code and denies `unwrap` and `expect`)
 3. `cargo test --workspace --locked`
 4. `cargo build --release --locked -p wickd --target aarch64-unknown-linux-musl`, its
-   size against the budget (12,000,000 bytes), and no simulated-machine fixture inside it
+   size against the budget (12,000,000 bytes), no home folder named in it (built with
+   `--remap-path-prefix`), and no simulated-machine fixture inside it
 5. `cargo deny check` (`deny.toml`: advisories, licences, no C or OpenSSL crates,
    crates.io only) and `cargo audit`, when they are installed; the script says plainly
    "NOT CHECKED" when they are not (CI installs them and requires them)

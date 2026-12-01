@@ -51,8 +51,13 @@ ExecStart=/usr/local/bin/wickd helper --socket /run/wick/helper.sock --group wic
 # downloaded address lists), /var/lib/wick/usage (usage, the monthly
 # history). F-35 (2026-12-01): /etc/apt/apt.conf.d (software, the switch
 # for security fixes; the helper refuses anything there but APT::Periodic
-# lines).
-ExecStartPre=+/usr/bin/mkdir -p -m 0755 /etc/NetworkManager/dnsmasq-shared.d /etc/NetworkManager/system-connections /etc/apt/apt.conf.d /etc/chrony/conf.d /etc/dnssec-trust-anchors.d /etc/hostapd /etc/rsyslog.d /etc/ssh/sshd_config.d /etc/ssh/wick-keys /etc/sysctl.d /etc/systemd/resolved.conf.d /etc/systemd/system /etc/systemd/timesyncd.conf.d /etc/wick-dnsmasq /etc/wick/dnsmasq/dhcp-hosts.d /etc/wick/dnsmasq/hosts.d /etc/wick/hosting /etc/wick/nftables /etc/wick/restored /run/wick /run/wick-tunnel /var/lib/wick-blocklist /var/lib/wick-dnsmasq /var/lib/wick-gatekeeper /var/lib/wick-ipv6 /var/lib/wick-name-lookup /var/lib/wick-traffic-shaping /var/lib/wick/backup-staging /var/lib/wick/backups /var/lib/wick/health /var/lib/wick/schedules /var/lib/wick/usage
+# lines). Round 5 (SEC-9): /etc/wick-hosting (hosting, the public name's
+# curl files, which hold the token and which root's curl reads: root's
+# folder, outside /etc/wick, which the user wick owns and could swap;
+# wickd install makes it 0700 first). SEC-11: /var/lib/wick-hosting
+# (hosting, the provider's answer, which curl writes: the folders of a
+# declared program's --output count too).
+ExecStartPre=+/usr/bin/mkdir -p -m 0755 /etc/NetworkManager/dnsmasq-shared.d /etc/NetworkManager/system-connections /etc/apt/apt.conf.d /etc/chrony/conf.d /etc/dnssec-trust-anchors.d /etc/hostapd /etc/rsyslog.d /etc/ssh/sshd_config.d /etc/ssh/wick-keys /etc/sysctl.d /etc/systemd/resolved.conf.d /etc/systemd/system /etc/systemd/timesyncd.conf.d /etc/wick-dnsmasq /etc/wick-hosting /etc/wick/dnsmasq/dhcp-hosts.d /etc/wick/dnsmasq/hosts.d /etc/wick/nftables /etc/wick/restored /run/wick /run/wick-tunnel /var/lib/wick-blocklist /var/lib/wick-dnsmasq /var/lib/wick-gatekeeper /var/lib/wick-hosting /var/lib/wick-ipv6 /var/lib/wick-name-lookup /var/lib/wick-traffic-shaping /var/lib/wick/backup-staging /var/lib/wick/backups /var/lib/wick/health /var/lib/wick/schedules /var/lib/wick/usage
 Restart=on-failure
 RestartSec=2
 RuntimeDirectory=wick
@@ -60,14 +65,15 @@ RuntimeDirectoryMode=0755
 StateDirectory=wick-helper
 StateDirectoryMode=0700
 UMask=0022
-# What root may touch: every folder a way declares a file in (worked out
+# What root may touch: every folder a way declares a file in, or a
+# declared program writes its --output in (worked out
 # from the declarations; server/src/helper.rs has a test that keeps this
 # line and the one above equal to them), and the helper's own journal.
 # Everything else is read-only. "-": a folder that is still missing is
 # skipped rather than stopping the helper.
 NoNewPrivileges=yes
 ProtectSystem=strict
-ReadWritePaths=-/etc/NetworkManager/dnsmasq-shared.d -/etc/NetworkManager/system-connections -/etc/apt/apt.conf.d -/etc/chrony/conf.d -/etc/dnssec-trust-anchors.d -/etc/hostapd -/etc/rsyslog.d -/etc/ssh/sshd_config.d -/etc/ssh/wick-keys -/etc/sysctl.d -/etc/systemd/resolved.conf.d -/etc/systemd/system -/etc/systemd/timesyncd.conf.d -/etc/wick-dnsmasq -/etc/wick/dnsmasq/dhcp-hosts.d -/etc/wick/dnsmasq/hosts.d -/etc/wick/hosting -/etc/wick/nftables -/etc/wick/restored -/run/wick -/run/wick-tunnel -/var/lib/wick-blocklist -/var/lib/wick-dnsmasq -/var/lib/wick-gatekeeper -/var/lib/wick-helper -/var/lib/wick-ipv6 -/var/lib/wick-name-lookup -/var/lib/wick-traffic-shaping -/var/lib/wick/backup-staging -/var/lib/wick/backups -/var/lib/wick/health -/var/lib/wick/schedules -/var/lib/wick/usage
+ReadWritePaths=-/etc/NetworkManager/dnsmasq-shared.d -/etc/NetworkManager/system-connections -/etc/apt/apt.conf.d -/etc/chrony/conf.d -/etc/dnssec-trust-anchors.d -/etc/hostapd -/etc/rsyslog.d -/etc/ssh/sshd_config.d -/etc/ssh/wick-keys -/etc/sysctl.d -/etc/systemd/resolved.conf.d -/etc/systemd/system -/etc/systemd/timesyncd.conf.d -/etc/wick-dnsmasq -/etc/wick-hosting -/etc/wick/dnsmasq/dhcp-hosts.d -/etc/wick/dnsmasq/hosts.d -/etc/wick/nftables -/etc/wick/restored -/run/wick -/run/wick-tunnel -/var/lib/wick-blocklist -/var/lib/wick-dnsmasq -/var/lib/wick-gatekeeper -/var/lib/wick-helper -/var/lib/wick-hosting -/var/lib/wick-ipv6 -/var/lib/wick-name-lookup -/var/lib/wick-traffic-shaping -/var/lib/wick/backup-staging -/var/lib/wick/backups -/var/lib/wick/health -/var/lib/wick/schedules -/var/lib/wick/usage
 ProtectHome=yes
 PrivateTmp=yes
 ProtectKernelModules=yes

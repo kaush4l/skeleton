@@ -255,17 +255,41 @@ const KNOWN: &[(&str, Next, &str)] = &[
     ("servererror", Next::Wait, "the provider has trouble of its own (a server error)"),
 ];
 
-/// Read the first line of a provider's answer. An answer this page does not
-/// know is shown as it came (cleaned and cut short) and asks nothing.
-pub fn read_answer(first_line: &str, shown_most: usize) -> Said {
+/// HTTP statuses that ask to wait rather than stop: too many requests,
+/// and a request that timed out at the provider (RFC 9110, 6585). Any
+/// other 4xx is the provider refusing this request.
+const STATUS_WAIT: [u16; 2] = [408, 429];
+
+/// What the HTTP status alone says, when the body holds no word this page
+/// knows: a 4xx refuses the request (stop), but a 408 or 429, or any 5xx,
+/// is the provider's own trouble (wait). `None`: nothing to read from it.
+fn by_status(status: Option<u16>) -> Option<(Next, &'static str)> {
+    match status? {
+        code if STATUS_WAIT.contains(&code) || (500..600).contains(&code) => Some((Next::Wait, "the provider has trouble of its own")),
+        400..=499 => Some((Next::Stop, "the provider refused the request (check the name and the token)")),
+        _ => None,
+    }
+}
+
+/// Read the first line of a provider's answer, and its HTTP status when
+/// curl kept it (round-5 K-69). A word this page knows decides; else a
+/// refusing or troubled status does; else the answer is shown as it came
+/// (cleaned and cut short) and asks nothing.
+pub fn read_answer(first_line: &str, status: Option<u16>, shown_most: usize) -> Said {
     let line = wick_core::plan::shown(first_line.trim(), shown_most);
     let word = line.split_whitespace().next().unwrap_or_default().to_ascii_lowercase();
-    match KNOWN.iter().find(|(known, _, _)| *known == word) {
-        Some((_, Next::Fine, says)) => Said { words: format!("{line}: {says}."), next: Next::Fine },
-        Some((_, Next::Stop, says)) => {
+    let known = KNOWN.iter().find(|(known, _, _)| *known == word).map(|(_, next, says)| (*next, *says));
+    let status_says = by_status(status);
+    let line = match (known, status_says, status) {
+        (None, Some(_), Some(code)) => format!("HTTP {code}{}{line}", if line.is_empty() { "" } else { " " }),
+        _ => line,
+    };
+    match known.or(status_says) {
+        Some((Next::Fine, says)) => Said { words: format!("{line}: {says}."), next: Next::Fine },
+        Some((Next::Stop, says)) => {
             Said { words: format!("{line}: {says}. wick sends no update until you change the provider's settings."), next: Next::Stop }
         }
-        Some((_, Next::Wait, says)) => Said {
+        Some((Next::Wait, says)) => Said {
             words: format!("{line}: {says}. wick waits before it asks again (Wait after the provider's trouble)."),
             next: Next::Wait,
         },
@@ -282,23 +306,23 @@ mod tests {
     #[test]
     fn a_dyndns2_answer_that_says_stop_is_read_as_stop() {
         for text in ["badauth", "nohost", "abuse", "badagent", "!donator", "KO"] {
-            assert_eq!(read_answer(text, 80).next, Next::Stop, "{text}");
+            assert_eq!(read_answer(text, None, 80).next, Next::Stop, "{text}");
         }
-        assert!(read_answer("badauth", 80).words.contains("user name or the token is wrong"));
+        assert!(read_answer("badauth", None, 80).words.contains("user name or the token is wrong"));
     }
 
     #[test]
     fn the_providers_own_trouble_asks_to_wait_and_success_asks_nothing() {
-        assert_eq!(read_answer("911", 80).next, Next::Wait);
-        assert_eq!(read_answer(fixture("ddns-answer-good.txt").lines().nth(1).unwrap_or_default(), 80).next, Next::Fine);
-        assert!(read_answer("nochg 192.0.2.25", 80).words.starts_with("nochg 192.0.2.25: the address was already the same"));
-        assert!(read_answer("hello\u{7}", 80).words.contains("\"hello\" (an answer this page does not know)"));
+        assert_eq!(read_answer("911", None, 80).next, Next::Wait);
+        assert_eq!(read_answer(fixture("ddns-answer-good.txt").lines().nth(1).unwrap_or_default(), None, 80).next, Next::Fine);
+        assert!(read_answer("nochg 192.0.2.25", None, 80).words.starts_with("nochg 192.0.2.25: the address was already the same"));
+        assert!(read_answer("hello\u{7}", None, 80).words.contains("\"hello\" (an answer this page does not know)"));
     }
 
     #[test]
     fn the_answers_written_from_the_providers_pages_are_read() {
         let text = fixture("ddns-answers-dyndns2.txt");
-        let read: Vec<Next> = text.lines().filter(|l| !l.starts_with('#')).map(|l| read_answer(l, 80).next).collect();
+        let read: Vec<Next> = text.lines().filter(|l| !l.starts_with('#')).map(|l| read_answer(l, None, 80).next).collect();
         assert_eq!(read, [Next::Fine, Next::Fine, Next::Stop, Next::Stop, Next::Stop, Next::Stop, Next::Wait, Next::Wait]);
     }
 
