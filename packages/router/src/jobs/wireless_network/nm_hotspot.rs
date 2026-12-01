@@ -157,6 +157,8 @@ fn show(interface: &str) -> Look {
 impl Way<WirelessNetwork> for NmHotspot {
     type Own = ();
     type Facts = Option<Profile>;
+    // Round-3 CD3-01: said, not built (integration record).
+    const WHY_NO_HANDOVER: &'static str = "only one program can drive the radio, and moving it to hostapd takes every device off the Wi-Fi until hostapd's unit runs on the home bridge; an undo would have to bring the Wi-Fi back for devices that lost it, so that plan is not offered.";
 
     fn about(&self) -> WayAbout {
         WAY

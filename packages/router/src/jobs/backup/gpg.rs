@@ -206,6 +206,8 @@ impl PartialEq for Own {
 impl Way<Backup> for Gpg {
     type Own = Own;
     type Facts = ();
+    // Round-3 CD3-01: said, not built (integration record).
+    const WHY_NO_HANDOVER: &'static str = "neither way keeps anything running: a copy is made only when you ask, so nothing on the router moves. A sealed copy is the safer one, so wick uses this way from its first start wherever gpg is installed; plain copies (secrets left out) are made where it is not.";
 
     fn about(&self) -> WayAbout {
         WAY

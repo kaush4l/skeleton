@@ -60,6 +60,8 @@ pub struct Plain;
 impl Way<Backup> for Plain {
     type Own = ();
     type Facts = ();
+    // Round-3 CD3-01: said, not built (integration record).
+    const WHY_NO_HANDOVER: &'static str = "neither way keeps anything running: a copy is made only when you ask, so nothing on the router moves. Sealed copies need gpg (apt install gnupg); wick uses them from its first start wherever gpg is installed.";
 
     fn about(&self) -> WayAbout {
         WAY

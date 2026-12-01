@@ -42,6 +42,9 @@ pub struct LinkCounters;
 impl Way<Usage> for LinkCounters {
     type Own = ();
     type Facts = ();
+    // It changes nothing on the machine, so taking the job runs only the
+    // other way's stop; handing it on runs only the other way's start.
+    const HANDOVER: bool = true;
 
     fn about(&self) -> WayAbout {
         WAY
@@ -67,7 +70,7 @@ impl Way<Usage> for LinkCounters {
         if new.count_devices {
             return vec![Problem::about(
                 "count_devices",
-                "This way counts per connection only. Counting each device needs the nft-counters way (nftables), and a handover between these two ways is not written yet.",
+                "This way counts per connection only. Counting each device needs the nft-counters way (nftables): choose \"Per-device counters\" under Way (Advanced details), or turn Count each device off.",
             )];
         }
         Vec::new()

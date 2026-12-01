@@ -80,10 +80,10 @@ Two ways do this job. On the board, the first one is in use.
 
 One way does the job at a time: the one wickd found running when it
 first started (or, when none was running, the first that can run here).
-The form offers no way choice. Switching needs a handover plan (stop one
-program, start the other, architecture A67), which this job's ways do not
-write yet, so it is not offered; a settings file edited by hand to name the
-other way is refused, and the page says why (A31).
+**Way** (under Advanced details) moves the job between them in one plan
+(architecture A67, A102): to the connection counters, the counting table is
+removed (undo loads it again from its file); to the per-device counters,
+Count each device must be on, and the table is loaded.
 
 ### Per-device counters (nftables)
 
@@ -136,6 +136,13 @@ only, never per device.
   months, UTC), and per-flow counting by application (the nlbwmon model).
 
 ## Settings
+
+### Way
+
+Which way counts: the per-device counters (nftables) or the connection
+counters (`ip -s link`). Choosing the other makes one handover plan (see
+"The ways"); moving to the per-device counters needs Count each device on.
+Expert note: a handover plan between two ways of one job (architecture A67).
 
 ### Count each device
 

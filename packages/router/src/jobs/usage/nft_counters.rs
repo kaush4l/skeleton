@@ -29,7 +29,7 @@
 
 use std::collections::BTreeMap;
 
-use wick_core::{Allow, Answers, Change, Look, Need, Plan, Problem, Thing, Way, WayAbout};
+use wick_core::{Allow, Answers, Change, Look, Need, Plan, Problem, Step, Thing, Way, WayAbout};
 
 use super::link_counters::{home_networks, see_links, SNAPSHOT_CHANGES};
 use super::{DeviceUse, Seen, Settings, Usage, MOST_DEVICES};
@@ -99,6 +99,9 @@ pub type Facts = TableState;
 impl Way<Usage> for NftCounters {
     type Own = ();
     type Facts = Facts;
+    // Moves to and from the connection counters (round-3 CD3-01): this
+    // way's stop removes its counting table; its start loads it.
+    const HANDOVER: bool = true;
 
     fn about(&self) -> WayAbout {
         WAY
@@ -138,6 +141,29 @@ impl Way<Usage> for NftCounters {
 
     fn check(&self, _old: &Settings, _new: &Settings, _own: &(), _seen: &Seen, facts: &Facts) -> Vec<Problem> {
         nft::plan_problems(&TABLE, facts)
+    }
+
+    /// Handing the job to the connection counters: the counting table goes
+    /// (undo loads it again from its file).
+    fn stop(&self, _settings: &Settings, _own: &(), _seen: &Seen, facts: &Facts) -> Vec<Step> {
+        nft::unload(
+            &TABLE,
+            facts.loaded,
+            "Stop counting each device: remove the counting table and its file",
+            "Every device's count is forgotten; each connection's own counters go on.",
+        )
+    }
+
+    /// Taking the job from the connection counters means counting each
+    /// device, so Count each device must be on.
+    fn start(&self, old: &Settings, new: &Settings, own: &(), seen: &Seen, facts: &Facts) -> Result<Plan, Vec<Problem>> {
+        if !new.count_devices {
+            return Err(vec![Problem::about(
+                "count_devices",
+                "Per-device counters count each device: turn on Count each device to move to them.",
+            )]);
+        }
+        Ok(self.plan(old, new, own, seen, facts))
     }
 
     fn plan(&self, _old: &Settings, new: &Settings, _own: &(), _seen: &Seen, facts: &Facts) -> Plan {
@@ -292,5 +318,33 @@ mod tests {
         assert!(text.contains("02:00:00:00:00:0d") && text.contains("52.0 MB") && text.contains("1.2 MB"), "{text}");
         assert!(text.contains("(not in the neighbour table)") && text.contains("fd00::99"));
         assert!(propose(&concept, &[("count_devices", "on")]).plan().is_empty(), "counting already, as the file says");
+        // CD3-01: moving to the connection counters removes the counting
+        // table, and undo loads it again from its file.
+        let moved = propose(&concept, &[("way", "link-counters"), ("count_devices", "off")]);
+        assert!(moved.is_ready(), "{:?}", moved.problems());
+        let shown: Vec<String> = moved.plan().steps.iter().flat_map(|s| &s.commands).map(Command::shown).collect();
+        assert_eq!(shown, ["nft destroy table inet wick_usage", "remove /etc/wick/nftables/wick_usage.nft"]);
+        assert_eq!(moved.plan().steps[0].undo.iter().map(Command::shown).collect::<Vec<_>>(), ["nft -f /etc/wick/nftables/wick_usage.nft"]);
+        let still = propose(&concept, &[("way", "link-counters"), ("count_devices", "on")]);
+        assert!(still.problems().iter().any(|p| p.says.contains("counts per connection only")), "{:?}", still.problems());
+    }
+
+    /// CD3-01: the connection counters hand the job to the per-device
+    /// counters, which then load their table; without Count each device
+    /// the move is refused with what to do.
+    #[test]
+    fn the_connection_counters_hand_over_to_the_per_device_counters_with_count_each_device_on() {
+        let board = Simulated::new();
+        let mut concept = adopted();
+        let kept = concept.settings().replace("\"way\": \"nft-counters\"", "\"way\": \"link-counters\"");
+        assert!(concept.load(&kept).is_ok(), "{kept}");
+        concept.look(&mut |way, look| board.look(way, look));
+        assert_eq!(concept.way().map(|w| w.id), Some("link-counters"));
+        let moved = propose(&concept, &[("way", "nft-counters"), ("count_devices", "on")]);
+        assert!(moved.is_ready(), "{:?}", moved.problems());
+        let shown: Vec<String> = moved.plan().steps.iter().flat_map(|s| &s.commands).map(Command::shown).collect();
+        assert!(shown.iter().any(|c| c == "nft -f /etc/wick/nftables/wick_usage.nft"), "{shown:?}");
+        let refused = propose(&concept, &[("way", "nft-counters"), ("count_devices", "off")]);
+        assert!(refused.problems().iter().any(|p| p.says.contains("turn on Count each device")), "{:?}", refused.problems());
     }
 }

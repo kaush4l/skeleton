@@ -222,6 +222,8 @@ fn timer_unit(path: &str) -> Option<String> {
 impl Way<Schedules> for SystemdTimers {
     type Own = ();
     type Facts = Facts;
+    // Round-3 CD3-01: said, not built (integration record).
+    const WHY_NO_HANDOVER: &'static str = "both ways keep the same timetable file, and a move must stop every timer and hand each line to wickd's tick (or back) with no minute in which a line runs twice or not at all; that plan is not written, so it is not offered.";
 
     fn about(&self) -> WayAbout {
         WAY

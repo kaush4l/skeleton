@@ -302,6 +302,8 @@ impl Way<WirelessNetwork> for Hostapd {
     type Own = Own;
     type Facts = Facts;
     const PARAMETERS: &'static [Parameter] = PARAMETERS;
+    // Round-3 CD3-01: said, not built (integration record).
+    const WHY_NO_HANDOVER: &'static str = "only one program can drive the radio, and moving it to NetworkManager's hotspot takes every device off the Wi-Fi and drops the guest network and the power cap, which the hotspot makes differently; an undo would have to bring the Wi-Fi back for devices that lost it, so that plan is not offered.";
 
     fn tuning(own: &mut Own) -> Option<&mut Tuning> {
         Some(&mut own.tuning)
