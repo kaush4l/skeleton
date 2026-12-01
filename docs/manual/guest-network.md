@@ -14,13 +14,14 @@ Nothing else: not the family's devices, not the router's page, not the
 hotel's network behind the router. And nobody outside can start a
 conversation with a guest.
 
-Building a guest network takes four parts. This page owns the wall. The
-second network (the guest bridge with its own addresses) and the guest
-Wi-Fi name are not built yet: the Home network page runs only the home
-bridge, and the Wireless network page one network name. So this page says
-"needs a second network" and "needs a second Wi-Fi name", and how to make
-the bridge by hand meanwhile. The wall can go up first: the moment the
-guest network appears, it is already walled in.
+Building a guest network takes four parts, each made on its own page, and
+this page shows which are there. This page owns the wall. The second
+network (the guest bridge, `br-guest`) is made on the Home network page,
+the addresses for guests on the Address pool page, and the guest Wi-Fi name
+on the Wireless network page ("Guest Wi-Fi"). Put the wall up first: the
+Wireless network page puts the guest name on the air only while the wall is
+loaded, so guests are walled in from their first moment, and this page will
+not take the wall down while a guest Wi-Fi is in the bridge.
 
 ## How it really works
 
@@ -47,7 +48,15 @@ guest network appears, it is already walled in.
   checks that.
 - **Guests apart from each other.** Guests on the same Wi-Fi talk through
   the radio, not through the router's forwarding. Keeping them apart is the
-  access point's job (`ap_isolate`), on the guest Wi-Fi name.
+  access point's job (`ap_isolate`), on the guest Wi-Fi name; the Wireless
+  network page turns it on for guests unless you choose otherwise.
+- **The parts, read from the machine.** The bridge and its address come
+  from `ip -j addr`; the address pool from NetworkManager's shared table for
+  the bridge (`table ip nm-shared-br-guest`) or the address pool's own
+  dnsmasq unit (`wick-dnsmasq@br-guest.service`, `systemctl show`); the
+  guest Wi-Fi from `iw dev` (an access point whose master in `ip -j addr`
+  is the bridge); the gatekeeper from its table. Never from another job's
+  settings (architecture A23).
 
 ## The ways
 
@@ -65,7 +74,9 @@ the guest network itself and its Wi-Fi name come from other jobs.
   guest bridge, which means guests get addresses), its own file,
   `/etc/nftables.conf`, `ip -j addr` (the bridge, its address, its ports,
   the other networks), `iw dev` (an access point in the bridge is the guest
-  Wi-Fi), and the routes (where the uplink is). It never reads another
+  Wi-Fi), `systemctl show -p ActiveState --value wick-dnsmasq@<bridge>.service`
+  (the address pool's own dnsmasq there), and the routes (where the uplink
+  is). It never reads another
   job's settings (architecture A23).
 - Writes: `/etc/wick/nftables/wick_guest.check` and
   `/etc/wick/nftables/wick_guest.nft`.
@@ -74,11 +85,12 @@ the guest network itself and its Wi-Fi name come from other jobs.
 
 - **The guest network**: whether the wall is up, and what guests may and may
   not do.
-- **What a guest network takes**: the five parts and whether each is there:
-  the wall; the guest bridge and its address (needs home-network); addresses
-  and names for guests on it (needs home-network); the guest Wi-Fi name
-  with guests kept apart (needs wireless-network); and the gatekeeper
-  knowing the bridge (needs gatekeeper, when it is on).
+- **What a guest network takes**: the five parts and whether each is there,
+  and where a missing one is made: the wall; the guest bridge and its
+  address (the Home network page); addresses and names for guests on it
+  (the Address pool page); the guest Wi-Fi name with guests kept apart (the
+  Wireless network page, "Guest Wi-Fi"); and the gatekeeper knowing the
+  bridge (when it is on).
 - **Not here**: a sign-in page for guests (not planned now), a speed limit
   for guests (traffic shaping, later).
 
@@ -87,7 +99,8 @@ the guest network itself and its Wi-Fi name come from other jobs.
 ### Guest wall on
 
 On loads `table inet wick_guest`; off removes it. It may go on before the
-guest network exists.
+guest network exists. Off is refused while a guest Wi-Fi is in the guest
+bridge: switch the Guest Wi-Fi off on the Wireless network page first.
 
 ### Guest network connection
 
@@ -135,7 +148,9 @@ devices notice nothing.
 - The wall is high impact: a wrong one could let guests into the home. Every
   plan waits for Keep.
 - It fails closed: it can be up before the guest network exists, and with
-  no road to the internet, guests reach nothing beyond the router.
+  no road to the internet, guests reach nothing beyond the router. The
+  guest Wi-Fi goes on the air only while it is loaded, and it cannot be
+  taken down while a guest Wi-Fi is in the bridge.
 - Guests never reach the router's admin page or SSH, over IPv4 or IPv6.
 - The uplink is read from the machine (where the default roads leave). When
   the uplink changes, the page shows a plan again until it is applied.

@@ -14,14 +14,19 @@
 //!
 //! 1. **The wall** (this job): wick's own table `table inet wick_guest`.
 //! 2. **The guest network** itself, a bridge called `br-guest` with its own
-//!    address range (10.78.0.1/24 unless set otherwise), and the address
-//!    pool and name lookup on it: a second network. The home network job
-//!    runs only the home bridge today, so the page says "needs a second
-//!    network" and how to make one by hand until then.
-//! 3. **The guest Wi-Fi name** on the radio, in that bridge, with guests
-//!    kept apart from each other: the wireless network job runs one
-//!    network name today, so the page says "needs a second Wi-Fi name".
-//! 4. **The gatekeeper** knowing `br-guest` as a guest connection, or its
+//!    address range (10.78.0.1/24 unless set otherwise): the home network
+//!    job makes it.
+//! 3. **The address pool** on it, which hands guests addresses and answers
+//!    their name lookups (the address pool job; NetworkManager's shared
+//!    mode or wick's own dnsmasq there).
+//! 4. **The guest Wi-Fi name** on the radio, in that bridge, with guests
+//!    kept apart from each other: the wireless network job's "Guest Wi-Fi",
+//!    a second network block in hostapd's file. It goes on the air only
+//!    while this wall is loaded, and this job refuses to take the wall down
+//!    while a guest Wi-Fi is in the bridge.
+//!
+//! The page shows each part as there or missing, read from the machine.
+//! 5. **The gatekeeper** knowing `br-guest` as a guest connection, or its
 //!    own drop-by-default would turn guests away.
 //!
 //! The wall goes up before the rest exists, so the moment `br-guest`
@@ -61,8 +66,9 @@ pub const ABOUT: wick_core::About = wick_core::About {
     },
 };
 
-/// The guest bridge's name when the settings name none.
-pub const DEFAULT_BRIDGE: &str = "br-guest";
+/// The guest bridge's name when the settings name none (named once, in
+/// `programs/hostapd.rs`, for the three jobs that use it).
+pub const DEFAULT_BRIDGE: &str = crate::programs::hostapd::GUEST_BRIDGE;
 
 /// The router's address on the guest network when the settings name none
 /// (proposed in docs/parity.md, guest-network; next to the board's home
@@ -258,6 +264,15 @@ impl Job for GuestNetwork {
         for clash in clashes {
             problems.push(Problem::about("address", format!("{clash} Choose a range no other network of the router uses.")));
         }
+        if !s.on && seen.running && !seen.access_points.is_empty() {
+            problems.push(Problem::about(
+                "on",
+                format!(
+                    "The guest Wi-Fi ({}) is in {bridge}: without the wall, guests could reach the home. Switch the Guest Wi-Fi off on the Wireless network page first.",
+                    seen.access_points.join(", ")
+                ),
+            ));
+        }
         if let Some(now) = &seen.bridge_addresses {
             if !now.is_empty() && !now.contains(&wanted) {
                 let shown: Vec<String> = now.iter().map(Cidr::to_string).collect();
@@ -305,7 +320,7 @@ fn page(s: &Settings, seen: &Seen) -> Node<Action> {
             Some(addresses) if !addresses.is_empty() => format!("2. The guest network {bridge}, with {addresses}."),
             Some(_) => format!("2. The guest network {bridge} exists, without an IPv4 address yet."),
             None => format!(
-                "2. A second network called {bridge} with the address {}. The Home network page runs only the home bridge today; until it makes a second one, make it by hand with NetworkManager (a bridge profile for {bridge}, ipv4.method shared, that address). The wall is ready for it.",
+                "2. A second network called {bridge} with the address {}: make it on the Home network page. The wall is ready for it.",
                 s.address()
             ),
         },
@@ -313,13 +328,13 @@ fn page(s: &Settings, seen: &Seen) -> Node<Action> {
     ));
     parts.push(part(
         seen.pool,
-        format!("3. Addresses and names for guests on {bridge} (NetworkManager's shared mode there): they come with the second network."),
-        "needs a second network",
+        format!("3. Addresses and names for guests on {bridge}: an address pool there (the Address pool page; NetworkManager's shared mode or wick's own dnsmasq)."),
+        "needs an address pool",
     ));
     parts.push(part(
         !seen.access_points.is_empty(),
         if seen.access_points.is_empty() {
-            format!("4. A guest Wi-Fi name on the radio, in {bridge}, with guests kept apart from each other. The Wireless network page runs one network name today (a second one, hostapd's multiple BSS, is not built).")
+            format!("4. A guest Wi-Fi name on the radio, in {bridge}, with guests kept apart from each other: turn on the Guest Wi-Fi on the Wireless network page. It goes on the air only while this wall is up.")
         } else {
             format!("4. The guest Wi-Fi: {} in {bridge}.", seen.access_points.join(", "))
         },
@@ -441,6 +456,25 @@ mod tests {
         let text = page(&with("10.78.0.1/24"), &board()).labels().join("\n");
         assert!(text.contains("needs a second network") && text.contains("needs a second Wi-Fi name"));
         assert!(text.contains("this wall alone keeps guests in"));
+    }
+
+    #[test]
+    fn the_wall_stays_while_a_guest_wifi_is_in_the_bridge() {
+        let seen = Seen { running: true, access_points: vec!["wlp3s0-guest".into()], ..board() };
+        let off = Settings { on: false, ..with("10.78.0.1/24") };
+        assert!(GuestNetwork.check(&off, &seen).iter().any(|p| p.says.contains("Switch the Guest Wi-Fi off")));
+        let no_wifi = Seen { running: true, ..board() };
+        assert!(GuestNetwork.check(&off, &no_wifi).is_empty(), "without a guest Wi-Fi the wall may go");
+    }
+
+    #[test]
+    fn the_page_names_where_each_missing_part_is_made() {
+        let text = page(&with("10.78.0.1/24"), &board()).labels().join("\n");
+        assert!(text.contains("make it on the Home network page"));
+        assert!(text.contains("needs an address pool") && text.contains("the Address pool page"));
+        assert!(text.contains("turn on the Guest Wi-Fi on the Wireless network page"));
+        let wifi = Seen { access_points: vec!["wlp3s0-guest".into()], pool: true, ..board() };
+        assert!(page(&with("10.78.0.1/24"), &wifi).labels().join("\n").contains("4. The guest Wi-Fi: wlp3s0-guest in br-guest."));
     }
 
     #[test]

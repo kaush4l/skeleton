@@ -5,7 +5,10 @@
 //! NetworkManager's shared table for the guest bridge), its own file, the
 //! boot file, `ip -j addr` (the guest bridge, its address and ports, the
 //! other networks), `iw dev` (an access point in the guest bridge is the
-//! guest Wi-Fi) and the roads to the internet (where guests may go).
+//! guest Wi-Fi), whether an address pool runs there (NetworkManager's
+//! shared table for the bridge, or the address pool's own dnsmasq unit
+//! `wick-dnsmasq@<bridge>.service`) and the roads to the internet (where
+//! guests may go).
 //!
 //! What it writes: `/etc/wick/nftables/wick_guest.nft`, two chains that
 //! touch only traffic from or to the guest bridge (their policy is accept,
@@ -34,10 +37,17 @@ use crate::address_plan;
 use crate::firewall::{nft_list, nft_strings, NOT_INTERNET_V4, NOT_INTERNET_V6};
 use crate::net::Cidr;
 use crate::programs::nft::{self, NewChain, OwnTable, TableState};
-use crate::programs::{ip, iw};
+use crate::programs::{ip, iw, systemctl};
 
-pub const TABLE: OwnTable =
-    OwnTable { name: "wick_guest", file: "/etc/wick/nftables/wick_guest.nft", check_file: "/etc/wick/nftables/wick_guest.check" };
+/// The address pool's own dnsmasq for one network (the address pool job's
+/// dnsmasq way runs one per network). Read, never changed.
+fn pool_unit(bridge: &str) -> String {
+    format!("wick-dnsmasq@{bridge}.service")
+}
+
+/// The wall's table, named in `programs/nft.rs` because the wireless
+/// network reads it too.
+pub const TABLE: OwnTable = nft::GUEST;
 
 /// The gatekeeper's table, read (never changed) to see whether it knows
 /// the guest bridge (A23: what another job left on the machine).
@@ -48,7 +58,15 @@ pub const WAY: WayAbout = WayAbout {
     id: "nftables",
     title: "nftables: wick's own table",
     trade_off: "A wall of its own that keeps guests in whether or not the gatekeeper is on, for IPv4 and IPv6, ready before the guest network exists; the guest network itself and its Wi-Fi name come from other jobs.",
-    reads: &[nft::READ_RULESET, nft::READ_BOOT_FILE, ip::READ_ADDRESSES, ip::READ_ROUTES_V4, ip::READ_ROUTES_V6, iw::READ_DEVICES],
+    reads: &[
+        nft::READ_RULESET,
+        nft::READ_BOOT_FILE,
+        ip::READ_ADDRESSES,
+        ip::READ_ROUTES_V4,
+        ip::READ_ROUTES_V6,
+        iw::READ_DEVICES,
+        Allow::Program { program: "systemctl", args: &["show", "-p", "ActiveState", "--value", "wick-dnsmasq@*.service"] },
+    ],
     changes: &[
         Change::low(Allow::File { path: TABLE.check_file }, "writes the new wall to a scratch copy that nothing loads"),
         Change::low(Allow::Program { program: "nft", args: &["-c", "-f", TABLE.check_file] }, "checks the scratch copy without loading it; changes nothing"),
@@ -79,9 +97,10 @@ impl Way<GuestNetwork> for Nftables {
         WAY
     }
 
-    fn looks(&self, _settings: &Settings, _own: &(), _seen: &Seen, _facts: &Facts) -> Vec<Look> {
+    fn looks(&self, settings: &Settings, _own: &(), _seen: &Seen, _facts: &Facts) -> Vec<Look> {
         let mut looks = nft::table_looks(&TABLE);
         looks.extend([ip::addresses(), ip::routes_v4(), ip::routes_v6(), iw::devices()]);
+        looks.push(systemctl::active_state(&pool_unit(&settings.bridge())));
         looks
     }
 
@@ -122,8 +141,10 @@ impl Way<GuestNetwork> for Nftables {
         seen.uplinks_now = ip::uplinks(&routes);
         let named: Vec<(String, String)> = seen.uplinks_now.iter().map(|u| (u.clone(), "the uplink".to_string())).collect();
         seen.claims = address_plan::seen_claims(&interfaces, &named);
+        let own_pool = systemctl::running(answers.get(&systemctl::active_state(&pool_unit(&bridge)))) == Some(true);
+        seen.pool = own_pool;
         if let Some(ruleset) = &facts.ruleset {
-            seen.pool = ruleset.has_table("ip", &format!("nm-shared-{bridge}"));
+            seen.pool |= ruleset.has_table("ip", &format!("nm-shared-{bridge}"));
             seen.gatekeeper_knows = ruleset
                 .has_table(nft::FAMILY, GATEKEEPER_TABLE)
                 .then(|| ruleset.interfaces_in(nft::FAMILY, GATEKEEPER_TABLE).contains(&bridge));
