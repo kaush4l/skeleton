@@ -39,12 +39,21 @@
 //! second access point. Transmit power can be capped within the radio's
 //! legal limit for the channel. A site survey listens to the networks
 //! around, only when the owner asks, on a radio that can do it while it is
-//! an access point. WPA2/WPA3-Enterprise sends each login to a RADIUS
+//! an access point. A channel planner ([`channel_plan`]) ranks every
+//! channel and width the radio may use, for speed, stability or a balance,
+//! from how busy each channel is (`iw dev <radio> survey dump`, read
+//! without disturbing anyone), the networks the last survey heard, radar
+//! and the power the rules allow; it recommends, and the owner applies the
+//! move as a normal plan. A schedule can check for a better channel and say
+//! so without changing anything. The [`channel_map`] draws the same
+//! neighbours as a picture. WPA2/WPA3-Enterprise sends each login to a RADIUS
 //! server (IEEE 802.1X, RFC 2865, RFC 3579). Not offered, with reasons on
 //! the page: WPS (its PIN can be guessed, and push-button lets in whoever
 //! presses first), mesh and WDS (this radio cannot be a mesh point or carry
 //! 4-address frames).
 
+pub mod channel_map;
+pub mod channel_plan;
 pub mod hostapd;
 pub mod nm_hotspot;
 
@@ -52,11 +61,12 @@ use std::fmt;
 use std::net::IpAddr;
 
 use serde::{Deserialize, Serialize};
-use wick_core::{Action, Changes, Choice, ColumnName, Field, FieldKind, Job, Node, Problem, Status, Tuning};
+use wick_core::{Action, Changes, Choice, ColumnName, Field, FieldKind, Job, Metric, Node, Problem, Reading, Status, Tuning};
 
 use crate::net::is_interface_name;
-use crate::programs::iw::{Neighbour, RadioRules};
+use crate::programs::iw::{ChannelLoad, Neighbour, RadioRules};
 use crate::programs::wpa::Passphrase;
+use channel_plan::{Advice, Goal, Ranking};
 
 pub const ABOUT: wick_core::About = wick_core::About {
     id: "wireless-network",
@@ -65,7 +75,8 @@ pub const ABOUT: wick_core::About = wick_core::About {
     summary: "The radio network phones and laptops join.",
     // The numbers that tune the radio are the hostapd way's own
     // (`hostapd::PARAMETERS`): NetworkManager's hotspot cannot set them.
-    parameters: &[],
+    // The channel planner's weights are the job's: every way plans alike.
+    parameters: channel_plan::PARAMETERS,
     guide: include_str!("../../../../../docs/manual/wireless-network.md"),
     source: file!(),
     wickd: wick_core::FromWickd {
@@ -182,6 +193,17 @@ pub struct Settings {
     /// Survey the networks around, now. A one-time request, never stored.
     #[serde(skip)]
     pub survey: bool,
+    /// What the channel planner aims for: speed, stability or a balance.
+    #[serde(default)]
+    pub goal: Goal,
+    /// The channel planner's weights the owner changed
+    /// ([`channel_plan::PARAMETERS`]); empty: every weight at its default.
+    #[serde(default, skip_serializing_if = "Tuning::is_empty")]
+    pub planner: Tuning,
+    /// Check for a better channel now, and stop with a note when there is
+    /// one (for a schedule). A one-time request, never stored.
+    #[serde(skip)]
+    pub channel_check: bool,
     /// Only to read files kept before the radio's numbers became the
     /// hostapd way's own (`way_settings` -> `tuning`). It must be empty:
     /// [`Job::check_file`] refuses a file that still keeps values here and
@@ -366,6 +388,9 @@ impl Default for Settings {
             most_power_dbm: None,
             radius: Radius::default(),
             survey: false,
+            goal: Goal::default(),
+            planner: Tuning::default(),
+            channel_check: false,
             old_tuning: Tuning::default(),
         }
     }
@@ -401,6 +426,11 @@ pub struct Seen {
     /// The networks the radio heard in its last survey; `None` when they
     /// could not be read.
     pub survey: Option<Vec<Neighbour>>,
+    /// How busy each channel was when the radio last listened there, and
+    /// its noise (`iw dev <radio> survey dump`); `None` when not read.
+    pub channel_load: Option<Vec<ChannelLoad>>,
+    /// The strongest signal of a joined device, as the radio hears it.
+    pub best_signal_dbm: Option<i32>,
 }
 
 /// What a radio in access-point mode is sending.
@@ -439,17 +469,27 @@ impl Job for WirelessNetwork {
             problems.extend(check_radio(settings, seen.radio.as_ref()));
             problems.extend(check_radio_more(settings, seen.radio.as_ref()));
         }
+        if problems.is_empty() && settings.channel_check {
+            problems.extend(check_for_better_channel(settings, seen));
+        }
         problems
     }
 
     fn check_file(&self, settings: &Settings) -> Vec<Problem> {
+        let mut problems = settings.planner.check(channel_plan::PARAMETERS);
+        problems.extend(check_planner(settings));
         if settings.old_tuning.is_empty() {
-            return Vec::new();
+            return problems;
         }
-        vec![Problem::general(format!(
+        problems.push(Problem::general(format!(
             "wireless-network.json keeps {} under \"settings\" -> \"tuning\", where wick kept the radio's numbers before they became the hostapd way's own. Move them to \"way_settings\" -> \"tuning\" in the same file.",
             settings.old_tuning.keys().join(", ")
-        ))]
+        )));
+        problems
+    }
+
+    fn metrics(&self, settings: &Settings, seen: &Seen) -> Vec<Metric> {
+        metrics(settings, seen)
     }
 }
 
@@ -460,6 +500,47 @@ pub fn radio_rules(settings: &Settings, seen: &Seen, devices: Option<&str>, radi
     let interface = interface(settings, seen)?;
     let phy = crate::programs::iw::parse_devices(devices?).into_iter().find(|r| r.interface == interface)?.phy;
     crate::programs::iw::parse_radios(radios?).into_iter().find(|r| r.phy == phy)
+}
+
+/// What every way reads about the air with the same `iw` questions
+/// ([`air_looks`]): the networks the last survey heard, how busy each
+/// channel is, and the strongest joined device's signal. Both ways call it
+/// from `see`, and wickd's channel map page reads the same answers.
+pub fn see_air(seen: &mut Seen, interface: &str, answers: &wick_core::Answers) {
+    use crate::programs::iw;
+    seen.survey = answers.text(&iw::survey(interface)).map(iw::parse_survey);
+    seen.channel_load = answers.text(&iw::channel_load(interface)).map(iw::parse_channel_load);
+    seen.best_signal_dbm =
+        answers.text(&iw::stations(interface)).and_then(|t| iw::parse_stations(t).iter().filter_map(|s| s.signal_dbm).max());
+}
+
+/// The step a schedule's "check for a better channel" runs once the check
+/// found none: the same passive reading again, so the line has something
+/// to run (a schedule runs only a plan with a step). Low impact.
+pub fn channel_check_step(interface: &str) -> wick_core::Step {
+    wick_core::Step::new(format!("Read again how busy each channel is ({interface}); nothing changes"))
+        .run(crate::programs::iw::channel_load_now(interface))
+        .notice("Nobody's Wi-Fi pauses: this only reads what the radio already counted. No better channel was found for the goal.")
+}
+
+/// A check for a better channel is a request of its own: mixed with other
+/// changes, it could not tell which channel to check.
+pub fn check_alone(old: &Settings, new: &Settings) -> Vec<Problem> {
+    let others_changed = (Settings { survey: false, channel_check: false, ..new.clone() }) != *old || new.survey;
+    if new.channel_check && others_changed {
+        return vec![Problem::about(
+            "channel_check",
+            "Check for a better channel as a change of its own: apply and keep the other changes first, then check.",
+        )];
+    }
+    Vec::new()
+}
+
+/// The questions [`see_air`] reads the answers of: all three only read
+/// what the kernel already knows, and disturb nobody.
+pub fn air_looks(interface: &str) -> [wick_core::Look; 3] {
+    use crate::programs::iw;
+    [iw::survey(interface), iw::channel_load(interface), iw::stations(interface)]
 }
 
 /// The interface a way should look at: the one in the settings, or else the
@@ -569,6 +650,28 @@ fn fields(s: &Settings) -> Vec<Field> {
             FieldKind::Toggle,
             "off",
         ),
+        Field::new(
+            "goal",
+            "Channel goal",
+            "channel planner objective: throughput, reliability, or both",
+            "What Best channel aims for when it compares channels. Speed picks the widest clean block, a radar channel too if it is clean. Stability picks a narrow channel without radar, with the least overlap and busy air. Balanced weighs both. It only recommends: nothing moves until you apply a plan.",
+            FieldKind::Choice {
+                options: vec![
+                    Choice::new("balanced", "Balanced (speed and stability)"),
+                    Choice::new("speed", "Speed (the widest clean block)"),
+                    Choice::new("stability", "Stability (narrow, no radar, least overlap)"),
+                ],
+            },
+            s.goal.word(),
+        ),
+        Field::new(
+            "channel_check",
+            "Check for a better channel",
+            "channel planner check: iw dev <radio> survey dump, read only (never stored)",
+            "For a schedule: reads again how busy each channel is (nobody's Wi-Fi pauses) and stops with a note when a better channel exists for the channel goal, which then shows on every page. It never moves the channel: you apply the move yourself.",
+            FieldKind::Toggle,
+            "off",
+        ),
     ];
     fields.extend(guest_fields(&s.guest));
     fields.extend(roaming_fields(s));
@@ -584,6 +687,7 @@ fn fields(s: &Settings) -> Vec<Field> {
         )
         .advanced(),
     );
+    fields.extend(s.planner.fields(channel_plan::PARAMETERS));
     fields
 }
 
@@ -810,6 +914,13 @@ fn take_changes(s: &mut Settings, changes: &Changes) -> Vec<Problem> {
     if let Some(survey) = changes.get("survey") {
         s.survey = survey == "on";
     }
+    if let Some(goal) = changes.get("goal").and_then(Goal::from_word) {
+        s.goal = goal;
+    }
+    if let Some(check) = changes.get("channel_check") {
+        s.channel_check = check == "on";
+    }
+    s.planner.apply(changes, channel_plan::PARAMETERS);
     for (key, switch) in
         [("neighbour_report", &mut s.neighbour_report), ("transition_help", &mut s.transition_help), ("fast_roaming", &mut s.fast_roaming)]
     {
@@ -917,7 +1028,36 @@ fn check(s: &Settings) -> Vec<Problem> {
     if s.survey && !s.on {
         problems.push(Problem::about("survey", "Switch the Wi-Fi on first: a survey listens with the access point's radio."));
     }
+    if s.channel_check && !s.on {
+        problems
+            .push(Problem::about("channel_check", "Switch the Wi-Fi on first: the check compares channels for the access point's radio."));
+    }
+    problems.extend(check_planner(s));
     problems
+}
+
+/// The planner's weights must make sense together: a network cannot count
+/// fully before it counts at all.
+fn check_planner(s: &Settings) -> Vec<Problem> {
+    let (faint, loud) = (s.planner.get(&channel_plan::FAINT), s.planner.get(&channel_plan::LOUD));
+    if faint < loud {
+        return Vec::new();
+    }
+    let says = format!("\"{}\" ({faint} dBm) must be below \"{}\" ({loud} dBm).", channel_plan::FAINT.label, channel_plan::LOUD.label);
+    vec![Problem::about(channel_plan::LOUD.key, says)]
+}
+
+/// A schedule's check: stop with a note when a better channel exists, so
+/// the owner hears of it; change nothing either way.
+fn check_for_better_channel(s: &Settings, seen: &Seen) -> Vec<Problem> {
+    let says = match channel_plan::rank_seen(s, seen) {
+        None => "The radio's rules (iw phy) could not be read, so no channel can be compared.".to_string(),
+        Some(ranking) => match ranking.better_channel() {
+            Some(better) => format!("{better} Nothing was changed: open Wireless network, Best channel, to plan the move."),
+            None => return Vec::new(),
+        },
+    };
+    vec![Problem::about("channel_check", says)]
 }
 
 /// The guest network needs its own name, a password unless it is open,
@@ -1123,11 +1263,21 @@ fn check_channel(band: Band, channel: u32, width: u32) -> Vec<Problem> {
 /// What the owner will notice while the radio restarts, for any way.
 pub fn notice(old: &Settings, new: &Settings) -> String {
     let mut says = vec!["Wi-Fi devices drop for about 5 s while the access point restarts.".to_string()];
+    if (old.band, old.channel, old.width) != (new.band, new.channel, new.width) {
+        says.push(format!(
+            "Every device joins again on {} by itself (a few need their Wi-Fi switched off and on). Without Keep, or with Undo, {} comes back.",
+            channel_plan::Block { band: new.band, channel: new.channel, width: new.width }.said(),
+            channel_plan::Block { band: old.band, channel: old.channel, width: old.width }.said()
+        ));
+    }
     if old.name != new.name || old.password != new.password || old.security != new.security || old.hidden != new.hidden {
         says.push(
             "Devices must join again with the new settings. If you are on this Wi-Fi, join again and press Keep before the time runs out, or everything goes back."
                 .to_string(),
         );
+    }
+    if (new.band, new.width) == (Band::TwoPointFour, 40) && (old.band, old.width) != (new.band, new.width) {
+        says.push(format!("Check this: {}. Best channel suggests 20 MHz there.", channel_plan::TWO_FOUR_WIDE));
     }
     if is_radar(new.band, new.channel) {
         says.push(format!(
@@ -1155,71 +1305,6 @@ pub fn notice(old: &Settings, new: &Settings) -> String {
 pub fn mobility_domain(name: &Ssid) -> String {
     let hash = name.as_str().bytes().fold(0x811c_9dc5u32, |hash, byte| (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193));
     format!("{:04x}", (hash >> 16) ^ (hash & 0xffff))
-}
-
-/// The 20 MHz channels a network on `channel` at `width` covers: itself at
-/// 20 MHz, its pair at 40 (the HT40+/- rule), its block of four at 80.
-pub fn channels_in_block(band: Band, channel: u32, width: u32) -> Vec<u32> {
-    match (band, width) {
-        (Band::Five, 80) => match BLOCKS_80.iter().find(|&&first| (first..first + 16).contains(&channel)) {
-            Some(first) => vec![*first, first + 4, first + 8, first + 12],
-            None => vec![channel],
-        },
-        (Band::Five, 40) => {
-            let from = if channel >= 149 { 149 } else { 36 };
-            let first = if ((channel - from) / 4).is_multiple_of(2) { channel } else { channel - 4 };
-            vec![first, first + 4]
-        }
-        _ => vec![channel],
-    }
-}
-
-/// One channel's share of the air in a survey: how many networks were heard
-/// with it as their main channel, and the strongest of them.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ChannelUse {
-    pub channel: u32,
-    pub networks: usize,
-    pub strongest_dbm: Option<i32>,
-}
-
-/// The networks heard, counted per 20 MHz channel of the band in use (the
-/// channel numbers come from the radio's own list, `iw phy`).
-pub fn channel_use(s: &Settings, heard: &[Neighbour], radio: &RadioRules) -> Vec<ChannelUse> {
-    let five = s.band == Band::Five;
-    // Each channel of the band in use, in the radio's own order, with the
-    // networks heard on its frequency.
-    let on_band = radio.channels.iter().filter(|c| radio.channel(c.number, five) == Some(*c));
-    on_band
-        .filter_map(|c| {
-            let here: Vec<&Neighbour> = heard.iter().filter(|n| n.frequency_mhz == Some(c.frequency_mhz)).collect();
-            let strongest_dbm = here.iter().filter_map(|n| n.signal_dbm).max();
-            (!here.is_empty()).then_some(ChannelUse { channel: c.number, networks: here.len(), strongest_dbm })
-        })
-        .collect()
-}
-
-/// The quietest channel this radio may start a network on, at the width in
-/// use: the fewest networks heard in its block, then the weakest of them.
-/// Only channels the settings' own checks and the radio's rules allow.
-pub fn quietest_channel(s: &Settings, heard: &[Neighbour], radio: &RadioRules) -> Option<u32> {
-    let uses = channel_use(s, heard, radio);
-    let candidates: Vec<u32> = match s.band {
-        Band::Five => CHANNELS_5.to_vec(),
-        Band::TwoPointFour => CHANNELS_2_4.collect(),
-    };
-    let busy = |channel: u32| {
-        let block = channels_in_block(s.band, channel, s.width);
-        let here: Vec<&ChannelUse> = uses.iter().filter(|u| block.contains(&u.channel)).collect();
-        (here.iter().map(|u| u.networks).sum::<usize>(), here.iter().filter_map(|u| u.strongest_dbm).max().unwrap_or(i32::MIN))
-    };
-    candidates
-        .into_iter()
-        .filter(|&channel| {
-            let at = Settings { channel, ..s.clone() };
-            check_channel(at.band, channel, at.width).is_empty() && check_radio(&at, Some(radio)).is_empty()
-        })
-        .min_by_key(|&channel| busy(channel))
 }
 
 // ---------------------------------------------------------------------------
@@ -1266,14 +1351,15 @@ fn page(s: &Settings, seen: &Seen) -> Node<Action> {
     }
     Node::column(vec![
         Node::card(card),
-        Node::card(settings_card(s)),
+        Node::card(settings_card(s, seen)),
         Node::card(guest_card(s)),
+        Node::card(planner_card(s, seen)),
         Node::card(survey_card(s, seen)),
         not_here(seen.radio.as_ref()),
     ])
 }
 
-fn settings_card(s: &Settings) -> Vec<Node<Action>> {
+fn settings_card(s: &Settings, seen: &Seen) -> Vec<Node<Action>> {
     let mut card = vec![Node::anchor("network"), Node::anchor("advanced"), Node::anchor("enterprise"), Node::heading("Settings")];
     let mut rows =
         vec![("Network name", "SSID", s.name.as_str().to_string()), ("Security", "key management", security_label(s.security).into())];
@@ -1307,6 +1393,9 @@ fn settings_card(s: &Settings) -> Vec<Node<Action>> {
             Node::badge("radar channel", Status::Warning),
             Node::body("This channel is shared with radar: after a restart the radio waits at least a minute before sending."),
         ]));
+    }
+    if let Some(warning) = channel_plan::two_four_wide_warning(channel_plan::rank_seen(s, seen).as_ref(), s) {
+        card.push(Node::row(vec![Node::badge("slows the neighbours", Status::Warning), Node::body(warning)]));
     }
     card.push(Node::anchor("roaming"));
     card.push(Node::heading("Moving between access points"));
@@ -1352,36 +1441,221 @@ fn guest_card(s: &Settings) -> Vec<Node<Action>> {
 fn survey_card(s: &Settings, seen: &Seen) -> Vec<Node<Action>> {
     let mut card = vec![Node::anchor("scan"), Node::heading("The air around")];
     let heard = seen.survey.as_deref().unwrap_or_default();
-    let Some(radio) = seen.radio.as_ref().filter(|_| !heard.is_empty()) else {
+    if heard.is_empty() {
         let can = seen.radio.as_ref().map(|r| r.scans_as_access_point);
         card.push(Node::body(match can {
-            Some(false) => "This radio cannot listen to other networks while it is the access point (iw phy), so no survey is offered: it would need the Wi-Fi off.",
-            _ => "No survey to show. \"Survey the air now\" lists the Wi-Fi networks around and the quietest channel. The radio leaves its channel for a moment to listen: devices may pause, and a few drivers drop them. The kernel keeps what was heard for a while; a new survey refreshes it.",
+            Some(false) => "This radio cannot listen to other networks while it is the access point (iw phy), so no survey is offered: it would need the Wi-Fi off. Best channel still compares how busy each channel is.",
+            _ => "No survey to show. \"Survey the air now\" lists the Wi-Fi networks around, and Best channel then counts them. The radio leaves its channel for a moment to listen: devices may pause, and a few drivers drop them. The kernel keeps what was heard for about 30 seconds, so look soon after a survey.",
         }));
+    } else {
+        card.push(channel_map::table(&channel_map::Map::of(s, seen)));
+        let ages: Vec<u64> = heard.iter().filter_map(|n| n.heard_ms_ago).collect();
+        if let Some(oldest) = ages.iter().max() {
+            card.push(Node::muted(format!(
+                "Heard in the last survey, the oldest {} s ago; the kernel forgets them after about 30 s.",
+                oldest / 1000
+            )));
+        }
+    }
+    card
+}
+
+/// The channel planner's card: the goal, the recommendation (with the form
+/// that plans the move), this channel's place, and the ranking.
+fn planner_card(s: &Settings, seen: &Seen) -> Vec<Node<Action>> {
+    let mut card = vec![Node::anchor("channels"), Node::heading("Best channel")];
+    let Some(ranking) = channel_plan::rank_seen(s, seen) else {
+        card.push(Node::body(
+            "The radio's rules (iw phy) could not be read, so which channels it may use is not known and none is compared.",
+        ));
         return card;
     };
-    let rows: Vec<Vec<Node<Action>>> = channel_use(s, heard, radio)
-        .iter()
-        .map(|u| {
-            let mine = if u.channel == s.channel { " (this network's channel)" } else { "" };
+    card.push(Node::muted(format!(
+        "Goal: {} (\"Channel goal\" in the settings). Each channel and width the radio may use gets points against it; fewer is better.",
+        ranking.goal.word()
+    )));
+    match ranking.advice() {
+        Advice::Stay => card.push(Node::row(vec![Node::badge("this channel is fine", Status::Ok), Node::body(ranking.says())])),
+        Advice::Move { to, .. } => {
+            card.push(Node::row(vec![Node::badge("a better channel exists", Status::Warning), Node::body(ranking.says())]));
+            card.push(move_form(s, &to.block));
+            card.push(Node::muted("Nothing moves until you apply that plan. The access point restarts on the new channel and every device joins again (a few seconds; a radar channel first listens for a minute). Press Keep once you are back on the Wi-Fi; without Keep, or with Undo, the old channel comes back."));
+        }
+    }
+    card.push(Node::body(match ranking.place() {
+        Some(place) => format!(
+            "This network's {} is number {place} of the {} the radio may use.",
+            ranking.current.block.said(),
+            ranking.best_first.len()
+        ),
+        None => {
+            format!("This network's {} is not one the radio may start a network on now (its rules, iw phy).", ranking.current.block.said())
+        }
+    }));
+    card.push(ranking_table(&ranking, &ranking.best_first, true));
+    if !ranking.wider.is_empty() {
+        card.push(Node::muted(format!(
+            "Wider than wick sets today: the radio and the rules allow {} MHz here, scored the same way for comparison; wick writes up to {} MHz.",
+            ranking.wider[0].block.width,
+            channel_plan::WIDEST_SETTABLE_MHZ
+        )));
+        card.push(ranking_table(&ranking, &ranking.wider, false));
+    }
+    card.push(Node::muted(planner_sources(&ranking)));
+    card
+}
+
+/// How many blocks the ranking table shows (the block in use is added
+/// when it is further down).
+const ROWS_SHOWN: usize = 10;
+
+fn ranking_table(ranking: &Ranking, list: &[channel_plan::Candidate], with_current: bool) -> Node<Action> {
+    let mut rows: Vec<(usize, &channel_plan::Candidate)> = list.iter().enumerate().take(ROWS_SHOWN).collect();
+    if with_current && ranking.place().is_none_or(|p| p > ROWS_SHOWN) {
+        let at = ranking.place().map_or(0, |p| p - 1);
+        rows.push((at, &ranking.current));
+    }
+    let rows = rows
+        .into_iter()
+        .map(|(at, c)| {
+            let mine = if c.block == ranking.current.block { " (this network)" } else { "" };
+            let place = if with_current && ranking.place().is_none() && c.block == ranking.current.block {
+                "-".into()
+            } else {
+                (at + 1).to_string()
+            };
             vec![
-                Node::body(format!("{}{mine}", u.channel)),
-                Node::body(u.networks.to_string()),
-                Node::body(u.strongest_dbm.map_or("unknown".into(), |d| format!("{d} dBm"))),
+                Node::body(place),
+                Node::body(match c.block.band {
+                    Band::Five => format!("{}{mine}", c.block.channel),
+                    Band::TwoPointFour => format!("{} (2.4 GHz){mine}", c.block.channel),
+                }),
+                Node::body(format!("{} MHz", c.block.width)),
+                Node::body(c.block.centre_mhz().map_or("unknown".into(), |f| format!("{f} MHz"))),
+                Node::body(c.sharing.len().to_string()),
+                Node::body(c.overlapping.len().to_string()),
+                Node::body(channel_plan::share(c.busy_per_mille)),
+                Node::body(channel_plan::dbm(c.noise_dbm)),
+                Node::body(if c.radar { "yes: 60 s check" } else { "no" }),
+                Node::body(channel_plan::whole(c.points.total()).to_string()),
+                Node::body(channel_plan::expect(c)),
             ]
         })
         .collect();
-    let columns =
-        vec![ColumnName::new("channel", "channel"), ColumnName::new("networks heard", "BSS count"), ColumnName::new("strongest", "signal")];
-    card.push(Node::Table { columns, rows });
-    let names: Vec<String> = heard.iter().map(|n| n.ssid.clone().unwrap_or_else(|| "(hidden)".into())).collect();
-    card.push(Node::muted(format!("Heard: {}.", names.join(", "))));
-    if let Some(quiet) = quietest_channel(s, heard, radio) {
-        let radar = if is_radar(s.band, quiet) { " (radar check: the radio waits a minute after each restart)" } else { "" };
-        card.push(Node::body(format!("Quietest channel this radio may use at {} MHz: {quiet}{radar}.", s.width)));
+    let columns = vec![
+        ColumnName::new("place", "rank"),
+        ColumnName::new("channel", "primary channel"),
+        ColumnName::new("width", "channel width"),
+        ColumnName::new("centre", "centre frequency"),
+        ColumnName::new("same channel", "co-channel BSSs"),
+        ColumnName::new("overlapping", "overlapping BSSs"),
+        ColumnName::new("busy", "busy time share"),
+        ColumnName::new("noise", "noise floor"),
+        ColumnName::new("radar", "DFS"),
+        ColumnName::new("points", "cost"),
+        ColumnName::new("what to expect", "effect"),
+    ];
+    Node::Table { columns, rows }
+}
+
+/// What the ranking was made from, in a sentence.
+fn planner_sources(ranking: &Ranking) -> String {
+    let heard = match ranking.heard {
+        0 => "no networks heard (no survey in the last 30 s)".to_string(),
+        1 => "1 network heard in the last survey".to_string(),
+        n => format!("{n} networks heard in the last survey"),
+    };
+    format!(
+        "Made from: the radio's rules (iw phy: radar, the power each channel allows), how busy {} channels were when the radio last listened there and their noise (iw survey dump, read without disturbing anyone; on the channel in use, this network's own devices count too), and {heard}.",
+        ranking.loads_counted
+    )
+}
+
+/// The form that plans the move: the band, channel and width fields of
+/// the settings form, filled with the recommendation. Sending it is the
+/// same check, plan, apply and keep as typing them in the settings.
+fn move_form(s: &Settings, to: &channel_plan::Block) -> Node<Action> {
+    let mut fields: Vec<Field> = fields(s).into_iter().filter(|f| matches!(f.key.as_str(), "band" | "channel" | "width")).collect();
+    for field in &mut fields {
+        field.value = match field.key.as_str() {
+            "band" => band_label(to.band).to_string(),
+            "channel" => to.channel.to_string(),
+            _ => to.width.to_string(),
+        };
     }
-    card.push(Node::muted("Each network is counted on its main channel; a wide one uses its neighbours too."));
-    card
+    Node::Form { on_submit: Action::Propose { job: ABOUT.id.into() }, fields, submit: format!("Plan the move to {}", to.said()) }
+}
+
+// ---------------------------------------------------------------------------
+// The numbers this job measures.
+// ---------------------------------------------------------------------------
+
+fn metrics(s: &Settings, seen: &Seen) -> Vec<Metric> {
+    let unknown = |why: &str| Reading::Unknown(why.to_string());
+    let off = "no access point is running";
+    let on_air = seen.on_air.as_ref();
+    let in_use = seen.channel_load.as_deref().and_then(|loads| loads.iter().find(|l| l.in_use));
+    let not_counted = "the radio's survey dump could not be read, or counted no time on this channel";
+    let ranking = channel_plan::rank_seen(s, seen);
+    let heard = seen.survey.as_deref().unwrap_or_default();
+    let on_our_channel = match (&ranking, heard.is_empty()) {
+        (Some(r), false) => Reading::Count(u64::try_from(r.current.sharing.len()).unwrap_or(u64::MAX)),
+        _ => unknown("no survey in the last 30 s (the kernel forgets what it heard); survey the air to count"),
+    };
+    let better = match ranking.as_ref().map(|r| (r, r.advice())) {
+        Some((r, Advice::Move { to, gain })) => Reading::State {
+            words: format!("{}, {} points better {}", to.block.said(), channel_plan::whole(gain), r.goal.aim()),
+            good: Some(false),
+        },
+        Some((r, Advice::Stay)) => Reading::State { words: format!("stay on {}", r.current.block.said()), good: Some(true) },
+        None => unknown("the radio's rules (iw phy) could not be read"),
+    };
+    vec![
+        Metric::new(
+            "channel",
+            "Channel",
+            "primary channel (IEEE 802.11 channel number)",
+            on_air.and_then(|a| a.channel).map_or(unknown(off), |c| Reading::State { words: c.to_string(), good: None }),
+        ),
+        Metric::new(
+            "channel_width",
+            "Channel width",
+            "operating channel width",
+            on_air.and_then(|a| a.width_mhz).map_or(unknown(off), Reading::Megahertz),
+        ),
+        Metric::new(
+            "frequency",
+            "Frequency",
+            "primary channel centre frequency",
+            on_air.and_then(|a| a.frequency_mhz).map_or(unknown(off), Reading::Megahertz),
+        ),
+        Metric::new(
+            "devices_joined",
+            "Devices on the Wi-Fi",
+            "associated stations",
+            seen.devices.map_or(unknown("the joined devices could not be read"), |n| Reading::Count(u64::try_from(n).unwrap_or(u64::MAX))),
+        ),
+        Metric::new(
+            "busy_share",
+            "Air busy on this channel",
+            "channel busy time / active time (survey dump)",
+            in_use.and_then(ChannelLoad::busy_per_mille).map_or(unknown(not_counted), Reading::PerMille),
+        ),
+        Metric::new(
+            "noise_floor",
+            "Background noise",
+            "noise floor",
+            in_use.and_then(|l| l.noise_dbm).map_or(unknown(not_counted), Reading::Dbm),
+        ),
+        Metric::new(
+            "best_signal",
+            "Strongest device signal",
+            "highest station signal (RSSI)",
+            seen.best_signal_dbm.map_or(unknown("no joined device's signal was read"), Reading::Dbm),
+        ),
+        Metric::new("networks_on_our_channel", "Other networks on this channel", "co-channel BSSs (last survey)", on_our_channel),
+        Metric::new("better_channel", "A better channel", "channel planner recommendation", better),
+    ]
 }
 
 fn not_here(radio: Option<&RadioRules>) -> Node<Action> {
@@ -1446,10 +1720,96 @@ pub fn concept() -> crate::concept::Concept {
     crate::concept::Concept::new(WirelessNetwork).way(hostapd::Hostapd).way(nm_hotspot::NmHotspot).build()
 }
 
+/// The board's air as both ways see it, from its recordings: the access
+/// point on 149 at 80 MHz, its radio's rules, the last survey (synthetic,
+/// see the fixtures README), how busy each channel was and the one phone
+/// joined. For the tests of this job's files.
+#[cfg(test)]
+pub(crate) fn board_air() -> (Settings, Seen) {
+    use crate::programs::{fixture, iw};
+    use wick_core::{Answer, Answers};
+    let s = Settings {
+        interface: "wlp3s0".into(),
+        name: Ssid::parse("Wick").unwrap_or_default(),
+        channel: 149,
+        width: 80,
+        ..Settings::default()
+    };
+    let (devices, radios) = (fixture("iw-dev.txt"), fixture("iw-phy.txt"));
+    let radio = radio_rules(&s, &Seen::default(), Some(&devices), Some(&radios));
+    let on_air = iw::parse_devices(&devices).into_iter().find(|r| r.is_access_point()).map(|r| OnAir {
+        interface: r.interface,
+        name: r.ssid,
+        channel: r.channel,
+        frequency_mhz: r.frequency_mhz,
+        width_mhz: r.width_mhz,
+    });
+    let mut answers = Answers::new();
+    for (look, file) in [
+        (iw::survey("wlp3s0"), "iw-wlp3s0-scan-dump.txt"),
+        (iw::channel_load("wlp3s0"), "iw-wlp3s0-survey-dump.txt"),
+        (iw::stations("wlp3s0"), "iw-wlp3s0-station-dump.txt"),
+    ] {
+        answers.insert(look, Answer::Text(fixture(file)));
+    }
+    let mut seen = Seen { radio, on_air, devices: Some(1), ..Seen::default() };
+    see_air(&mut seen, "wlp3s0", &answers);
+    (s, seen)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::programs::wpa::check_password;
+
+    #[test]
+    fn the_job_measures_its_channel_its_air_and_its_devices() {
+        let (s, seen) = board_air();
+        let metrics = WirelessNetwork.metrics(&s, &seen);
+        let reading = |id: &str| metrics.iter().find(|m| m.id == id).map(|m| m.reading.clone());
+        assert_eq!(reading("channel"), Some(Reading::State { words: "149".into(), good: None }));
+        assert_eq!(reading("channel_width"), Some(Reading::Megahertz(80)));
+        assert_eq!(reading("frequency"), Some(Reading::Megahertz(5745)));
+        assert_eq!(reading("devices_joined"), Some(Reading::Count(1)));
+        assert_eq!(reading("busy_share"), Some(Reading::PerMille(26)), "4 of 150 ms on the channel in use");
+        assert_eq!(reading("noise_floor"), Some(Reading::Dbm(-111)));
+        assert_eq!(reading("best_signal"), Some(Reading::Dbm(-46)), "the phone, from iw station dump");
+        assert_eq!(reading("networks_on_our_channel"), Some(Reading::Count(1)), "the hotel's other access point on 149");
+        let stay = Reading::State { words: "stay on channel 149 at 80 MHz".into(), good: Some(true) };
+        assert_eq!(reading("better_channel"), Some(stay));
+        let ids: Vec<&str> = metrics.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids.len(), 9);
+        assert!(metrics.iter().all(|m| !m.plain.is_empty() && !m.term.is_empty()));
+    }
+
+    #[test]
+    fn what_could_not_be_read_is_unknown_never_zero() {
+        let (s, _) = board_air();
+        let metrics = WirelessNetwork.metrics(&s, &Seen::default());
+        for id in ["channel", "busy_share", "noise_floor", "best_signal", "networks_on_our_channel", "better_channel", "devices_joined"] {
+            let reading = metrics.iter().find(|m| m.id == id).map(|m| m.reading.clone());
+            assert!(matches!(reading, Some(Reading::Unknown(_))), "{id}: {reading:?}");
+        }
+        let (s, mut seen) = board_air();
+        seen.survey = Some(Vec::new());
+        let quiet = WirelessNetwork.metrics(&s, &seen);
+        let count = quiet.iter().find(|m| m.id == "networks_on_our_channel").map(|m| m.reading.text()).unwrap_or_default();
+        assert!(count.starts_with("not known: no survey in the last 30 s"), "an empty survey is not proof of an empty sky: {count}");
+    }
+
+    #[test]
+    fn the_planners_weights_are_checked_together_and_on_load() {
+        let mut s = settings();
+        assert!(s.planner.set(&channel_plan::FAINT, -50) && s.planner.set(&channel_plan::LOUD, -60));
+        assert!(check(&s).iter().any(|p| p.says.contains("must be below")));
+        assert!(WirelessNetwork.check_file(&s).iter().any(|p| p.says.contains("must be below")));
+        let typed = Changes::check(&[("goal".to_string(), "speed".to_string())], &fields(&settings())).unwrap_or_else(|p| panic!("{p:?}"));
+        let mut taken = settings();
+        assert!(take_changes(&mut taken, &typed).is_empty());
+        assert_eq!(taken.goal, Goal::Speed);
+        let text = serde_json::to_string(&settings()).unwrap_or_default();
+        assert!(text.contains("\"goal\":\"balanced\"") && !text.contains("planner") && !text.contains("channel_check"), "{text}");
+    }
 
     fn settings() -> Settings {
         Settings {

@@ -48,6 +48,7 @@ const RECORDED: &[(&[&str], &str)] = &[
     (&["iw", "reg", "get"], include_str!("../fixtures/board/iw-reg.txt")),
     (&["iw", "phy"], include_str!("../fixtures/board/iw-phy.txt")),
     (&["iw", "dev", "wlp3s0", "scan", "dump"], include_str!("../fixtures/board/iw-wlp3s0-scan-dump.txt")),
+    (&["iw", "dev", "wlp3s0", "survey", "dump"], include_str!("../fixtures/board/iw-wlp3s0-survey-dump.txt")),
     (
         &["nmcli", "-t", "-f", "connection.interface-name,ipv4.method,ipv4.addresses", "connection", "show", "wick-lan"],
         include_str!("../fixtures/board/nmcli-wick-lan.txt"),

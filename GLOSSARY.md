@@ -140,6 +140,11 @@ learners can look it up.
 | **guest Wi-Fi** | second BSS (multiple BSSID), guest SSID | A second network name on the same radio, in the guest bridge, on the air only behind the guest wall. |
 | **survey** | site survey, AP scan (`scan ap-force`) | The access point listens to the networks around, only when asked. |
 | **transmit power** | tx power, mBm | How loud the radio may send; capped within the channel's legal limit. |
+| **busy time** | channel survey: busy / active time (`iw dev <radio> survey dump`, nl80211 GET_SURVEY) | How much of the time the radio listened on a channel the air was in use; read without disturbing anyone. |
+| **best channel** | channel planner (co-channel and adjacent-channel interference, DFS, PSD) | The Wi-Fi page's ranking of every channel and width the radio may use, by named weights, for speed, stability or a balance; it recommends, the owner applies. |
+| **same channel / overlapping** | co-channel / overlapping BSS | Networks whose main channel is ours take turns with us; networks whose block shares a 20 MHz part (2.4 GHz: channels within 4) talk over us. |
+| **block** | bonded channel (HT40, VHT80, VHT160) | The 20 MHz channels a network uses together, with its main (primary) one. |
+| **channel map** | spectrum occupancy chart (SVG) | Every network heard drawn as a bar over the frequencies it uses, as tall as it is loud; drawn, not yet on a page. |
 | **fast handover** | 802.11r fast BSS transition (FT-PSK) | Moving between access points without the full login. |
 | **RADIUS server** | 802.1X authentication server | Checks each person's login with Enterprise security. |
 | **login on the cable** | PPPoE (RFC 2516) | The router logs in with the provider's name and password before anything passes; packets are 8 bytes smaller (1492). |
