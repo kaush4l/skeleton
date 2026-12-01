@@ -551,7 +551,7 @@ it.
 
 ### Let IPsec reach home devices over IPv6
 
-On (the default): a home device with its own IPv6 address can take an IPsec
+On (as the first start sets it): a home device with its own IPv6 address can take an IPsec
 VPN connection from outside: ESP and AH, and the key exchange (IKE, UDP 500
 and 4500), pass from the uplink to the home zone over IPv6, as RFC 6092 asks
 of a home router (REC-21 to REC-24; OpenWrt ships the same rules). Off: only
