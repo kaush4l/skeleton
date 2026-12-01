@@ -2162,6 +2162,16 @@ mod tests {
         assert!(rules_for("details.help[open]").is_empty(), "nothing about the layout changes when it opens");
     }
 
+    /// UX-7: the scroll edge above the floating bar shows only once
+    /// content is under it: at rest the glow and rings reach the top.
+    #[test]
+    fn the_scroll_edge_waits_for_scrolling() {
+        let edge = rules_for("header.top ~ .frame::before");
+        for wanted in ["opacity: 0", "animation-timeline: scroll(root)", "animation-range: 0 40px"] {
+            assert!(edge.contains(wanted), "the edge has {wanted}: {edge}");
+        }
+    }
+
     /// UX-10: "On this page" is one quiet line that scrolls sideways, never
     /// a wall of blue pills.
     #[test]
