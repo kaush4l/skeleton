@@ -64,14 +64,18 @@ pub fn job_screen(about: &About, ways: &[WayStatus], page: Node<Action>, fields:
     let mut reference = Vec::new();
     match active {
         Some(_) => {
-            let (lead, numbers, rest) = split_page(page);
+            let PageParts { lead, numbers, rest } = split_page(page);
             cards.extend(lead);
             if !fields.is_empty() {
                 cards.push(Node::card(vec![
                     Node::anchor(SETTINGS_ANCHOR),
                     Node::heading("Change settings"),
                     Node::muted("Nothing runs yet. You will see the plan, with every command, before anything changes."),
-                    Node::Form { on_submit: Action::Propose { job: about.id.to_string() }, fields: fields.clone(), submit: "Check and show the plan".into() },
+                    Node::Form {
+                        on_submit: Action::Propose { job: about.id.to_string() },
+                        fields: fields.clone(),
+                        submit: "Check and show the plan".into(),
+                    },
                 ]));
             }
             cards.extend(numbers);
@@ -109,17 +113,25 @@ pub fn job_screen(about: &About, ways: &[WayStatus], page: Node<Action>, fields:
     Node::column(children)
 }
 
-/// A job's facts in three parts: what leads the page (everything up to and
-/// including the first card with a heading: a warning before it stays with
-/// it), its numbers ([`metrics_card`], found by its anchor), and the rest.
-fn split_page(page: Node<Action>) -> (Vec<Node<Action>>, Vec<Node<Action>>, Vec<Node<Action>>) {
+/// A job's facts in three parts ([`split_page`]).
+struct PageParts {
+    /// Everything up to and including the first card with a heading (a
+    /// warning before it stays with it).
+    lead: Vec<Node<Action>>,
+    /// The numbers it measures ([`metrics_card`], found by its anchor).
+    numbers: Vec<Node<Action>>,
+    /// The rest: reference.
+    rest: Vec<Node<Action>>,
+}
+
+fn split_page(page: Node<Action>) -> PageParts {
     let mut flat = Vec::new();
     flatten(page, &mut flat);
     let (numbers, flat): (Vec<_>, Vec<_>) = flat.into_iter().partition(|n| n.anchors().first() == Some(&METRICS_ANCHOR));
     let lead_end = flat.iter().position(|n| heading_of(n).is_some()).map_or(flat.len(), |at| at + 1);
     let mut lead = flat;
     let rest = lead.split_off(lead_end);
-    (lead, numbers, rest)
+    PageParts { lead, numbers, rest }
 }
 
 /// A column of cards, however deep, as the cards in it.
@@ -1257,7 +1269,10 @@ mod tests {
             assert!(anchors.contains(&id), "{id} missing: {anchors:?}");
         }
         let shown = text(&screen);
-        assert!(shown.contains("On this page:\nNow\nChange settings\nHow this job is done"), "the state, the form, then reference: {shown}");
+        assert!(
+            shown.contains("On this page:\nNow\nChange settings\nHow this job is done"),
+            "the state, the form, then reference: {shown}"
+        );
     }
 
     #[test]

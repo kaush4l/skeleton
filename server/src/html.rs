@@ -2037,7 +2037,9 @@ mod tests {
             assert!(row.contains(wanted), "the row has {wanted}: {row}");
         }
         let chip = rules_for(".row:has(> a ~ a ~ a) > a:not(.button)");
-        for wanted in ["white-space: nowrap", "color: var(--text)", "font-size: var(--small)", "font-weight: 500", "text-overflow: ellipsis"] {
+        for wanted in
+            ["white-space: nowrap", "color: var(--text)", "font-size: var(--small)", "font-weight: 500", "text-overflow: ellipsis"]
+        {
             assert!(chip.contains(wanted), "a chip has {wanted}: {chip}");
         }
     }
