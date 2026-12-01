@@ -23,23 +23,28 @@
 //! What a skin adds to the frame, all from wick's own data:
 //!
 //! - [`Glance`]: the small box at the top with the router's name, the time,
-//!   how long it has been switched on and the uplink's address, read fresh
-//!   for each page: two small files and two `ip -j` answers. Each read is
-//!   made as a job's active way that declared it (the machine refuses any
-//!   read a way did not declare), so the server names no job (CD3-11): it
-//!   asks for a read, and any way that may make it does;
+//!   how long it has been switched on and the uplink's address: two small
+//!   files and two `ip -j` answers, taken from what the machine said lately
+//!   (the lifecycle's [`Said`], P-24) and read only when no look did so
+//!   within `look_cache_seconds`. Each read is made as a job's active way
+//!   that declared it (the machine refuses any read a way did not
+//!   declare), so the server names no job (CD3-11): it asks for a read,
+//!   and any way that may make it does;
 //! - [`help_column`]: each setting's help, beside the form instead of under
 //!   a "?" (the `blue-tabs` skin hides the "?" of the settings it lists);
 //! - the menu inside the top bar (`dark-bar`, [`Skin::menu_on_top`]), where
 //!   no section starts open: a section's list opens when it is chosen.
 
+use std::sync::Arc;
+use std::time::Duration;
+
 use actix_web::{web, HttpResponse};
-use wick_core::{Action, Allow, Answer, Field, Level, Look, Node};
+use wick_core::{Action, Allow, Answer, Field, Level, Look, Node, WayAbout};
 use wick_router::layout::Layout;
 use wick_router::programs::{hostname, ip, proc};
 
 use crate::html::escape;
-use crate::lifecycle::Lifecycle;
+use crate::lifecycle::{Asking, Lifecycle, Said};
 
 /// A look drawn over a layout's frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -123,22 +128,31 @@ pub struct Glance {
     pub uplink: Option<String>,
 }
 
-/// The active ways the glance reads as (taken under the lifecycle, cheaply).
-pub fn glance_ways(life: &Lifecycle) -> Vec<wick_core::WayAbout> {
-    life.concepts().iter().filter_map(|c| c.way()).collect()
+/// What the glance reads as and from: the active ways, what the machine
+/// said lately, and a page's terms for how fresh an answer must be.
+pub struct GlanceReads {
+    ways: Vec<WayAbout>,
+    said: Arc<Said>,
+    asking: Asking,
 }
 
-/// Read the glance now, as `ways` on `machine`. Each read is made as the
-/// first job's active way that declared it; with no such way (or no answer)
-/// that line says "unknown". Nothing is changed, and no job's look is
-/// started. Four reads of the machine: the page calls it after the
-/// lifecycle is let go, so other pages do not wait for them (research
-/// RQ-H2).
-pub fn glance_with(ways: &[wick_core::WayAbout], machine: &dyn wick_router::machine::Machine) -> Glance {
+/// What the glance reads as and from, taken under the lifecycle, cheaply.
+pub fn glance_ways(life: &Lifecycle, now: Duration) -> GlanceReads {
+    let (said, asking) = life.said_for_a_page(now);
+    GlanceReads { ways: life.concepts().iter().filter_map(|c| c.way()).collect(), said, asking }
+}
+
+/// Read the glance now, on `machine`. Each read is made as the first job's
+/// active way that declared it; with no such way (or no answer) that line
+/// says "unknown". Nothing is changed, and no job's look is started. At
+/// most four reads of the machine, none when a look made them lately: the
+/// page calls it after the lifecycle is let go, so other pages do not wait
+/// for them (research RQ-H2).
+pub fn glance_with(reads: &GlanceReads, machine: &dyn wick_router::machine::Machine) -> Glance {
     let read = |allow: &Allow, look: &Look| -> Option<String> {
-        let way = ways.iter().find(|way| way.reads.contains(allow))?;
-        match machine.look(way, look) {
-            Answer::Text(text) => Some(text),
+        let way = reads.ways.iter().find(|way| way.reads.contains(allow))?;
+        match reads.said.ask(machine, way, look, GLANCE, reads.asking).0.as_ref() {
+            Answer::Text(text) => Some(text.clone()),
             _ => None,
         }
     };
@@ -147,6 +161,9 @@ pub fn glance_with(ways: &[wick_core::WayAbout], machine: &dyn wick_router::mach
     let uplink = uplink_address(read(&ip::READ_ROUTES_V4, &ip::routes_v4()), read(&ip::READ_ADDRESSES, &ip::addresses()));
     Glance { name, time: time_now(), up, uplink }
 }
+
+/// Who the glance's reads are asked for, in what the machine said lately.
+const GLANCE: &str = "the glance";
 
 /// The uplink's address from `ip -j -4 route` and `ip -j addr`: the first
 /// IPv4 address on the interface of the main table's default route (the
