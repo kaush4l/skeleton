@@ -851,7 +851,7 @@ fn while_answers_not_taken_hold_too_much_no_new_page_is_made() {
     let (wick, folder) = wick_with("web-held", steady);
     let running = start(&wick, limits(), 64);
     let target = target(running.address, &wick);
-    let never_reading = load::never_read(&target, "/test/big?kib=2048", 4, 1);
+    let never_reading = load::never_read(&target, "/test/big?kib=4096", 8, 2);
     std::thread::sleep(Duration::from_millis(500));
     let held = wick.steady.held_bytes();
     assert!(held > 1024 * 1024, "the never-taken answers are counted: {held}");

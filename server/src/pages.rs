@@ -460,7 +460,7 @@ async fn overview(req: HttpRequest, wick: web::Data<Wick>) -> HttpResponse {
         let layout = layout_named(&shared, chosen)?;
         // The monitor's cards first, from its own lock, before the lifecycle's;
         // then how fast wickd itself answers (`steady.rs`, A147).
-        let monitor = (shared.cards.status)(&shared);
+        let mut monitor = (shared.cards.status)(&shared);
         // The home jobs' looks are made outside the lifecycle; under it only
         // what the page needs is copied, and it is let go before the
         // journal's tail is read and the page is drawn, so views of this
@@ -479,6 +479,9 @@ async fn overview(req: HttpRequest, wick: web::Data<Wick>) -> HttpResponse {
                 states.extend(life.first_card(job, now));
             }
             let mistakes = if owners_layouts { layout_mistakes(&shared, &mut life) } else { None };
+            // The guard's fact is the one every page's banner reuses (cached).
+            let held = crate::boot::first_guard_held(&life);
+            monitor.splice(0..0, held_guard_card(held, life.guard_runs(now)));
             (states, waiting_lines(&life, now), every_page(&life, layout), mistakes)
         };
         let shown = usize::try_from(shared.parameter(&crate::config::RECENT_SHOWN)).unwrap_or(0);
@@ -516,6 +519,23 @@ fn after_waiting(screen: Node<Action>, cards: Vec<Node<Action>>) -> Node<Action>
 }
 
 /// What waits for the owner, one sentence each.
+/// K-86: while the first guard is held and wick's gatekeeper does not run,
+/// nothing of wick's guards the router at boot; the Status page says so
+/// under "Waiting for you", with the one command that turns it on. (When
+/// whether the gatekeeper runs cannot be told, the guard's own banner on
+/// every page says that.)
+fn held_guard_card(held: bool, gatekeeper_runs: Result<bool, String>) -> Option<Node<Action>> {
+    (held && gatekeeper_runs == Ok(false)).then(|| {
+        Node::card(vec![Node::row(vec![
+            Node::badge("first guard held", Status::Warning),
+            Node::body(format!(
+                "The first guard is held: nothing of wick's guards the router at boot. Turn it on with: {}",
+                crate::install::TURN_ON
+            )),
+        ])])
+    })
+}
+
 fn waiting_lines(life: &Lifecycle, now: Duration) -> Vec<String> {
     let title = |job: &str| life.concept(job).map(|c| c.about().title).unwrap_or("a job");
     let mut lines = Vec::new();
@@ -2246,5 +2266,16 @@ mod tests {
         let Node::Column { children, .. } = after_waiting(screen, vec![Node::card(vec![Node::anchor("monitor")])]) else { panic!() };
         assert_eq!(children.len(), 4);
         assert!(children[2].card_with_anchor("monitor").is_some());
+    }
+
+    /// K-86: while the first guard is held and wick's gatekeeper does not
+    /// run, the Status page says so, with the command; not otherwise.
+    #[test]
+    fn a_held_first_guard_is_said_only_while_no_gatekeeper_runs() {
+        let said = format!("{:?}", held_guard_card(true, Ok(false)));
+        assert!(said.contains("The first guard is held") && said.contains(crate::install::TURN_ON), "{said}");
+        assert_eq!(held_guard_card(true, Ok(true)), None, "the gatekeeper runs: nothing to say");
+        assert_eq!(held_guard_card(false, Ok(false)), None, "the first guard is not held");
+        assert_eq!(held_guard_card(true, Err("could not read".into())), None, "the guard's own banner says that");
     }
 }
