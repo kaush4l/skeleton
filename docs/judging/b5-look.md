@@ -312,3 +312,15 @@ None: "Glass" is a word in the sheet ("on", "off"), not a term; "More on this pa
   `glass: asked.glass.as_deref() != Some("off")` in `draw`'s one `Frame` (`pages.rs`); `glass:
   true` in each test `Frame` (`pages.rs` twice, `concepts.rs`, `html.rs`). A new test at the end
   of `handler_tests.rs`.
+
+## The gate (part 2)
+
+`scripts/check.sh` exits 0 on `ec7e3f9` (with `dev/firmware` `41704ef` merged): the compiler, no
+local paths, no merge leftovers, formatting, clippy, **2,267 tests passed, none failed** (the
+structure test among them: `html.rs` under its 1,500 lines once the stylesheet's assembly left
+for `html/stylesheet.rs`), the soak (step 3b: 1,100 to 1,137 answers a second, 0 broken), the
+board binary. cargo-deny and cargo-audit: NOT CHECKED (not installed here).
+
+Board binary (`aarch64-unknown-linux-musl`, release): **8,549,864 bytes** at the end of part 1,
+**8,722,848** now, of 12,000,000. Most of the difference is the merges (state, bits, health,
+the pages lane's step A); this lane's part is markup, a stylesheet and two small checks.
