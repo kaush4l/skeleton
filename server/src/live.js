@@ -55,6 +55,16 @@ document.addEventListener('DOMContentLoaded', function () {
     }
     var waiting = main.querySelector('.live-waiting');
     if (waiting) { waiting.classList.toggle('waits', live.waiting.count > 0); }
+    var top = document.getElementById('live-top');
+    if (top && live.shield && live.shield.top) {
+      top.replaceChildren.apply(top, live.shield.top.map(function (t) {
+        var li = document.createElement('li');
+        li.appendChild(span('live-name', t[0]));
+        li.appendChild(document.createTextNode(' '));
+        li.appendChild(span('live-meta', t[1]));
+        return li;
+      }));
+    }
     if (rows) {
       rows.replaceChildren.apply(rows, live.devices.map(row));
       var empty = document.getElementById('live-empty');

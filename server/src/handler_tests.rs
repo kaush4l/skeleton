@@ -253,15 +253,30 @@ fn each_role_sees_only_its_views() {
                 (answer.status(), String::from_utf8_lossy(&read_body(answer).await).into_owned())
             }
         };
-        for path in ["/live", "/household", "/dev", "/admin", "/"] {
+        for path in ["/live", "/control", "/learn", "/household", "/dev", "/"] {
             let (code, html) = status(path, cookie.clone()).await;
             assert_eq!(code, StatusCode::OK, "{path}");
             let nav = html.split("aria-label=\"Views\">").nth(1).and_then(|n| n.split("</nav>").next()).unwrap_or_default().to_string();
-            for view in ["/live", "/household", "/dev"] {
-                assert!(nav.contains(&format!("href=\"{view}\"")), "{path}: {nav}");
+            let mut at = 0;
+            for view in ["/live", "/control", "/learn", "/household", "/dev"] {
+                let here = nav.find(&format!("href=\"{view}\"")).unwrap_or_else(|| panic!("{path}: {view} in {nav}"));
+                assert!(here >= at, "Dashboard · Control · Learn · Home · Developer: {nav}");
+                at = here;
             }
-            assert!(nav.contains("href=\"/\"") && nav.contains("Admin"), "{path}: {nav}");
         }
+        let (_, control) = status("/control", cookie.clone()).await;
+        for area in ["Internet", "Home network", "Privacy &amp; ad block", "Devices", "System"] {
+            assert!(control.contains(area), "Control has the area {area}");
+        }
+        assert!(control.contains("<summary") && control.contains("Advanced"), "the advanced part is folded");
+        assert!(control.contains("href=\"/c/blocklist\"") && control.contains("href=\"/learn#section-control\""), "{control}");
+        for (old, new) in [("/admin", "/control"), ("/guide", "/learn")] {
+            let answer = call_service(&app, get(old).insert_header(("cookie", cookie.clone())).to_request()).await;
+            assert_eq!(answer.status(), StatusCode::PERMANENT_REDIRECT, "{old}");
+            assert_eq!(answer.headers().get("location").and_then(|l| l.to_str().ok()), Some(new));
+        }
+        let (_, learn) = status("/learn", cookie.clone()).await;
+        assert!(learn.contains("Best setup") && learn.contains("Tailscale") && learn.contains("href=\"/concepts\""), "{learn}");
         let household = format!("{SESSION_COOKIE}={household}");
         let (code, html) = status("/household", household.clone()).await;
         assert_eq!(code, StatusCode::OK);
@@ -269,14 +284,17 @@ fn each_role_sees_only_its_views() {
             html.contains("Is the internet OK?") && !html.contains("href=\"/dev\"") && !html.contains("popovertarget=\"menu\""),
             "{html}"
         );
-        for path in ["/live", "/dev", "/state", "/", "/c/blocklist", "/admin", "/api/jobs"] {
+        for path in ["/live", "/dev", "/state", "/", "/control", "/c/blocklist", "/api/jobs"] {
             assert_eq!(status(path, household.clone()).await.0, StatusCode::FORBIDDEN, "household: {path}");
         }
+        for path in ["/learn", "/guide/glossary", "/concepts"] {
+            assert_eq!(status(path, household.clone()).await.0, StatusCode::OK, "household: {path}");
+        }
         let developer = format!("{SESSION_COOKIE}={developer}");
-        for path in ["/live", "/dev", "/state", "/concepts"] {
+        for path in ["/live", "/dev", "/state", "/concepts", "/learn"] {
             assert_eq!(status(path, developer.clone()).await.0, StatusCode::OK, "developer: {path}");
         }
-        for path in ["/household", "/", "/c/blocklist", "/admin"] {
+        for path in ["/household", "/", "/c/blocklist", "/control"] {
             assert_eq!(status(path, developer.clone()).await.0, StatusCode::FORBIDDEN, "developer: {path}");
         }
         let form = post("/c/blocklist").insert_header(("cookie", developer.as_str())).to_request();
@@ -382,7 +400,7 @@ fn in_apply_mode_every_page_says_while_wicks_gatekeeper_is_not_running() {
         let (cookie, _) = owner(&wick);
         run(async move {
             let app = init_service(app(wick, REQUEST_LIMIT)).await;
-            for path in ["/", "/c/devices", "/guide"] {
+            for path in ["/", "/c/devices", "/learn"] {
                 let page = call_service(&app, get(path).insert_header(("cookie", cookie.as_str())).to_request()).await;
                 let html = String::from_utf8_lossy(&read_body(page).await).into_owned();
                 assert_eq!(html.contains("no firewall of wick&#39;s"), shown, "{path}, without_wicks_firewall {without}");
@@ -782,7 +800,7 @@ fn the_guide_links_the_course_and_moving_from_dd_wrt_with_no_link_to_an_unserved
     run(async move {
         let app = init_service(app(wick, REQUEST_LIMIT)).await;
         let page = |path: &'static str| get(path).insert_header(("cookie", cookie.as_str())).to_request();
-        let guide = String::from_utf8_lossy(&read_body(call_service(&app, page("/guide")).await).await).into_owned();
+        let guide = String::from_utf8_lossy(&read_body(call_service(&app, page("/learn")).await).await).into_owned();
         for path in ["/guide/course", "/guide/moving-from-dd-wrt"] {
             assert!(guide.contains(&format!("href=\"{path}\"")), "the Guide links {path}");
         }

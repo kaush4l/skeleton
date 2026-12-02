@@ -204,6 +204,42 @@ pub const AREAS: &[Area] = &[
     },
 ];
 
+/// One area of the Control view (`/control`): its anchor and name, the
+/// jobs a person sets first, then the rest, folded under "Advanced".
+/// Every built job is in exactly one (a test says so). The server adds
+/// the places that are not a job's page (what waits, backups, the import).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ControlArea {
+    pub anchor: &'static str,
+    pub name: &'static str,
+    pub basic: &'static [&'static str],
+    pub advanced: &'static [&'static str],
+}
+
+/// The Control view's areas, in the order it lists them.
+pub const CONTROL_AREAS: &[ControlArea] = &[
+    ControlArea {
+        anchor: "internet",
+        name: "Internet",
+        basic: &["uplink", "health-checks"],
+        advanced: &["load-balancing", "ipv6", "tunnel", "traffic-shaping", "road-map", "road-rules", "address-sharing"],
+    },
+    ControlArea {
+        anchor: "home",
+        name: "Home network",
+        basic: &["wireless-network", "home-network", "guest-network"],
+        advanced: &["address-pool", "name-lookup", "door-forwarding", "hosting", "time-server"],
+    },
+    ControlArea { anchor: "privacy", name: "Privacy & ad block", basic: &["blocklist"], advanced: &["gatekeeper"] },
+    ControlArea { anchor: "devices", name: "Devices", basic: &["devices", "access-rules", "usage"], advanced: &["schedules"] },
+    ControlArea {
+        anchor: "router",
+        name: "System",
+        basic: &["backup", "admin-access"],
+        advanced: &["system", "software", "diagnostics", "board"],
+    },
+];
+
 /// The jobs whose page shows who is at home: the device list, and each
 /// device's usage (decision A99, docs/standard.md D-10). An agent's token
 /// sees them only with the owner's word (`server/src/mcp.rs`, K-1).
@@ -284,6 +320,10 @@ mod tests {
         for id in &known {
             let areas: Vec<&str> = AREAS.iter().filter(|a| a.jobs.contains(id)).map(|a| a.name).collect();
             assert_eq!(areas.len(), 1, "place {id} in one area of registry::AREAS (it is in {areas:?})");
+        }
+        for id in built().iter().map(|c| c.about().id) {
+            let areas = CONTROL_AREAS.iter().filter(|a| a.basic.contains(&id) || a.advanced.contains(&id)).count();
+            assert_eq!(areas, 1, "place {id} in one area of registry::CONTROL_AREAS");
         }
         for id in AREAS.iter().flat_map(|a| a.jobs.iter()) {
             assert!(known.contains(id), "{id} is in an area but is not a job");

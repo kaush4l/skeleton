@@ -969,9 +969,9 @@ mod tests {
             let opening = format!("<html lang=\"en\"{skin} data-layout=\"{}\" data-theme=\"dark\">", shape_class(layout.frame));
             assert!(out.contains(&opening), "{opening}\n{out}");
             let marked = if Skin::of(layout).is_some() {
-                "<a href=\"/dev\" aria-current=\"page\">Developer</a>"
+                "<a href=\"/learn\" aria-current=\"page\">Learn</a>"
             } else {
-                "<a href=\"/dev\" class=\"sign-state\" aria-current=\"page\"><span>Developer</span></a>"
+                "<a href=\"/learn\" class=\"sign-guide\" aria-current=\"page\"><span>Learn</span></a>"
             };
             assert!(out.contains(marked), "the view in use is marked");
             if Skin::of(layout).is_some() {
@@ -1479,7 +1479,7 @@ mod tests {
         assert!(job.contains("<button type=\"button\" class=\"menu-tab sign-menu\" popovertarget=\"menu\" aria-current=\"true\"><span>Menu</span></button>"), "{job}");
         assert_eq!(job.matches("aria-current").count(), 1, "{job}");
         let status = tools("/");
-        assert!(status.contains("<a href=\"/\" class=\"sign-status\" aria-current=\"page\"><span>Admin</span></a>"), "{status}");
+        assert!(status.contains("<a href=\"/control\" class=\"sign-status\" aria-current=\"page\"><span>Control</span></a>"), "{status}");
         assert_eq!(status.matches("aria-current").count(), 1, "{status}");
         let tab = rules_for("nav.tools :is(a, .menu-tab)").replace(' ', "");
         for part in ["min-height:56px", "flex-direction:column", "font-size:var(--caption)", "font-weight:500", "white-space:nowrap"] {
@@ -1487,7 +1487,7 @@ mod tests {
         }
         let sign = rules_for("nav.tools :is(a, .menu-tab)::before").replace(' ', "");
         assert!(sign.contains("width:24px") && sign.contains("height:24px") && sign.contains("mask:var(--sign)"), "{sign}");
-        for name in ["status", "live", "home", "state", "menu"] {
+        for name in ["status", "live", "guide", "home", "state", "menu"] {
             assert!(rules_for(&format!("nav.tools .sign-{name}")).contains("--sign:"), "a sign for {name}");
         }
         assert!(rules_for("nav.tools .menu-tab[aria-current]").contains("var(--lens)"));
@@ -2150,7 +2150,8 @@ mod tests {
     fn a_frameless_owners_page_has_the_bar() {
         let owners = bare_page_start("Live speed", None, "", Some(crate::roles::Role::Admin));
         assert!(owners.contains("<header class=\"top bare\"><a class=\"brand\" href=\"/live\">"), "{owners}");
-        assert!(owners.contains("<a href=\"/\" class=\"sign-status\"><span>Admin</span></a></nav></header>"), "{owners}");
+        assert!(owners.contains("<a href=\"/learn\" class=\"sign-guide\"><span>Learn</span></a>"), "{owners}");
+        assert!(owners.contains("<a href=\"/dev\" class=\"sign-state\"><span>Developer</span></a></nav></header>"), "{owners}");
         assert!(!bare_page_start("Log in", None, "", None).contains("<header"), "the login has no bar");
     }
 
