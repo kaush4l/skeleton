@@ -1065,6 +1065,15 @@ fn take_changes(s: &mut Settings, changes: &Changes) -> Vec<Problem> {
         }
         None => {}
     }
+    // With the channel chosen at start the number is only a fallback: on
+    // another band it becomes that band's first channel every country
+    // allows, so one plan can change band and choose at start (NET-31).
+    if s.channel_auto && !in_band(s.band, s.channel) {
+        s.channel = match s.band {
+            Band::TwoPointFour => *CHANNELS_2_4_EVERYWHERE.start(),
+            Band::Five => Settings::default().channel,
+        };
+    }
     if let Some(width) = changes.get("width").and_then(|w| w.parse().ok()) {
         s.width = width;
     }
@@ -1489,6 +1498,14 @@ fn check_radio_more(s: &Settings, radio: Option<&RadioRules>) -> Vec<Problem> {
         ));
     }
     problems
+}
+
+/// Is this a channel number of the band (whatever the country allows)?
+fn in_band(band: Band, channel: u32) -> bool {
+    match band {
+        Band::TwoPointFour => CHANNELS_2_4.contains(&channel),
+        Band::Five => CHANNELS_5.contains(&channel),
+    }
 }
 
 fn check_channel(band: Band, channel: u32, width: u32) -> Vec<Problem> {
