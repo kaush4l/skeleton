@@ -82,7 +82,7 @@ A short look at two departments after their fixes, on `ac55108`: security 9.3, b
   (NET-24); a masquerade names its sources; an IPv6 sender is its /64 for the SYN limit
   (NET-27); the IPv6 counting sets forget a silent address after a day, and Usage says when
   a set is full (NET-30). These plans' lines changed on purpose.
-- **While the server is nearly full an answer nobody takes is cut after 2 s, and past 32 MiB
+- **While the server is nearly full an answer nobody takes is cut after 2 s, and past 16 MiB
   of untaken answers a new request gets 503** before its page is made (RUN-12).
 - **Devices is a list of records and fits its card** (UX-27, K-15); the bar keeps the page's
   title and is one row from 1024 px (UX-29 in part, UX-30); a change waiting for Keep stays
