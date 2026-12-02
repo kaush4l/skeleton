@@ -201,7 +201,7 @@ Every value here is passed in by the caller and returned by value or by borrow.
 | live graphs | the speed page, read only while someone watches | `/graphs`, `graphs::rate` | `server/src/graphs.rs` |
 | live page | the Dashboard view read in two seconds: internet, devices now, the router, blocked names and health checks, what waits; JSON for its script | `/live`, `/api/live`, `/live.js`, `live::gather` | `server/src/live.rs` |
 | roles | a login's role (admin, developer, household) and the four views: which view an address belongs to, which role may see it, deny by default | `roles::view_of`, `roles::may`, `View::allows` | `server/src/roles.rs` |
-| views | the one top nav's own pages (Home, Developer, Admin) and the door that answers 403 to a role a view is not open to | `/home`, `/dev`, `/admin`, `views::door`, `views::home_screen` | `server/src/views.rs` |
+| views | the one top nav's own pages (Home, Developer, Admin) and the door that answers 403 to a role a view is not open to | `/household`, `/dev`, `/admin`, `views::door`, `views::home_screen` | `server/src/views.rs` |
 | pacing a connection's reads | each accepted connection is read through a pacer: a step of 4 KiB while it waits for a request, a body's length while the guard reads it, nothing while a request is answered or its answer not yet taken, so pipelined requests are not read ahead (RUN-21) | `Paced`, `Pace`, `READ_STEP`, `reading::stream_of` | `server/src/reading.rs` |
 | steady answers | the outermost layer around every request: refuses too big a head, cuts a late answer (503), turns a panic into a 500, times each answer by kind; `/api/wickd` gives those times (A147) | `steady::steady`, `Steady`, `steady::watch_worker`, `steady::on_connect`, `steady::watch_panics` | `server/src/steady.rs` |
 | auto check | runs the fixed list of read-only checks for the owner, an agent or the health tick; keeps the newest reports | `Wick::run_auto_check`, `auto_check::Reports` | `server/src/auto_check.rs` |
@@ -236,7 +236,7 @@ sends a ping and a name lookup: `read` means "changes nothing", not "sends nothi
 | `keep` | apply | keeps a low-impact change the same token applied | `Lifecycle::keep` |
 | `undo` | apply | undoes a change the same token applied | `Lifecycle::undo` |
 
-**The routes.** `/` overview (the Admin view); `/home` the Home view, `/dev` the Developer console, `/admin` the owner's settings in one list (`views.rs`); `/c/{job}` a job (GET draws, POST proposes); `/plans/{plan}`
+**The routes.** `/` overview (the Admin view); `/household` the Home view, `/dev` the Developer console, `/admin` the owner's settings in one list (`views.rs`); `/c/{job}` a job (GET draws, POST proposes); `/plans/{plan}`
 and `/plans/{plan}/apply`, `/plans/{plan}/confirm` (the password again, by GET), `/plans/{plan}/approve`, `/plans/{plan}/decline`; `/keep`,
 `/undo`; `/old/{layout}` and `/old/{layout}/{number}` an old product's menu and its pages;
 `/guide` and `/guide/{page}` the manual; `/concepts` every job on one page; `/lifecycle` the

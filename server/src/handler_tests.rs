@@ -253,17 +253,17 @@ fn each_role_sees_only_its_views() {
                 (answer.status(), String::from_utf8_lossy(&read_body(answer).await).into_owned())
             }
         };
-        for path in ["/live", "/home", "/dev", "/admin", "/"] {
+        for path in ["/live", "/household", "/dev", "/admin", "/"] {
             let (code, html) = status(path, cookie.clone()).await;
             assert_eq!(code, StatusCode::OK, "{path}");
             let nav = html.split("aria-label=\"Views\">").nth(1).and_then(|n| n.split("</nav>").next()).unwrap_or_default().to_string();
-            for view in ["/live", "/home", "/dev"] {
+            for view in ["/live", "/household", "/dev"] {
                 assert!(nav.contains(&format!("href=\"{view}\"")), "{path}: {nav}");
             }
             assert!(nav.contains("href=\"/\"") && nav.contains("Admin"), "{path}: {nav}");
         }
         let household = format!("{SESSION_COOKIE}={household}");
-        let (code, html) = status("/home", household.clone()).await;
+        let (code, html) = status("/household", household.clone()).await;
         assert_eq!(code, StatusCode::OK);
         assert!(
             html.contains("Is the internet OK?") && !html.contains("href=\"/dev\"") && !html.contains("popovertarget=\"menu\""),
@@ -276,7 +276,7 @@ fn each_role_sees_only_its_views() {
         for path in ["/live", "/dev", "/state", "/concepts"] {
             assert_eq!(status(path, developer.clone()).await.0, StatusCode::OK, "developer: {path}");
         }
-        for path in ["/home", "/", "/c/blocklist", "/admin"] {
+        for path in ["/household", "/", "/c/blocklist", "/admin"] {
             assert_eq!(status(path, developer.clone()).await.0, StatusCode::FORBIDDEN, "developer: {path}");
         }
         let form = post("/c/blocklist").insert_header(("cookie", developer.as_str())).to_request();

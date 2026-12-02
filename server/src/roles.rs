@@ -36,7 +36,7 @@ impl View {
     pub fn path(self) -> &'static str {
         match self {
             View::Dashboard => "/live",
-            View::Home => "/home",
+            View::Home => "/household",
             View::Developer => "/dev",
             View::Admin => "/",
         }
@@ -81,7 +81,7 @@ pub fn view_of(path: &str) -> View {
     let under = |root: &str| path == root || path.strip_prefix(root).is_some_and(|rest| rest.starts_with('/'));
     if ["/live", "/api/live", "/graphs"].iter().any(|r| under(r)) {
         View::Dashboard
-    } else if under("/home") {
+    } else if under("/household") {
         View::Home
     } else if ["/dev", "/state", "/concepts", "/lifecycle", "/guide", "/api/state", "/api/jobs", "/api/wickd"].iter().any(|r| under(r)) {
         View::Developer
@@ -124,7 +124,7 @@ mod tests {
     fn every_address_belongs_to_one_view_and_unknown_ones_to_admin() {
         assert_eq!(view_of("/live"), View::Dashboard);
         assert_eq!(view_of("/api/live"), View::Dashboard);
-        assert_eq!(view_of("/home"), View::Home);
+        assert_eq!(view_of("/household"), View::Home);
         assert_eq!(view_of("/state/leases?x=1"), View::Developer);
         assert_eq!(view_of("/guide/glossary"), View::Developer);
         assert_eq!(view_of("/statement"), View::Admin, "a prefix is not a folder");
@@ -138,7 +138,7 @@ mod tests {
         assert_eq!(shown_to(Some(Role::Household)).collect::<Vec<_>>(), [View::Home]);
         assert_eq!(shown_to(Some(Role::Developer)).collect::<Vec<_>>(), [View::Dashboard, View::Developer]);
         assert_eq!(shown_to(None).count(), 0, "no role, no view");
-        assert_eq!(home_of(Some(Role::Household)), "/home");
+        assert_eq!(home_of(Some(Role::Household)), "/household");
     }
 
     #[test]
@@ -147,7 +147,7 @@ mod tests {
         assert!(may(Role::Admin, &Method::POST, "/c/blocklist"));
         assert!(!may(Role::Household, &get, "/c/blocklist"));
         assert!(!may(Role::Household, &Method::POST, "/c/access-rules"), "Pause is a plan the owner applies");
-        assert!(may(Role::Household, &get, "/home") && !may(Role::Household, &get, "/live"));
+        assert!(may(Role::Household, &get, "/household") && !may(Role::Household, &get, "/live"));
         assert!(may(Role::Developer, &get, "/state") && !may(Role::Developer, &Method::POST, "/admin/password"));
         assert!(may(Role::Household, &Method::POST, "/logout"), "anyone may log out");
     }

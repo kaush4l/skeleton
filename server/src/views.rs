@@ -60,7 +60,7 @@ pub async fn door(req: ServiceRequest, next: Next<impl MessageBody>) -> Result<S
 }
 
 pub fn routes(config: &mut web::ServiceConfig) {
-    config.route("/home", web::get().to(home)).route("/dev", web::get().to(developer)).route("/admin", web::get().to(admin));
+    config.route("/household", web::get().to(home)).route("/dev", web::get().to(developer)).route("/admin", web::get().to(admin));
 }
 
 /// A list of wickd's own pages, each with a line about it, as the guide's
