@@ -469,8 +469,8 @@ pub fn routes() -> Look {
   `programs::private_values` fail if a private value is left (architecture A36). When a real
   output cannot be recorded (it needs root, or the board does not run that way), write a
   synthetic one: its first line says **synthetic** and why, and `fixtures/README.md` lists it.
-- If the simulated machine should answer a new command, add the recording to `RECORDED` in
-  `packages/router/src/simulated.rs`, by its exact argument list.
+- If the simulated machine should answer a new command, add the recording to the `RECORDED`
+  list in the reader's own file in `programs/`, keyed by the reader that asks (section 13).
 
 ## 9. The form and the checks
 
@@ -742,39 +742,38 @@ has, at least:
   field value, nor any `Command::shown`.
 - **An impact test**: assert `step.impact()` and `proposal.impact()` for each kind of plan; the
   rating is part of the way's contract.
-- **Tests through `Concept` with the simulated machine**, using the same helper every way has:
+- **Tests through `Concept` with the simulated machine**, on a board from the test module
+  `simulated::test_board` (ARCH-4). It starts from the board as recorded, takes what differs
+  by name, and hands the job back probed, adopted and looked at, in one line:
 
 ```rust
-fn adopted() -> Concept {
-    let board = Simulated::new();
-    let mut concept = super::super::concept();
-    concept.probe(&|thing| board.has(thing));
-    concept.adopt(&mut |way, look| board.look(way, look));
-    concept.look(&mut |way, look| board.look(way, look));
-    concept
-}
+use super::super::concept as this_job;
+use crate::simulated::test_board::{adopted, Board};
+
+let concept = adopted(this_job()); // the board exactly as recorded
+let concept = Board::recorded()
+    .answer(ip::rules_v4(), RULES) // this look answers with this text
+    .answer_with(nft::ruleset(), Answer::Failed("Operation not permitted".into()))
+    .file(DROP_IN, TEXT) // a file on the board, as if a plan wrote it
+    .adopted(this_job());
 ```
 
 Then propose with typed pairs, exactly as a form or an agent would:
 `concept.propose(&[("channel".to_string(), "36".to_string())])`.
 
-When an answer must depend on the test (a way the board does not run, another program version),
-hand `look` a closure that answers your looks and passes the rest to the simulated board
-(`address_pool/dnsmasq.rs`, `wireless_network/nm_hotspot.rs`):
+The rest of the board's interface: `changing(look, |text| ...)` changes the recorded answer
+(said again for one look, the changes follow each other); `listing_first(look, items)` puts JSON
+items first in a recorded list (`ip -j addr`, a route); `without(thing)` leaves a program out;
+`with_guest_network()` and `with_three_networks()` add the guest network and an `iot` one as
+the home network job would make them; `look_again(&mut concept)` is the page's next look;
+`machine()` is the simulated machine underneath (what it ran, the files it keeps). A `Board` is
+a `Machine`, so a plan can run on it (`applier::apply(&board, ...)`). A test that shares one
+`Simulated` between jobs uses `adopted_on(&machine, concept)`. Hand-written answers are
+**synthetic**: say so in a comment.
 
-```rust
-fn board(way: &WayAbout, look: &Look) -> Answer {
-    match look {
-        Look::File { path } if path == "/etc/wick-dnsmasq/br-wick.conf" => Answer::Text(CONF.into()),
-        _ if look == &state("br-wick") => Answer::Text("active\n".into()),
-        _ => Simulated::new().look(way, look),
-    }
-}
-```
-
-Or put files on the simulated board first, through the machine, with your way's own declaration
-(`Machine::run(&board, &dnsmasq::WAY, &Command::write_file(...))`, as `server/src/lifecycle.rs`
-tests do). Hand-written answers are **synthetic**: say so in a comment.
+A new reader in `programs/` brings its recording in its own file: add it to that program's
+`RECORDED` list (`Recorded { asks: reader, said: include_str!(...) }`), and the simulated machine
+answers with it; `simulated.rs` does not change.
 
 Tests that check every built job for you, so a new job is held to them with no work of yours:
 
@@ -823,7 +822,7 @@ Tests that check every built job for you, so a new job is held to them with no w
    `the_declaration_names_every_jobs_settings_file_and_never_wickd_json` fails until the file is
    there, and says so.
 5. Programs and files: add them to your way's `reads` / `changes` (there is no global list). New
-   readers go in `programs/`; new recordings in the simulated machine's `RECORDED`. A folder no
+   readers go in `programs/`; new recordings in that program's `RECORDED`. A folder no
    way wrote in before goes in the root helper's unit (section 7.4).
 6. Layouts: every layout must reach every job (`layout::check` refuses one that misses or
    invents a job). Add your id to `tabs.json`, `sidebar.json` and `simple.json` in

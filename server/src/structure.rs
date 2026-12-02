@@ -268,7 +268,6 @@ pub const KNOWN: &[Known] = &[
     known(LayerCrossing, "packages/router/src/programs/wickd.rs", PROGRAM_IO, 3, "allowed: A91"),
     known(LayerCrossing, "packages/router/src/programs/wickd.rs", PROGRAM_ABOVE, 1, "allowed: A91"),
     known(LayerCrossing, "packages/router/src/monitoring.rs", SHARED_JOB, 5, "ARCH-2"),
-    known(LayerCrossing, "packages/router/src/simulated.rs", SHARED_JOB, 1, "ARCH-4"),
     known(LayerCrossing, "server/src/account.rs", SERVER_JOB, 2, "ARCH-9"),
     known(LayerCrossing, "server/src/backups.rs", SERVER_JOB, 1, "ARCH-9"),
     known(LayerCrossing, "server/src/graphs.rs", SERVER_JOB, 1, "ARCH-9"),
