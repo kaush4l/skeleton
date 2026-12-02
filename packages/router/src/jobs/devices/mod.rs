@@ -287,7 +287,10 @@ fn page(s: &Settings, seen: &Seen) -> Node<Action> {
         0 => format!("Devices ({here_now} connected now)"),
         lent => format!("Devices ({here_now} connected now, {lent} more with an address still lent)"),
     };
-    let mut card = vec![Node::anchor("list"), Node::anchor("details"), Node::anchor("wake"), Node::heading(heading)];
+    // The card's first badge is the Status page's "Devices" tile (UI-32).
+    let count = Node::badge(format!("{here_now} connected now"), if here_now == 0 { Status::Neutral } else { Status::Ok });
+    let mut card =
+        vec![Node::anchor("list"), Node::anchor("details"), Node::anchor("wake"), Node::heading(heading), Node::row(vec![count])];
     if seen.devices.is_empty() {
         card.push(Node::muted("No devices seen on the home network."));
     } else {
