@@ -1590,6 +1590,19 @@ mod tests {
         }
     }
 
+    /// UI-41 (WCAG 2.5.8): at a desk too, the Side menu's bar tools, a
+    /// banner's or card's own links, the parts and the "?" are 24 px.
+    #[test]
+    fn the_side_menus_targets_are_24_px_at_every_width() {
+        let wide = Skin::DarkBar.css().split("@media (max-width: 720px) {").next().unwrap_or("");
+        for rule in [
+            ".skin-dark-bar header.top nav.tools a, .skin-dark-bar main .row > a, .skin-dark-bar main .card > a, .skin-dark-bar nav.menu ul.parts a { display: inline-flex; align-items: center; min-block-size: 24px; }",
+            ".skin-dark-bar main details.help > summary { width: 24px; height: 24px; line-height: 22px; box-sizing: border-box; }",
+        ] {
+            assert!(wide.contains(rule), "{rule}");
+        }
+    }
+
     /// UI-8: on a phone every control in a skin's bar is at least 44 px
     /// tall (the desk look stays as it is).
     #[test]
