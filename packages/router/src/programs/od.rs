@@ -36,6 +36,14 @@ pub fn more_random() -> Look {
     Look::command("od", &["-A", "n", "-t", "x1", "-N", "64", "/dev/urandom"])
 }
 
+/// What the board printed for these reads (synthetic bytes, fixtures/README.md), by the look that asks: the
+/// simulated machine answers with these (`simulated.rs` gathers every
+/// program's through [`super::RECORDINGS`]).
+pub const RECORDED: &[super::Recorded] = &[
+    super::Recorded { asks: random, said: include_str!("../../fixtures/board/od-random.txt") },
+    super::Recorded { asks: more_random, said: include_str!("../../fixtures/board/od-random-64.txt") },
+];
+
 /// Read exactly 32 two-digit hex bytes (lines starting with `#` skipped).
 /// Anything else is `None`: a way never uses a short or odd answer.
 pub fn parse_random(text: &str) -> Option<[u8; RANDOM_BYTES]> {

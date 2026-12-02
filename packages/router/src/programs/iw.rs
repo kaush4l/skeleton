@@ -154,6 +154,23 @@ pub fn devices() -> Look {
     Look::command("iw", &["dev"])
 }
 
+/// What the board printed for these reads, by the look that asks: the
+/// simulated machine answers with these (`simulated.rs` gathers every
+/// program's through [`super::RECORDINGS`]).
+pub const RECORDED: &[super::Recorded] = &[
+    super::Recorded { asks: devices, said: include_str!("../../fixtures/board/iw-dev.txt") },
+    super::Recorded {
+        asks: || Look::command("iw", &["dev", "wlp3s0", "info"]),
+        said: include_str!("../../fixtures/board/iw-wlp3s0-info.txt"),
+    },
+    super::Recorded { asks: || stations("wlp3s0"), said: include_str!("../../fixtures/board/iw-wlp3s0-station-dump.txt") },
+    super::Recorded { asks: regulatory, said: include_str!("../../fixtures/board/iw-reg.txt") },
+    super::Recorded { asks: radios, said: include_str!("../../fixtures/board/iw-phy.txt") },
+    super::Recorded { asks: || survey("wlp3s0"), said: include_str!("../../fixtures/board/iw-wlp3s0-scan-dump.txt") },
+    super::Recorded { asks: || channel_load("wlp3s0"), said: include_str!("../../fixtures/board/iw-wlp3s0-survey-dump.txt") },
+    super::Recorded { asks: || link("wlx020000000a90"), said: include_str!("../../fixtures/board/iw-a9000-link.txt") },
+];
+
 /// `iw dev <interface> station dump`: devices joined to an access point.
 pub fn stations(interface: &str) -> Look {
     Look::command("iw", &["dev", interface, "station", "dump"])

@@ -627,7 +627,7 @@ mod tests {
 
     #[test]
     fn its_numbers_come_from_the_recorded_board() {
-        let on_board = crate::simulated::on_the_board(concept());
+        let on_board = crate::simulated::test_board::on_the_board(concept());
         assert!(matches!(on_board("possible_uplinks"), Some(Reading::Count(n)) if n >= 1));
         assert_eq!(on_board("uplinks_with_road"), Some(Reading::Count(1)));
         assert!(matches!(on_board("road_in_use"), Some(Reading::State { good: Some(true), .. })));

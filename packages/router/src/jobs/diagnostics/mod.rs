@@ -353,7 +353,7 @@ mod tests {
 
     #[test]
     fn its_numbers_come_from_the_recorded_board() {
-        let on_board = crate::simulated::on_the_board(concept());
+        let on_board = crate::simulated::test_board::on_the_board(concept());
         assert!(matches!(on_board("checks_fine"), Some(Reading::Count(n)) if n >= 1), "{:?}", on_board("checks_fine"));
         assert_eq!(on_board("last_tool_run"), Some(Reading::State { words: "no tool run yet".into(), good: None }));
     }

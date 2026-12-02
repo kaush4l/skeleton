@@ -265,6 +265,12 @@ pub fn leases(interface: &str) -> Look {
     Look::file(&format!("/var/lib/NetworkManager/dnsmasq-{interface}.leases"))
 }
 
+/// What the board printed for this file, by the look that asks: the
+/// simulated machine answers with these (`simulated.rs` gathers every
+/// program's through [`super::RECORDINGS`]).
+pub const RECORDED: &[super::Recorded] =
+    &[super::Recorded { asks: || leases("br-wick"), said: include_str!("../../fixtures/board/dnsmasq-br-wick.leases") }];
+
 /// The lease file of the address pool's own dnsmasq on `interface`.
 pub fn own_leases(interface: &str) -> Look {
     Look::file(&format!("/var/lib/wick-dnsmasq/{interface}.leases"))

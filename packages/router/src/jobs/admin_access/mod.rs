@@ -776,7 +776,7 @@ mod tests {
 
     #[test]
     fn its_numbers_come_from_the_recorded_board() {
-        let on_board = crate::simulated::on_the_board(concept());
+        let on_board = crate::simulated::test_board::on_the_board(concept());
         assert!(matches!(on_board("doors_listening"), Some(Reading::Count(n)) if n >= 1), "{:?}", on_board("doors_listening"));
         assert!(matches!(on_board("doors_on_uplink_side"), Some(Reading::Count(_))), "{:?}", on_board("doors_on_uplink_side"));
     }
@@ -785,7 +785,7 @@ mod tests {
     /// not say its server is not installed.
     #[test]
     fn on_the_recorded_board_the_ssh_server_is_installed() {
-        let on_board = crate::simulated::on_the_board(concept());
+        let on_board = crate::simulated::test_board::on_the_board(concept());
         assert!(
             matches!(on_board("remote_shell"), Some(Reading::State { words, .. }) if words == "installed"),
             "{:?}",

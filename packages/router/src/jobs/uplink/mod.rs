@@ -118,7 +118,7 @@ pub const MOST_NAME_SERVERS: usize = 3;
 /// only when asked with `-s`, which no way declares. Fields of a setting the
 /// profile does not have (the Wi-Fi name of a cable profile) are left out of
 /// the answer.
-pub const PROFILE_FIELDS: &str = "connection.id,connection.uuid,connection.type,connection.interface-name,802-11-wireless.ssid,802-11-wireless-security.key-mgmt,ipv4.method,ipv4.addresses,ipv4.gateway,ipv4.dns";
+pub const PROFILE_FIELDS: &str = nmcli::UPLINK_FIELDS;
 
 pub const READ_PROFILE: Allow = Allow::Program { program: "nmcli", args: &["-t", "-f", PROFILE_FIELDS, "connection", "show", "*"] };
 
@@ -811,7 +811,7 @@ mod tests {
 
     #[test]
     fn its_numbers_come_from_the_recorded_board() {
-        let on_board = crate::simulated::on_the_board(concept());
+        let on_board = crate::simulated::test_board::on_the_board(concept());
         assert_eq!(on_board("uplink_connected"), Some(Reading::State { words: "connected".into(), good: Some(true) }));
         assert_eq!(on_board("uplink_addresses"), Some(Reading::Count(1)));
         assert_eq!(on_board("uplink_signal"), Some(Reading::Dbm(-63)), "the board's uplink is someone else's Wi-Fi");

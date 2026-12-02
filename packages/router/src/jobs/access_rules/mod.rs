@@ -579,7 +579,7 @@ mod tests {
 
     #[test]
     fn its_numbers_come_from_the_recorded_board() {
-        let on_board = crate::simulated::on_the_board(concept());
+        let on_board = crate::simulated::test_board::on_the_board(concept());
         assert!(matches!(on_board("devices_heard"), Some(Reading::Count(n)) if n >= 1), "{:?}", on_board("devices_heard"));
         assert_eq!(on_board("access_rules"), Some(Reading::Count(0)));
         assert!(matches!(on_board("clock_for_rules"), Some(Reading::State { .. })));

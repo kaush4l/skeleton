@@ -1269,7 +1269,7 @@ mod tests {
 
     #[test]
     fn its_numbers_come_from_the_recorded_board() {
-        let on_board = crate::simulated::on_the_board(concept());
+        let on_board = crate::simulated::test_board::on_the_board(concept());
         assert!(matches!(on_board("copies_kept"), Some(Reading::Count(_))), "{:?}", on_board("copies_kept"));
         assert_eq!(on_board("restores_waiting"), Some(Reading::Count(0)));
     }

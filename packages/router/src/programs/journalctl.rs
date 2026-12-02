@@ -37,6 +37,12 @@ pub fn tail(count: u32) -> Look {
     Look::command("journalctl", &["-o", "json", "--no-pager", "-n", &count.to_string()])
 }
 
+/// What the board printed for this read, by the look that asks: the
+/// simulated machine answers with these (`simulated.rs` gathers every
+/// program's through [`super::RECORDINGS`]).
+pub const RECORDED: &[super::Recorded] =
+    &[super::Recorded { asks: || tail(200), said: include_str!("../../fixtures/board/journalctl-json.txt") }];
+
 /// One line of the system log.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Entry {

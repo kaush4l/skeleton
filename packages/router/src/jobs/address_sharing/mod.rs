@@ -725,7 +725,7 @@ mod tests {
 
     #[test]
     fn its_numbers_come_from_the_recorded_board() {
-        let on_board = crate::simulated::on_the_board(concept());
+        let on_board = crate::simulated::test_board::on_the_board(concept());
         assert!(matches!(on_board("sharing_tables"), Some(Reading::Count(n)) if n >= 1), "{:?}", on_board("sharing_tables"));
         assert_eq!(on_board("uplinks_now"), Some(Reading::Count(1)));
     }

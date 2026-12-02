@@ -39,6 +39,11 @@ pub fn qdiscs() -> Look {
     Look::command("tc", &["-j", "qdisc", "show"])
 }
 
+/// What the board printed for this read, by the look that asks: the
+/// simulated machine answers with these (`simulated.rs` gathers every
+/// program's through [`super::RECORDINGS`]).
+pub const RECORDED: &[super::Recorded] = &[super::Recorded { asks: qdiscs, said: include_str!("../../fixtures/board/tc-qdisc.json") }];
+
 /// `modinfo -F filename <module>`
 pub fn module(name: &str) -> Look {
     Look::command("modinfo", &["-F", "filename", name])

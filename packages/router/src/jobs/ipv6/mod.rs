@@ -687,7 +687,7 @@ mod tests {
 
     #[test]
     fn its_numbers_come_from_the_recorded_board() {
-        let on_board = crate::simulated::on_the_board(concept());
+        let on_board = crate::simulated::test_board::on_the_board(concept());
         assert_eq!(on_board("ipv6_public_addresses"), Some(Reading::Count(0)), "the board's provider gives no IPv6");
         assert_eq!(on_board("ipv6_road"), Some(Reading::State { words: "none".into(), good: None }));
         assert!(matches!(on_board("ipv6_home_addresses"), Some(Reading::Count(_))));

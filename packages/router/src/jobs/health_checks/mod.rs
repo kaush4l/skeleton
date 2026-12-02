@@ -1358,7 +1358,7 @@ mod tests {
 
     #[test]
     fn its_numbers_come_from_the_recorded_board() {
-        let on_board = crate::simulated::on_the_board(concept());
+        let on_board = crate::simulated::test_board::on_the_board(concept());
         assert!(matches!(on_board("checks_armed"), Some(Reading::Count(_))), "{:?}", on_board("checks_armed"));
     }
 
@@ -1367,7 +1367,7 @@ mod tests {
     /// step for nobody's change).
     #[test]
     fn a_form_sent_back_unchanged_before_anything_was_armed_plans_nothing() {
-        let concept = crate::simulated::looked_at(concept());
+        let concept = crate::simulated::test_board::adopted(concept());
         let typed: Vec<(String, String)> = concept.fields().into_iter().map(|f| (f.key, f.value)).collect();
         let proposal = concept.propose(&typed);
         assert!(proposal.problems().is_empty(), "{:?}", proposal.problems());

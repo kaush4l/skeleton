@@ -32,6 +32,24 @@ pub fn memory() -> Look {
     Look::file("/proc/meminfo")
 }
 
+/// What the board printed for these files (the last is synthetic: the kernel's default for skipping a road whose link is down, fixtures/README.md), by the look that asks: the
+/// simulated machine answers with these (`simulated.rs` gathers every
+/// program's through [`super::RECORDINGS`]).
+pub const RECORDED: &[super::Recorded] = &[
+    super::Recorded { asks: uptime, said: include_str!("../../fixtures/board/proc-uptime.txt") },
+    super::Recorded { asks: load, said: include_str!("../../fixtures/board/proc-loadavg.txt") },
+    super::Recorded { asks: memory, said: include_str!("../../fixtures/board/proc-meminfo.txt") },
+    super::Recorded {
+        asks: || Look::file("/proc/sys/net/ipv4/conf/all/rp_filter"),
+        said: include_str!("../../fixtures/board/proc-rp-filter-all.txt"),
+    },
+    super::Recorded {
+        asks: || Look::file("/proc/sys/net/ipv4/fib_multipath_hash_policy"),
+        said: include_str!("../../fixtures/board/proc-fib-multipath-hash-policy.txt"),
+    },
+    super::Recorded { asks: || Look::file("/proc/sys/net/ipv4/conf/all/ignore_routes_with_linkdown"), said: "0\n" },
+];
+
 /// How busy the router is: the load averages and the task counts.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Load {

@@ -22,6 +22,12 @@ pub fn modified(path: &str) -> Look {
     Look::command("stat", &["--format=%Y", path])
 }
 
+/// What the board printed for this read, by the look that asks: the
+/// simulated machine answers with these (`simulated.rs` gathers every
+/// program's through [`super::RECORDINGS`]).
+pub const RECORDED: &[super::Recorded] =
+    &[super::Recorded { asks: || modified("/var/lib/apt/lists"), said: include_str!("../../fixtures/board/stat-apt-lists.txt") }];
+
 /// Read [`modified`]'s answer: its one number. Anything else is `None`.
 pub fn parse_modified(text: &str) -> Option<u64> {
     let mut lines = text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#'));

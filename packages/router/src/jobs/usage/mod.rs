@@ -604,7 +604,7 @@ mod tests {
 
     #[test]
     fn its_numbers_come_from_the_recorded_board() {
-        let on_board = crate::simulated::on_the_board(concept());
+        let on_board = crate::simulated::test_board::on_the_board(concept());
         assert!(matches!(on_board("uplink_received"), Some(Reading::Bytes(n)) if n > 0), "{:?}", on_board("uplink_received"));
         assert!(matches!(on_board("uplink_sent"), Some(Reading::Bytes(n)) if n > 0));
     }

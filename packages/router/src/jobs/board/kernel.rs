@@ -77,7 +77,7 @@ mod tests {
     use wick_core::Impact;
 
     fn looked_at() -> crate::concept::Concept {
-        crate::simulated::looked_at(super::super::concept())
+        crate::simulated::test_board::adopted(super::super::concept())
     }
 
     #[test]

@@ -498,7 +498,7 @@ pub fn concept() -> crate::concept::Concept {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::simulated::on_the_board;
+    use crate::simulated::test_board::on_the_board;
 
     #[test]
     fn on_the_recorded_board_it_counts_two_radios_and_two_ports_and_names_nothing() {
@@ -523,7 +523,7 @@ mod tests {
 
     #[test]
     fn the_page_shows_each_part_with_its_anchor() {
-        let page = crate::simulated::looked_at(concept()).page();
+        let page = crate::simulated::test_board::adopted(concept()).page();
         let anchors = page.anchors();
         for anchor in ["identity", "radios", "ports", "leds", "temperatures"] {
             assert!(anchors.contains(&anchor), "{anchor} in {anchors:?}");

@@ -1016,7 +1016,7 @@ mod tests {
 
     #[test]
     fn its_numbers_come_from_the_recorded_board() {
-        let on_board = crate::simulated::on_the_board(concept());
+        let on_board = crate::simulated::test_board::on_the_board(concept());
         assert_eq!(on_board("home_networks"), Some(Reading::Count(1)));
         assert_eq!(on_board("home_room"), Some(Reading::Count(254)), "br-wick is a /24");
         assert!(matches!(on_board("bridge_ports"), Some(Reading::Count(n)) if n >= 1));

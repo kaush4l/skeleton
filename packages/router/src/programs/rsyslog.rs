@@ -66,6 +66,15 @@ pub fn main_config() -> Look {
     Look::file(MAIN_CONFIG)
 }
 
+/// The board's file, for the simulated machine (`simulated.rs` gathers
+/// every program's through [`super::RECORDINGS`]). Synthetic: rsyslog is
+/// installed on the board (recorded in board-tools.txt, 2026-12-01); its
+/// main file, cut to the line wick relies on.
+pub const RECORDED: &[super::Recorded] = &[super::Recorded {
+    asks: main_config,
+    said: "# synthetic: Ubuntu 24.04's /etc/rsyslog.conf, cut to the include line\n$IncludeConfig /etc/rsyslog.d/*.conf\n",
+}];
+
 pub fn check() -> Command {
     Command::program("rsyslogd", &["-N1"])
 }

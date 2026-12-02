@@ -31,6 +31,37 @@ pub fn active_state(unit: &str) -> Look {
     Look::command("systemctl", &["show", "-p", "ActiveState", "--value", unit])
 }
 
+/// What the board printed for these reads, by the look that asks: the
+/// simulated machine answers with these (`simulated.rs` gathers every
+/// program's through [`super::RECORDINGS`]).
+pub const RECORDED: &[super::Recorded] = &[
+    super::Recorded {
+        asks: || active_state("unattended-upgrades.service"),
+        said: include_str!("../../fixtures/board/systemctl-activestate-unattended-upgrades.txt"),
+    },
+    super::Recorded {
+        asks: || active_state("wick-software-upgrade.service"),
+        said: include_str!("../../fixtures/board/systemctl-activestate-inactive.txt"),
+    },
+    super::Recorded {
+        asks: || active_state("wick-software-refresh.service"),
+        said: include_str!("../../fixtures/board/systemctl-activestate-inactive.txt"),
+    },
+    // Health checks ask one unit at a time; services.txt recorded the three
+    // units together (`systemctl is-active hostapd@wlp3s0 NetworkManager
+    // tailscaled`), each "active". One line each, from it.
+    super::Recorded { asks: || active_state("hostapd@wlp3s0.service"), said: "active\n" },
+    super::Recorded { asks: || active_state("NetworkManager.service"), said: "active\n" },
+    super::Recorded { asks: || active_state("tailscaled.service"), said: "active\n" },
+    // Synthetic: the address pool's own dnsmasq does not run on the board
+    // (NetworkManager's shared mode lends its addresses); systemd says
+    // "inactive" for a unit it does not run, installed or not.
+    super::Recorded { asks: || active_state("wick-dnsmasq@br-wick.service"), said: "inactive\n" },
+    // chrony is not installed on the board (board-tools.txt, 2026-12-01);
+    // systemd says "inactive" for a unit it does not know.
+    super::Recorded { asks: || active_state("chrony.service"), said: "inactive\n" },
+];
+
 /// The state word, from the first line that is not empty or a `#` comment.
 /// Only lower-case letters and `-` are taken (`active`, `deactivating`).
 pub fn state_word(text: &str) -> Option<&str> {

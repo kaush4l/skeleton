@@ -33,6 +33,11 @@ pub fn status() -> Look {
     Look::command("resolvectl", &["status"])
 }
 
+/// What the board printed for this read, by the look that asks: the
+/// simulated machine answers with these (`simulated.rs` gathers every
+/// program's through [`super::RECORDINGS`]).
+pub const RECORDED: &[super::Recorded] = &[super::Recorded { asks: status, said: include_str!("../../fixtures/board/resolvectl.txt") }];
+
 /// `resolvectl query --legend=no -- <name>`: the name must already be a
 /// checked [`crate::net::DomainName`] (or an address, for a reverse lookup).
 pub fn query(name: &str) -> Look {

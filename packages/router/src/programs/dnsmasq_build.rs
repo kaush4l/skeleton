@@ -24,6 +24,12 @@ pub fn version() -> Look {
     Look::command("dnsmasq", &["--version"])
 }
 
+/// What the board printed for this read, by the look that asks: the
+/// simulated machine answers with these (`simulated.rs` gathers every
+/// program's through [`super::RECORDINGS`]).
+pub const RECORDED: &[super::Recorded] =
+    &[super::Recorded { asks: version, said: include_str!("../../fixtures/board/dnsmasq-version.txt") }];
+
 /// What `dnsmasq --version` says.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Build {

@@ -738,7 +738,7 @@ mod tests {
 
     #[test]
     fn its_numbers_come_from_the_recorded_board() {
-        let on_board = crate::simulated::on_the_board(concept());
+        let on_board = crate::simulated::test_board::on_the_board(concept());
         assert!(matches!(on_board("uptime"), Some(Reading::Seconds(n)) if n > 0), "{:?}", on_board("uptime"));
         assert!(matches!(on_board("memory_used"), Some(Reading::PerMille(n)) if n > 0 && n < 1000));
         assert!(matches!(on_board("busy"), Some(Reading::State { .. })));

@@ -31,6 +31,14 @@ pub fn version() -> Look {
     Look::command("hostapd_cli", &["-v"])
 }
 
+/// What the board printed for this read and the radio's file, by the look that asks: the
+/// simulated machine answers with these (`simulated.rs` gathers every
+/// program's through [`super::RECORDINGS`]).
+pub const RECORDED: &[super::Recorded] = &[
+    super::Recorded { asks: version, said: include_str!("../../fixtures/board/hostapd-cli-v.txt") },
+    super::Recorded { asks: || Look::file("/etc/hostapd/wlp3s0.conf"), said: include_str!("../../fixtures/board/hostapd-wlp3s0.conf") },
+];
+
 /// A hostapd version: `2.10` is `Version { major: 2, minor: 10 }`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Version {

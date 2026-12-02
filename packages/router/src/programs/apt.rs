@@ -123,6 +123,16 @@ pub fn upgradable() -> Look {
     Look::command("apt", &["list", "--upgradable"])
 }
 
+/// What the board printed for these reads and files, by the look that asks: the
+/// simulated machine answers with these (`simulated.rs` gathers every
+/// program's through [`super::RECORDINGS`]).
+pub const RECORDED: &[super::Recorded] = &[
+    super::Recorded { asks: upgradable, said: include_str!("../../fixtures/board/apt-list-upgradable.txt") },
+    super::Recorded { asks: unattended_package, said: include_str!("../../fixtures/board/dpkg-query-unattended-upgrades.txt") },
+    super::Recorded { asks: || Look::file(AUTO_UPGRADES), said: include_str!("../../fixtures/board/apt-20auto-upgrades.txt") },
+    super::Recorded { asks: || Look::file(UBUNTU_SOURCES), said: include_str!("../../fixtures/board/apt-ubuntu.sources") },
+];
+
 /// A Debian package name (Debian Policy 5.6.1): lower-case letters, digits,
 /// `+`, `-` and `.`, at least two characters, starting with a letter or a
 /// digit. Never starts with `-`, so it can never become an option.

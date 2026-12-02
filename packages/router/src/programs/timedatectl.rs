@@ -40,6 +40,14 @@ pub fn zones() -> Look {
     Look::command("timedatectl", &["list-timezones"])
 }
 
+/// What the board printed for these reads, by the look that asks: the
+/// simulated machine answers with these (`simulated.rs` gathers every
+/// program's through [`super::RECORDINGS`]).
+pub const RECORDED: &[super::Recorded] = &[
+    super::Recorded { asks: show, said: include_str!("../../fixtures/board/timedatectl.txt") },
+    super::Recorded { asks: zones, said: include_str!("../../fixtures/board/timedatectl-list-timezones.txt") },
+];
+
 /// The clock as systemd sees it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Clock {

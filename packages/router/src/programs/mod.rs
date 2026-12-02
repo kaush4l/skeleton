@@ -118,6 +118,49 @@ pub const fn join<T: Copy, const N: usize>(parts: &[&[T]]) -> [T; N] {
     joined
 }
 
+/// One recording of the board: what it printed for one look, or the text
+/// of one file it had. Each program's file lists its own, beside the
+/// reader that asks (`RECORDED`), so a new reader brings its recording in
+/// its own file; the simulated machine answers with them (ARCH-4).
+pub struct Recorded {
+    /// The look, built by the program's own reader.
+    pub asks: fn() -> wick_core::Look,
+    /// What the board printed, or the file's text: a fixture from
+    /// `fixtures/board/`, or a short synthetic answer that says so.
+    pub said: &'static str,
+}
+
+/// Every program's recordings, gathered for the simulated machine. A
+/// constant: it reaches the board's binary only through the simulated
+/// machine, which the board's build leaves out (A10).
+pub const RECORDINGS: &[&[Recorded]] = &[
+    apt::RECORDED,
+    conntrack::RECORDED,
+    curl::RECORDED,
+    date::RECORDED,
+    dnsmasq::RECORDED,
+    dnsmasq_build::RECORDED,
+    hostapd::RECORDED,
+    hostname::RECORDED,
+    ip::RECORDED,
+    iputils::RECORDED,
+    iw::RECORDED,
+    journalctl::RECORDED,
+    nft::RECORDED,
+    nmcli::RECORDED,
+    od::RECORDED,
+    proc::RECORDED,
+    resolvectl::RECORDED,
+    rsyslog::RECORDED,
+    ss::RECORDED,
+    sshd::RECORDED,
+    stat::RECORDED,
+    systemctl::RECORDED,
+    tailscale::RECORDED,
+    tc::RECORDED,
+    timedatectl::RECORDED,
+];
+
 /// The text of a fixture recorded on the board, for parser tests.
 #[cfg(test)]
 pub fn fixture(name: &str) -> String {
