@@ -1156,36 +1156,17 @@ fn from_radio(on_air: Option<&OnAir>, interface: &str) -> Settings {
 
 #[cfg(test)]
 mod tests {
+    use super::super::concept as this_job;
     use super::*;
     use crate::concept::Concept;
-    use crate::machine::Machine;
-    use crate::simulated::Simulated;
+    use crate::simulated::test_board::{adopted, Board};
+
     use wick_core::Proposal;
 
-    /// The job after a first start on the simulated board.
-    fn adopted() -> Concept {
-        adopted_with(&[])
-    }
-
-    /// The job after a first start on the simulated board, with some
-    /// answers other than the board's recordings.
-    fn adopted_with(extra: &[(Look, String)]) -> Concept {
-        let answers: Vec<(Look, wick_core::Answer)> = extra.iter().map(|(l, t)| (l.clone(), wick_core::Answer::Text(t.clone()))).collect();
-        adopted_answering(&answers)
-    }
-
-    /// The same, with any answer (a failed look, say).
-    fn adopted_answering(extra: &[(Look, wick_core::Answer)]) -> Concept {
-        let board = Simulated::new();
-        let mut answer = |way: &WayAbout, look: &Look| match extra.iter().find(|(asked, _)| asked == look) {
-            Some((_, said)) => said.clone(),
-            None => board.look(way, look),
-        };
-        let mut concept = super::super::concept();
-        concept.probe(&|thing| board.has(thing));
-        concept.adopt(&mut answer);
-        concept.look(&mut answer);
-        concept
+    /// The recorded board, with these answers other than its recordings
+    /// (synthetic).
+    fn answering(extra: &[(Look, String)]) -> Board {
+        extra.iter().fold(Board::recorded(), |board, (look, text)| board.answer(look.clone(), text.as_str()))
     }
 
     /// `iw phy` as recorded: the access point's radio (phy0) can listen for
@@ -1217,11 +1198,12 @@ mod tests {
     /// hostapd file with `country_code=DE`.
     fn in_germany() -> Concept {
         let file = crate::programs::fixture("hostapd-wlp3s0.conf").replace("country_code=US", "country_code=DE");
-        adopted_with(&[
+        answering(&[
             (iw::radios(), crate::programs::fixture("iw-phy-de.txt")),
             (iw::regulatory(), crate::programs::fixture("iw-reg-de.txt")),
             (Look::file("/etc/hostapd/wlp3s0.conf"), file),
         ])
+        .adopted(this_job())
     }
 
     #[test]
@@ -1245,11 +1227,11 @@ mod tests {
 
     #[test]
     fn a_plan_for_channel_3_says_it_overlaps_1_and_6() {
-        let proposal = propose(&adopted(), &[("band", "2.4"), ("channel", "3"), ("width", "20")]);
+        let proposal = propose(&adopted(this_job()), &[("band", "2.4"), ("channel", "3"), ("width", "20")]);
         assert!(proposal.is_ready(), "a warning, not a refusal: {:?}", proposal.problems());
         let notice = proposal.plan().steps[0].notice.clone().unwrap_or_default();
         assert!(notice.contains("Check this: Channel 3 overlaps 1 and 6") && notice.contains("Use 1, 6 or 11"), "{notice}");
-        let six = propose(&adopted(), &[("band", "2.4"), ("channel", "6"), ("width", "20")]);
+        let six = propose(&adopted(this_job()), &[("band", "2.4"), ("channel", "6"), ("width", "20")]);
         assert!(!six.plan().steps[0].notice.clone().unwrap_or_default().contains("overlaps"));
     }
 
@@ -1262,7 +1244,7 @@ mod tests {
 
     #[test]
     fn wpa3_is_refused_on_a_radio_that_lists_no_way_to_run_sae() {
-        let concept = adopted_with(&[(iw::radios(), radio_without_sae())]);
+        let concept = answering(&[(iw::radios(), radio_without_sae())]).adopted(this_job());
         let proposal = propose(&concept, &[("name", "Wick home")]);
         let says: Vec<&str> =
             proposal.problems().iter().filter(|p| p.setting.as_deref() == Some("security")).map(|p| p.says.as_str()).collect();
@@ -1271,13 +1253,16 @@ mod tests {
         assert!(propose(&concept, &[("security", "wpa2")]).is_ready(), "WPA2 is still offered");
         let offload = radio_without_sae()
             .replace("\t\t* [ RRM ]: RRM\n", "\t\t* [ RRM ]: RRM\n\t\t* [ SAE_OFFLOAD_AP ]: AP mode SAE authentication offload support\n");
-        assert!(propose(&adopted_with(&[(iw::radios(), offload)]), &[("name", "Wick home")]).is_ready(), "the firmware runs SAE");
+        assert!(
+            propose(&answering(&[(iw::radios(), offload)]).adopted(this_job()), &[("name", "Wick home")]).is_ready(),
+            "the firmware runs SAE"
+        );
     }
 
     #[test]
     fn where_iw_does_not_say_whether_the_radio_runs_sae_the_page_says_not_known() {
         let old_iw = radio_without_sae().replace("\tSupported extended features:\n", "\tSome other list:\n");
-        let concept = adopted_with(&[(iw::radios(), old_iw)]);
+        let concept = answering(&[(iw::radios(), old_iw)]).adopted(this_job());
         assert!(propose(&concept, &[("name", "Wick home")]).is_ready(), "not known is not a refusal");
         let page = concept.page().labels().join("\n");
         assert!(page.contains("WPA3 (SAE) on this radio: not known"), "{page}");
@@ -1285,7 +1270,7 @@ mod tests {
 
     #[test]
     fn the_page_shows_what_the_radio_can_do_and_a_radio_that_cannot_serve_is_refused() {
-        let page = adopted().page().labels().join("\n");
+        let page = adopted(this_job()).page().labels().join("\n");
         for expected in [
             "Can be an access point\nAP in supported interface modes\nyes",
             "Access points at once\n#{ AP } in valid interface combinations\nat most 16",
@@ -1296,7 +1281,7 @@ mod tests {
         // The board's phy0 with "AP" taken out of its interface modes:
         // a radio made only to join other networks (synthetic).
         let client_only = radar_ready_radio().replace("\t\t * managed\n\t\t * AP\n\tBand 1:", "\t\t * managed\n\tBand 1:");
-        let proposal = propose(&adopted_with(&[(iw::radios(), client_only)]), &[("name", "Wick home")]);
+        let proposal = propose(&answering(&[(iw::radios(), client_only)]).adopted(this_job()), &[("name", "Wick home")]);
         assert!(
             proposal.problems().iter().any(|p| p.setting.as_deref() == Some("on") && p.says.contains("cannot be an access point")),
             "{:?}",
@@ -1307,7 +1292,7 @@ mod tests {
     /// "On this page" names each part once (UI-13, WCAG 2.4.6).
     #[test]
     fn on_this_page_names_each_part_of_the_wireless_page_once() {
-        let page = adopted().page();
+        let page = adopted(this_job()).page();
         let headings: Vec<&str> = page.sections().into_iter().map(|(_, heading)| heading).collect();
         let mut seen = std::collections::BTreeSet::new();
         assert!(headings.iter().all(|h| seen.insert(*h)), "{headings:?}");
@@ -1318,38 +1303,38 @@ mod tests {
 
     #[test]
     fn the_us_board_refuses_channel_12_saying_whose_rules_say_so() {
-        let proposal = propose(&adopted(), &[("band", "2.4"), ("channel", "12"), ("width", "20")]);
+        let proposal = propose(&adopted(this_job()), &[("band", "2.4"), ("channel", "12"), ("width", "20")]);
         let says: Vec<&str> = proposal.problems().iter().map(|p| p.says.as_str()).collect();
         assert_eq!(says, ["Channel 12 is not allowed under US's rules (the radio's list, iw phy)."]);
     }
 
     #[test]
     fn the_country_changes_on_its_own_and_is_written_for_hostapd() {
-        let both = propose(&adopted(), &[("country", "de"), ("channel", "36")]);
+        let both = propose(&adopted(this_job()), &[("country", "de"), ("channel", "36")]);
         assert!(both.problems().iter().any(|p| p.setting.as_deref() == Some("country") && p.says.contains("on its own")));
-        let alone = propose(&adopted(), &[("country", "de")]);
+        let alone = propose(&adopted(this_job()), &[("country", "de")]);
         assert!(alone.is_ready(), "{:?}", alone.problems());
         assert!(written_file(&alone).contains("country_code=DE\nieee80211d=1\n"));
         let notice = alone.plan().steps[0].notice.clone().unwrap_or_default();
         assert!(notice.contains("The radio follows DE's rules after the restart") && notice.contains("US comes back"), "{notice}");
-        let wrong = propose(&adopted(), &[("country", "X1")]);
+        let wrong = propose(&adopted(this_job()), &[("country", "X1")]);
         assert!(wrong.problems().iter().any(|p| p.says.contains("is not a country code")));
     }
 
     #[test]
     fn switching_the_wifi_off_stops_the_access_point_and_undo_starts_it_again() {
-        let proposal = adopted().propose(&[("on".to_string(), "off".to_string())]);
+        let proposal = adopted(this_job()).propose(&[("on".to_string(), "off".to_string())]);
         assert!(proposal.is_ready(), "{:?}", proposal.problems());
         let step = &proposal.plan().steps[0];
         assert_eq!(step.commands.iter().map(Command::shown).collect::<Vec<_>>(), ["systemctl stop hostapd@wlp3s0.service"]);
         assert_eq!(step.undo.iter().map(Command::shown).collect::<Vec<_>>(), ["systemctl start hostapd@wlp3s0.service"]);
         assert_eq!(step.impact(), wick_core::Impact::High);
-        assert!(adopted().settings().contains("\"on\": true"), "the board's access point sends, so it is adopted on");
+        assert!(adopted(this_job()).settings().contains("\"on\": true"), "the board's access point sends, so it is adopted on");
     }
 
     #[test]
     fn the_board_runs_the_hostapd_way_and_it_is_adopted() {
-        let concept = adopted();
+        let concept = adopted(this_job());
         assert_eq!(concept.way().map(|w| w.id), Some("hostapd"));
         let settings = concept.settings();
         let file: serde_json::Value = serde_json::from_str(&settings).unwrap_or_default();
@@ -1376,7 +1361,7 @@ mod tests {
 
     #[test]
     fn as_a_normal_user_it_falls_back_to_iw_and_says_so() {
-        let text = adopted().page().labels().join("\n");
+        let text = adopted(this_job()).page().labels().join("\n");
         assert!(text.contains("Read from: iw, because hostapd's control interface could not be asked"));
         assert!(text.contains("149 (5745 MHz)"));
     }
@@ -1390,14 +1375,14 @@ mod tests {
 
     #[test]
     fn no_change_means_nothing_to_run() {
-        let proposal = propose(&adopted(), &[("name", "Wick")]);
+        let proposal = propose(&adopted(this_job()), &[("name", "Wick")]);
         assert!(proposal.is_ready());
         assert!(proposal.plan().is_empty());
     }
 
     #[test]
     fn a_new_channel_writes_the_file_and_restarts_the_access_point() {
-        let proposal = propose(&adopted(), &[("channel", "36")]);
+        let proposal = propose(&adopted(this_job()), &[("channel", "36")]);
         let steps = &proposal.plan().steps;
         assert_eq!(steps.len(), 1);
         let shown: Vec<String> = steps[0].commands.iter().map(Command::short).collect();
@@ -1411,13 +1396,13 @@ mod tests {
 
     #[test]
     fn a_password_that_appears_elsewhere_in_the_file_is_refused() {
-        let proposal = propose(&adopted(), &[("password", "ignore_broadcast_ssid=0")]);
+        let proposal = propose(&adopted(this_job()), &[("password", "ignore_broadcast_ssid=0")]);
         assert!(proposal.problems().iter().any(|p| p.says.contains("must not appear anywhere else")));
     }
 
     #[test]
     fn forty_mhz_points_at_the_middle_of_the_pair() {
-        let file = written_file(&propose(&adopted(), &[("width", "40"), ("channel", "153")]));
+        let file = written_file(&propose(&adopted(this_job()), &[("width", "40"), ("channel", "153")]));
         assert!(file.contains("ht_capab=[HT40-]"));
         assert!(file.contains("vht_oper_chwidth=0\n") && file.contains("he_oper_chwidth=0\n"));
         assert!(file.contains("vht_oper_centr_freq_seg0_idx=151\n"));
@@ -1425,21 +1410,21 @@ mod tests {
 
     #[test]
     fn twenty_mhz_has_no_forty_flag() {
-        let file = written_file(&propose(&adopted(), &[("width", "20"), ("channel", "44")]));
+        let file = written_file(&propose(&adopted(this_job()), &[("width", "20"), ("channel", "44")]));
         assert!(file.contains("ht_capab=[LDPC]"));
         assert!(file.contains("vht_oper_centr_freq_seg0_idx=44\n"));
     }
 
     #[test]
     fn two_point_four_ghz_leaves_out_the_5_ghz_lines() {
-        let file = written_file(&propose(&adopted(), &[("band", "2.4"), ("channel", "6"), ("width", "20")]));
+        let file = written_file(&propose(&adopted(this_job()), &[("band", "2.4"), ("channel", "6"), ("width", "20")]));
         assert!(file.contains("hw_mode=g\n"));
         assert!(!file.contains("vht_") && !file.contains("he_oper_"));
     }
 
     #[test]
     fn the_password_is_never_shown_in_the_plan() {
-        let proposal = propose(&adopted(), &[("password", "correct horse battery")]);
+        let proposal = propose(&adopted(this_job()), &[("password", "correct horse battery")]);
         let step = &proposal.plan().steps[0];
         let shown: String = step.commands.iter().map(Command::shown).collect();
         assert!(shown.contains("wpa_passphrase=(hidden)"));
@@ -1449,20 +1434,20 @@ mod tests {
 
     #[test]
     fn the_page_and_the_form_never_show_the_password() {
-        let concept = adopted();
+        let concept = adopted(this_job());
         assert!(!concept.page().labels().join(" ").contains("example-passphrase"));
         assert!(concept.fields().iter().all(|f| !f.value.contains("example-passphrase")));
     }
 
     #[test]
     fn parameters_reach_the_file() {
-        let file = written_file(&propose(&adopted(), &[("most_devices", "10")]));
+        let file = written_file(&propose(&adopted(this_job()), &[("most_devices", "10")]));
         assert!(file.contains("max_num_sta=10\n"));
     }
 
     #[test]
     fn the_radios_numbers_are_the_hostapd_ways_own_not_the_jobs() {
-        let concept = adopted();
+        let concept = adopted(this_job());
         assert_eq!(concept.way_parameters(), PARAMETERS);
         assert_eq!(
             super::super::ABOUT.parameters,
@@ -1481,13 +1466,13 @@ mod tests {
     /// 10000; a longer one would stop the access point, so it is refused.
     #[test]
     fn a_beacon_interval_above_the_kernels_10000_is_refused() {
-        assert!(propose(&adopted(), &[("beacon_interval", "10000")]).is_ready());
-        assert!(!propose(&adopted(), &[("beacon_interval", "10001")]).is_ready());
+        assert!(propose(&adopted(this_job()), &[("beacon_interval", "10000")]).is_ready());
+        assert!(!propose(&adopted(this_job()), &[("beacon_interval", "10001")]).is_ready());
     }
 
     #[test]
     fn a_settings_file_from_before_with_the_numbers_in_the_jobs_part_says_where_they_go() {
-        let mut concept = adopted();
+        let mut concept = adopted(this_job());
         let old = concept.settings().replace("\"isolation\": false", "\"isolation\": false,\n    \"tuning\": {\"most_devices\": 10}");
         assert!(concept.load(&old).is_err_and(|e| e.contains("keeps most_devices under") && e.contains("\"way_settings\" -> \"tuning\"")));
         let empty = concept.settings().replace("\"isolation\": false", "\"isolation\": false,\n    \"tuning\": {}");
@@ -1496,33 +1481,34 @@ mod tests {
 
     #[test]
     fn wpa3_only_requires_protected_frames_and_tells_devices_never_to_fall_back() {
-        let file = written_file(&propose(&adopted(), &[("security", "wpa3")]));
+        let file = written_file(&propose(&adopted(this_job()), &[("security", "wpa3")]));
         for line in ["wpa_key_mgmt=SAE\n", "ieee80211w=2\n", "sae_pwe=2\n", "transition_disable=0x01\n"] {
             assert!(file.contains(line), "{line} in {file}");
         }
-        let both = written_file(&propose(&adopted(), &[("security", "wpa2-wpa3"), ("channel", "36")]));
+        let both = written_file(&propose(&adopted(this_job()), &[("security", "wpa2-wpa3"), ("channel", "36")]));
         assert!(both.contains("sae_require_mfp=1\n") && !both.contains("transition_disable"), "transition mode keeps WPA2 open");
     }
 
     #[test]
     fn the_key_reinstallation_workaround_is_this_ways_own_advanced_switch() {
-        let proposal = propose(&adopted(), &[("resist_key_reinstallation", "on")]);
+        let proposal = propose(&adopted(this_job()), &[("resist_key_reinstallation", "on")]);
         assert!(written_file(&proposal).contains("wpa_disable_eapol_key_retries=1\n"));
         assert_eq!(proposal.advanced_changes(), ["Resist key reinstallation"]);
         assert!(proposal.settings().contains("\"resist_key_reinstallation\": true"));
-        assert!(!written_file(&propose(&adopted(), &[("channel", "36")])).contains("eapol"), "off unless chosen");
+        assert!(!written_file(&propose(&adopted(this_job()), &[("channel", "36")])).contains("eapol"), "off unless chosen");
     }
 
     #[test]
     fn a_radar_channel_needs_a_radio_that_can_listen_for_radar() {
-        let no_rules = adopted_answering(&[(iw::radios(), wick_core::Answer::Failed("iw is not installed".into()))]);
+        let no_rules =
+            Board::recorded().answer_with(iw::radios(), wick_core::Answer::Failed("iw is not installed".into())).adopted(this_job());
         let unread = propose(&no_rules, &[("channel", "100")]);
         assert!(unread.problems().iter().any(|p| p.says.contains("could not be read")), "{:?}", unread.problems());
-        let client_chip = adopted_with(&[(iw::radios(), client_type_radio())]);
+        let client_chip = answering(&[(iw::radios(), client_type_radio())]).adopted(this_job());
         let refused = propose(&client_chip, &[("channel", "100")]);
         assert!(refused.problems().iter().any(|p| p.says.contains("cannot listen for radar as an access point at 80 MHz")));
         assert!(propose(&client_chip, &[("channel", "36")]).is_ready(), "channels without radar stay open");
-        let radar_ready = adopted_with(&[(iw::radios(), radar_ready_radio())]);
+        let radar_ready = answering(&[(iw::radios(), radar_ready_radio())]).adopted(this_job());
         let proposal = propose(&radar_ready, &[("channel", "100")]);
         assert!(proposal.is_ready(), "{:?}", proposal.problems());
         let file = written_file(&proposal);
@@ -1534,34 +1520,34 @@ mod tests {
     #[test]
     fn a_channel_the_radio_lists_as_disabled_is_refused() {
         let radio = radar_ready_radio().replace("5180.0 MHz [36] (24.0 dBm)", "5180.0 MHz [36] (disabled)");
-        let proposal = propose(&adopted_with(&[(iw::radios(), radio)]), &[("channel", "36")]);
+        let proposal = propose(&answering(&[(iw::radios(), radio)]).adopted(this_job()), &[("channel", "36")]);
         assert!(proposal.problems().iter().any(|p| p.says == "Channel 36 is not allowed under US's rules (the radio's list, iw phy)."));
     }
 
     #[test]
     fn an_old_hostapd_is_named_on_the_page_and_refused_for_wpa3() {
-        let old = adopted_with(&[(cli::version(), "hostapd_cli v2.9\n".into())]);
+        let old = answering(&[(cli::version(), "hostapd_cli v2.9\n".into())]).adopted(this_job());
         assert!(old.page().labels().join(" ").contains("hostapd 2.9 is older than 2.10"));
         let refused = propose(&old, &[("security", "wpa3")]);
         assert!(refused.problems().iter().any(|p| p.says.contains("would not start")));
         assert!(propose(&old, &[("security", "wpa2"), ("channel", "36")]).is_ready(), "WPA2 only still works with it");
-        let current = adopted_with(&[(cli::version(), "hostapd_cli v2.10\n".into())]);
+        let current = answering(&[(cli::version(), "hostapd_cli v2.10\n".into())]).adopted(this_job());
         assert!(!current.page().labels().join(" ").contains("hostapd's version"));
-        assert!(!adopted().page().labels().join(" ").contains("hostapd's version"), "the board's hostapd, 2.10, is read");
-        let unread = adopted_answering(&[(cli::version(), wick_core::Answer::Failed("no hostapd_cli".into()))]);
+        assert!(!adopted(this_job()).page().labels().join(" ").contains("hostapd's version"), "the board's hostapd, 2.10, is read");
+        let unread = Board::recorded().answer_with(cli::version(), wick_core::Answer::Failed("no hostapd_cli".into())).adopted(this_job());
         assert!(unread.page().labels().join(" ").contains("hostapd's version could not be read"));
     }
 
     #[test]
     fn a_hand_edited_file_with_a_bad_network_name_is_refused_on_load() {
-        let mut concept = adopted();
+        let mut concept = adopted(this_job());
         let text = concept.settings().replace("\"name\": \"Wick\"", "\"name\": \"Wick\\nwps_state=2\"");
         assert!(concept.load(&text).is_err_and(|e| e.contains("line breaks")));
     }
 
     #[test]
     fn a_hand_edited_parameter_out_of_range_is_refused_on_load() {
-        let mut concept = adopted();
+        let mut concept = adopted(this_job());
         let text = concept.settings().replace("\"tuning\": {}", "\"tuning\": {\"most_devices\": 0}");
         assert!(concept.load(&text).is_err_and(|e| e.contains("Most devices at once")));
     }
@@ -1584,7 +1570,7 @@ mod tests {
     /// command shows it.
     #[test]
     fn an_empty_guest_password_keeps_the_saved_one_and_is_no_change() {
-        let mut concept = adopted_with(&with_guest_parts());
+        let mut concept = answering(&with_guest_parts()).adopted(this_job());
         let saved = propose(&concept, &GUEST_ON);
         concept.load(saved.settings()).unwrap_or_else(|why| panic!("{why}"));
         let renamed = propose(&concept, &[("guest_password", ""), ("guest_name", "Wick Visitors")]);
@@ -1600,16 +1586,16 @@ mod tests {
 
     #[test]
     fn the_guest_network_waits_for_its_bridge_and_its_wall() {
-        let proposal = propose(&adopted(), &GUEST_ON);
+        let proposal = propose(&adopted(this_job()), &GUEST_ON);
         let says: Vec<&str> = proposal.problems().iter().map(|p| p.says.as_str()).collect();
         assert!(says.iter().any(|s| s.contains("br-guest is not there yet")), "{says:?}");
         assert!(says.iter().any(|s| s.contains("table inet wick_guest) is not loaded")), "{says:?}");
-        assert!(propose(&adopted_with(&with_guest_parts()), &GUEST_ON).is_ready());
+        assert!(propose(&answering(&with_guest_parts()).adopted(this_job()), &GUEST_ON).is_ready());
     }
 
     #[test]
     fn the_guest_network_is_a_second_block_in_its_own_bridge_with_its_own_address() {
-        let proposal = propose(&adopted_with(&with_guest_parts()), &GUEST_ON);
+        let proposal = propose(&answering(&with_guest_parts()).adopted(this_job()), &GUEST_ON);
         assert!(proposal.is_ready(), "{:?}", proposal.problems());
         let file = written_file(&proposal);
         let guest = &file[file.find("bss=").unwrap_or_default()..];
@@ -1635,7 +1621,7 @@ mod tests {
     #[test]
     fn an_open_guest_network_has_no_password_lines_and_says_why_it_is_risky() {
         let open = [("guest_on", "on"), ("guest_name", "Wick Guest"), ("guest_security", "open")];
-        let concept = adopted_with(&with_guest_parts());
+        let concept = answering(&with_guest_parts()).adopted(this_job());
         let file = written_file(&propose(&concept, &open));
         let guest = &file[file.find("bss=").unwrap_or_default()..];
         assert!(!guest.contains("wpa"), "{guest}");
@@ -1644,7 +1630,7 @@ mod tests {
 
     #[test]
     fn a_guest_network_that_could_open_the_home_network_is_refused() {
-        let concept = adopted_with(&with_guest_parts());
+        let concept = answering(&with_guest_parts()).adopted(this_job());
         let same_name = propose(&concept, &[("guest_on", "on"), ("guest_name", "Wick"), ("guest_password", "visitors-welcome")]);
         assert!(same_name.problems().iter().any(|p| p.says.contains("needs a name of its own")));
         let same_password =
@@ -1653,7 +1639,7 @@ mod tests {
         let one_ap = radar_ready_radio().replace("#{ AP } <= 16", "#{ AP } <= 1");
         let mut answers = with_guest_parts();
         answers.push((iw::radios(), one_ap));
-        let refused = propose(&adopted_with(&answers), &GUEST_ON);
+        let refused = propose(&answering(&answers).adopted(this_job()), &GUEST_ON);
         assert!(refused.problems().iter().any(|p| p.says.contains("cannot send a second network name")));
     }
 
@@ -1671,10 +1657,10 @@ mod tests {
             ("radius_accounting", "on"),
         ];
         let cases: Vec<(Concept, Vec<(&str, &str)>)> = vec![
-            (adopted(), vec![("channel", "36")]),
-            (adopted(), vec![("fast_roaming", "on"), ("neighbour_report", "on"), ("transition_help", "on")]),
-            (adopted(), enterprise.to_vec()),
-            (adopted_with(&with_guest_parts()), GUEST_ON.to_vec()),
+            (adopted(this_job()), vec![("channel", "36")]),
+            (adopted(this_job()), vec![("fast_roaming", "on"), ("neighbour_report", "on"), ("transition_help", "on")]),
+            (adopted(this_job()), enterprise.to_vec()),
+            (answering(&with_guest_parts()).adopted(this_job()), GUEST_ON.to_vec()),
         ];
         for (concept, typed) in cases {
             let proposal = propose(&concept, &typed);
@@ -1694,7 +1680,7 @@ mod tests {
 
     #[test]
     fn a_running_guest_network_is_adopted_and_plans_nothing() {
-        let concept = adopted_with(&with_guest_parts());
+        let concept = answering(&with_guest_parts()).adopted(this_job());
         let file = written_file(&propose(&concept, &GUEST_ON));
         let (settings, own) = from_file(&file, "wlp3s0");
         assert!(settings.guest.on && settings.guest.isolation && settings.guest.security == GuestSecurity::Wpa2Wpa3);
@@ -1702,7 +1688,7 @@ mod tests {
         assert_eq!(own.guest_bridge, "br-guest");
         let mut answers = with_guest_parts();
         answers.push((Look::file("/etc/hostapd/wlp3s0.conf"), file));
-        let running = adopted_with(&answers);
+        let running = answering(&answers).adopted(this_job());
         assert!(running.settings().contains("\"guest\""));
         assert!(propose(&running, &[("guest_name", "Wick Guest")]).plan().is_empty());
     }
@@ -1715,7 +1701,7 @@ mod tests {
         assert_eq!(guest_bssid([0xa8, 0x11, 0x22, 0x33, 0x44, 0x55], Some([0, 0, 0, 0, 0, 0x0c])), [0xa8, 0x11, 0x22, 0x33, 0x44, 0x51]);
         let mut answers = with_guest_parts();
         answers.push((Look::file("/sys/class/ieee80211/phy0/address_mask"), "00:00:00:00:00:03\n".into()));
-        let file = written_file(&propose(&adopted_with(&answers), &GUEST_ON));
+        let file = written_file(&propose(&answering(&answers).adopted(this_job()), &GUEST_ON));
         assert!(file.contains("bssid=02:00:00:00:00:05\n"), "{file}");
     }
 
@@ -1727,11 +1713,12 @@ mod tests {
             .replace("Capabilities: 0x19e3", "Capabilities: 0x19a3")
             .replace("VHT Capabilities (0x33800176)", "VHT Capabilities (0x31800176)")
             .replace("\t\t\t\tSU Beamformer\n", "");
-        let file = written_file(&propose(&adopted_with(&[(iw::radios(), radio)]), &[("channel", "36")]));
+        let file = written_file(&propose(&answering(&[(iw::radios(), radio)]).adopted(this_job()), &[("channel", "36")]));
         assert!(file.contains("ht_capab=[HT40+][LDPC][SHORT-GI-20][TX-STBC][RX-STBC1][MAX-AMSDU-7935]\n"), "{file}");
         assert!(file.contains("vht_capab=[MAX-MPDU-11454][RXLDPC][SHORT-GI-80][RX-STBC-1][MAX-A-MPDU-LEN-EXP3]\n"), "{file}");
         assert!(!file.contains("he_su_beamformer=1") && file.contains("he_su_beamformee=1\n"));
-        let unread = adopted_answering(&[(iw::radios(), wick_core::Answer::Failed("iw is not installed".into()))]);
+        let unread =
+            Board::recorded().answer_with(iw::radios(), wick_core::Answer::Failed("iw is not installed".into())).adopted(this_job());
         let template = written_file(&propose(&unread, &[("channel", "36")]));
         assert!(template.contains(&format!("ht_capab=[HT40+]{HT_FLAGS}\n")), "the board's template when iw phy cannot be read");
     }
@@ -1739,18 +1726,18 @@ mod tests {
     #[test]
     fn a_width_the_radio_cannot_use_is_refused() {
         let no_forty = radar_ready_radio().replace("Capabilities: 0x19e3", "Capabilities: 0x19e1");
-        let refused = propose(&adopted_with(&[(iw::radios(), no_forty)]), &[("channel", "36")]);
+        let refused = propose(&answering(&[(iw::radios(), no_forty)]).adopted(this_job()), &[("channel", "36")]);
         assert!(refused.problems().iter().any(|p| p.says.contains("cannot use 40 MHz")));
         let no_vht = radar_ready_radio().replace("VHT Capabilities (0x33800176):", "");
-        let refused = propose(&adopted_with(&[(iw::radios(), no_vht)]), &[("channel", "36")]);
+        let refused = propose(&answering(&[(iw::radios(), no_vht)]).adopted(this_job()), &[("channel", "36")]);
         assert!(refused.problems().iter().any(|p| p.says.contains("cannot use 80 MHz")));
     }
 
     #[test]
     fn roaming_help_adds_its_lines_and_fast_handover_is_ft_psk() {
-        let file = written_file(&propose(&adopted(), &[("neighbour_report", "on"), ("transition_help", "on")]));
+        let file = written_file(&propose(&adopted(this_job()), &[("neighbour_report", "on"), ("transition_help", "on")]));
         assert!(file.contains("rrm_neighbor_report=1\nbss_transition=1\n"));
-        let proposal = propose(&adopted(), &[("fast_roaming", "on")]);
+        let proposal = propose(&adopted(this_job()), &[("fast_roaming", "on")]);
         assert_eq!(proposal.advanced_changes(), ["Fast handover between access points"]);
         let file = written_file(&proposal);
         let domain = mobility_domain(&Ssid::parse("Wick").unwrap_or_default());
@@ -1763,21 +1750,21 @@ mod tests {
         ] {
             assert!(file.contains(&line), "{line} in {file}");
         }
-        let wpa3 = propose(&adopted(), &[("fast_roaming", "on"), ("security", "wpa3")]);
+        let wpa3 = propose(&adopted(this_job()), &[("fast_roaming", "on"), ("security", "wpa3")]);
         assert!(wpa3.problems().iter().any(|p| p.says.contains("FT-SAE")));
         assert!(!super::super::Settings::default().fast_roaming, "off unless chosen");
     }
 
     #[test]
     fn a_power_cap_is_its_own_step_and_undo_lifts_it() {
-        let proposal = propose(&adopted(), &[("transmit_power", "17")]);
+        let proposal = propose(&adopted(this_job()), &[("transmit_power", "17")]);
         assert!(proposal.is_ready(), "{:?}", proposal.problems());
         let steps = &proposal.plan().steps;
         assert_eq!(steps.len(), 1, "the hostapd file does not change");
         assert_eq!(steps[0].commands.iter().map(Command::shown).collect::<Vec<_>>(), ["iw phy phy0 set txpower limit 1700"]);
         assert_eq!(steps[0].undo.iter().map(Command::shown).collect::<Vec<_>>(), ["iw phy phy0 set txpower auto"]);
         assert_eq!(steps[0].impact(), wick_core::Impact::High);
-        let too_loud = propose(&adopted(), &[("transmit_power", "25"), ("channel", "36")]);
+        let too_loud = propose(&adopted(this_job()), &[("transmit_power", "25"), ("channel", "36")]);
         assert!(too_loud.problems().iter().any(|p| p.says.contains("at most 24 dBm")), "{:?}", too_loud.problems());
     }
 
@@ -1786,18 +1773,9 @@ mod tests {
     /// cap is set again.
     #[test]
     fn a_power_cap_covers_the_guest_network_on_the_same_radio() {
-        let guest_loud = |way: &WayAbout, look: &Look| {
-            if look == &iw::devices() {
-                // phy#0 is the recording's last radio: the guest's interface goes after wlp3s0.
-                let guest = "\tInterface wlp3s0-guest\n\t\tifindex 41\n\t\taddr 06:00:00:00:00:04\n\t\tssid Wick Guest\n\t\ttype AP\n\t\ttxpower 20.00 dBm\n";
-                return Answer::Text(crate::programs::fixture("iw-dev.txt") + guest);
-            }
-            Simulated::new().look(way, look)
-        };
-        let mut concept = super::super::concept();
-        concept.probe(&|_| true);
-        concept.adopt(&mut { guest_loud });
-        concept.look(&mut { guest_loud });
+        // phy#0 is the recording's last radio: the guest's interface goes after wlp3s0.
+        let guest = "\tInterface wlp3s0-guest\n\t\tifindex 41\n\t\taddr 06:00:00:00:00:04\n\t\tssid Wick Guest\n\t\ttype AP\n\t\ttxpower 20.00 dBm\n";
+        let mut concept = Board::recorded().changing(iw::devices(), move |text| format!("{text}{guest}")).adopted(this_job());
         let capped = concept.settings().replace("\"most_power_dbm\": null", "\"most_power_dbm\": 17");
         assert!(concept.load(&capped).is_ok());
         let again = propose(&concept, &[]);
@@ -1808,7 +1786,7 @@ mod tests {
 
     #[test]
     fn a_kept_cap_is_set_again_only_when_the_radio_sends_louder() {
-        let mut concept = adopted();
+        let mut concept = adopted(this_job());
         let capped = concept.settings().replace("\"most_power_dbm\": null", "\"most_power_dbm\": 10");
         assert!(concept.load(&capped).is_ok());
         let again = propose(&concept, &[]);
@@ -1820,17 +1798,17 @@ mod tests {
 
     #[test]
     fn a_survey_is_a_step_of_its_own_with_no_undo() {
-        let proposal = propose(&adopted(), &[("survey", "on")]);
+        let proposal = propose(&adopted(this_job()), &[("survey", "on")]);
         assert!(proposal.is_ready(), "{:?}", proposal.problems());
         let step = &proposal.plan().steps[0];
         assert_eq!(step.commands.iter().map(Command::shown).collect::<Vec<_>>(), ["iw dev wlp3s0 scan ap-force"]);
         assert!(step.undo.is_empty());
         assert_eq!(step.impact(), wick_core::Impact::High);
         assert!(!proposal.settings().contains("survey"), "never stored");
-        let mixed = propose(&adopted(), &[("survey", "on"), ("channel", "36")]);
+        let mixed = propose(&adopted(this_job()), &[("survey", "on"), ("channel", "36")]);
         assert!(mixed.problems().iter().any(|p| p.says.contains("as a change of its own")));
         let deaf = radar_ready_radio().replace("Device supports AP scan.", "");
-        let refused = propose(&adopted_with(&[(iw::radios(), deaf)]), &[("survey", "on")]);
+        let refused = propose(&answering(&[(iw::radios(), deaf)]).adopted(this_job()), &[("survey", "on")]);
         assert!(refused.problems().iter().any(|p| p.says.contains("cannot listen to other networks while it is the access point")));
     }
 
@@ -1847,7 +1825,7 @@ mod tests {
     }
 
     fn with_goal(goal: &str) -> Concept {
-        let mut concept = adopted();
+        let mut concept = adopted(this_job());
         let chosen = concept.settings().replace("\"goal\": \"balanced\"", &format!("\"goal\": \"{goal}\""));
         assert!(concept.load(&chosen).is_ok());
         concept
@@ -1855,7 +1833,7 @@ mod tests {
 
     #[test]
     fn the_page_ranks_the_channels_and_keeps_the_boards_own() {
-        let page = adopted().page();
+        let page = adopted(this_job()).page();
         let text = page.labels().join("\n");
         assert!(text.contains("Best channel") && text.contains("this channel is fine"), "{text}");
         assert!(text.contains("Stay on channel 149 at 80 MHz: it is the best this radio may use for a balance of speed and stability."));
@@ -1867,11 +1845,11 @@ mod tests {
 
     #[test]
     fn forty_mhz_on_2_4_ghz_is_warned_about_on_the_page_and_in_the_plan() {
-        let proposal = propose(&adopted(), &[("band", "2.4"), ("channel", "6"), ("width", "40")]);
+        let proposal = propose(&adopted(this_job()), &[("band", "2.4"), ("channel", "6"), ("width", "40")]);
         assert!(proposal.is_ready(), "a warning, not a refusal: {:?}", proposal.problems());
         let notice = proposal.plan().steps[0].notice.clone().unwrap_or_default();
         assert!(notice.contains("Check this: 40 MHz on 2.4 GHz covers two of the three channels that never overlap"), "{notice}");
-        let mut concept = adopted();
+        let mut concept = adopted(this_job());
         let wide = concept
             .settings()
             .replace("\"band\": \"5\"", "\"band\": \"2.4\"")
@@ -1906,7 +1884,7 @@ mod tests {
 
     #[test]
     fn a_schedules_check_reads_and_changes_nothing_and_stops_with_a_note_when_a_better_channel_exists() {
-        let proposal = propose(&adopted(), &[("channel_check", "on")]);
+        let proposal = propose(&adopted(this_job()), &[("channel_check", "on")]);
         assert!(proposal.is_ready(), "{:?}", proposal.problems());
         let steps = &proposal.plan().steps;
         assert_eq!(steps.len(), 1);
@@ -1923,15 +1901,18 @@ mod tests {
             "{says:?}"
         );
         assert!(better.problems().iter().all(|p| p.news), "a better channel is news, not a failure (W-4)");
-        let unread = propose(&adopted_answering(&[(iw::radios(), wick_core::Answer::Failed("no phy".into()))]), &[("channel_check", "on")]);
+        let unread = propose(
+            &Board::recorded().answer_with(iw::radios(), wick_core::Answer::Failed("no phy".into())).adopted(this_job()),
+            &[("channel_check", "on")],
+        );
         assert!(unread.problems().iter().all(|p| !p.news), "a radio that could not be read is a failure: {:?}", unread.problems());
-        let mixed = propose(&adopted(), &[("channel_check", "on"), ("channel", "36")]);
+        let mixed = propose(&adopted(this_job()), &[("channel_check", "on"), ("channel", "36")]);
         assert!(mixed.problems().iter().any(|p| p.says.contains("as a change of its own")));
     }
 
     #[test]
     fn the_survey_shows_each_network_heard_and_the_block_it_uses() {
-        let text = adopted().page().labels().join("\n");
+        let text = adopted(this_job()).page().labels().join("\n");
         assert!(text.contains("Hotel-Guest") && text.contains("(hidden)"), "{text}");
         assert!(text.contains("36 to 40 (40 MHz)"), "the hotel's pair, from its HT operation: {text}");
         assert!(text.contains("5170 to 5210 MHz"));
@@ -1949,7 +1930,7 @@ mod tests {
             ("radius_backup_server", "192.168.1.11"),
             ("radius_accounting", "on"),
         ];
-        let proposal = propose(&adopted(), &typed);
+        let proposal = propose(&adopted(this_job()), &typed);
         assert!(proposal.is_ready(), "{:?}", proposal.problems());
         let file = written_file(&proposal);
         let at = file.find("ieee8021x=1\n").unwrap_or_else(|| panic!("{file}"));
@@ -1964,14 +1945,14 @@ mod tests {
         let (back, _) = from_file(&file, "wlp3s0");
         assert_eq!(back.radius.backup.map(|a| a.to_string()).as_deref(), Some("192.168.1.11"));
         assert!(back.radius.accounting && back.radius.server.is_some_and(|a| a.to_string() == "192.168.1.10"));
-        let same = propose(&adopted(), &[typed[0], typed[1], typed[2], ("radius_backup_server", "192.168.1.10")]);
+        let same = propose(&adopted(this_job()), &[typed[0], typed[1], typed[2], ("radius_backup_server", "192.168.1.10")]);
         assert!(same.problems().iter().any(|p| p.says.contains("is the first one")));
     }
 
     #[test]
     fn enterprise_security_writes_the_radius_client_and_hides_its_secret() {
         let typed = [("security", "enterprise"), ("radius_server", "192.168.1.10"), ("radius_secret", "a-long-shared-secret-0123")];
-        let proposal = propose(&adopted(), &typed);
+        let proposal = propose(&adopted(this_job()), &typed);
         assert!(proposal.is_ready(), "{:?}", proposal.problems());
         let file = written_file(&proposal);
         for line in [
@@ -1986,7 +1967,7 @@ mod tests {
         assert!(!file.contains("wpa_passphrase"));
         let shown: String = proposal.plan().steps[0].commands.iter().map(Command::shown).collect();
         assert!(!shown.contains("a-long-shared-secret-0123") && shown.contains("auth_server_shared_secret=(hidden)"));
-        let missing = propose(&adopted(), &[("security", "enterprise")]);
+        let missing = propose(&adopted(this_job()), &[("security", "enterprise")]);
         let keys: Vec<Option<&str>> = missing.problems().iter().map(|p| p.setting.as_deref()).collect();
         assert!(keys.contains(&Some("radius_server")) && keys.contains(&Some("radius_secret")));
         assert!(RadiusSecret::parse("short").is_err() && RadiusSecret::parse("a-long-shared-secret-0123\nwpa=0").is_err());
@@ -1995,18 +1976,18 @@ mod tests {
 
     #[test]
     fn wps_and_mesh_are_not_offered_and_the_page_says_why() {
-        let text = adopted().page().labels().join(" ");
+        let text = adopted(this_job()).page().labels().join(" ");
         assert!(text.contains("WPS") && text.contains("about 11,000 guesses find it"));
         assert!(
             text.contains("(phy0) lists only these interface kinds: \"managed\" and \"AP\""),
             "the reason comes from the radio's interface kinds"
         );
-        assert!(!written_file(&propose(&adopted(), &[("channel", "36")])).contains("wps_state"));
+        assert!(!written_file(&propose(&adopted(this_job()), &[("channel", "36")])).contains("wps_state"));
     }
 
     #[test]
     fn settings_survive_the_round_trip_through_their_file() {
-        let concept = adopted();
+        let concept = adopted(this_job());
         let mut fresh = super::super::concept();
         fresh.probe(&|_| true);
         assert!(fresh.load(&concept.settings()).is_ok());
@@ -2017,7 +1998,7 @@ mod tests {
     /// ranks the channels once, not once per card that shows them.
     #[test]
     fn one_page_ranks_the_channels_once() {
-        let concept = adopted();
+        let concept = adopted(this_job());
         let made = || super::super::channel_plan::RANKINGS_MADE.with(std::cell::Cell::get);
         let before = made();
         let page = concept.page().labels().join(" ");
@@ -2030,7 +2011,7 @@ mod tests {
     /// check; hostapd works the 80 MHz centre out itself.
     #[test]
     fn a_channel_chosen_at_start_is_hostapds_survey_without_radar_channels() {
-        let proposal = propose(&adopted(), &[("channel", "auto")]);
+        let proposal = propose(&adopted(this_job()), &[("channel", "auto")]);
         assert!(proposal.is_ready(), "{:?}", proposal.problems());
         let file = written_file(&proposal);
         for line in ["channel=acs_survey\n", "acs_exclude_dfs=1\n", "vht_oper_chwidth=1\n", "[HT40+]"] {
@@ -2042,16 +2023,17 @@ mod tests {
         let notice = proposal.plan().steps.iter().filter_map(|step| step.notice.clone()).collect::<Vec<_>>().join(" ");
         assert!(notice.contains("listens to each 5 GHz channel without radar"), "{notice}");
         assert!(proposal.settings().replace(' ', "").contains("\"channel_auto\":true"), "{}", proposal.settings());
-        let back = propose(&adopted(), &[("channel", "36")]);
+        let back = propose(&adopted(this_job()), &[("channel", "36")]);
         assert!(back.settings().replace(' ', "").contains("\"channel_auto\":false"), "a number is a fixed channel again");
     }
 
     #[test]
     fn a_channel_chosen_at_start_needs_the_radios_survey_and_its_rules() {
-        let uncounted = adopted_answering(&[(iw::channel_load("wlp3s0"), wick_core::Answer::Text(String::new()))]);
+        let uncounted =
+            Board::recorded().answer_with(iw::channel_load("wlp3s0"), wick_core::Answer::Text(String::new())).adopted(this_job());
         let refused = propose(&uncounted, &[("channel", "auto")]);
         assert!(refused.problems().iter().any(|p| p.says.contains("counts no busy time")), "{:?}", refused.problems());
-        let unread = adopted_answering(&[(iw::radios(), wick_core::Answer::Failed("no phy".into()))]);
+        let unread = Board::recorded().answer_with(iw::radios(), wick_core::Answer::Failed("no phy".into())).adopted(this_job());
         let refused = propose(&unread, &[("channel", "auto")]);
         assert!(!refused.is_ready(), "nothing says which channels the radio may choose from");
     }
@@ -2059,7 +2041,7 @@ mod tests {
     #[test]
     fn a_file_with_acs_is_read_as_chosen_at_start_and_the_page_shows_the_radios_choice() {
         let file = crate::programs::fixture("hostapd-wlp3s0.conf").replace("channel=149", "channel=acs_survey");
-        let concept = adopted_with(&[(Look::file("/etc/hostapd/wlp3s0.conf"), file)]);
+        let concept = answering(&[(Look::file("/etc/hostapd/wlp3s0.conf"), file)]).adopted(this_job());
         assert!(concept.settings().replace(' ', "").contains("\"channel_auto\":true"), "{}", concept.settings());
         let channel = concept.fields().into_iter().find(|f| f.key == "channel").map(|f| f.value).unwrap_or_default();
         assert_eq!(channel, "auto");

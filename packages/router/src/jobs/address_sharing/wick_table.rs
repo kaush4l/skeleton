@@ -269,42 +269,39 @@ fn sources(s: &Settings, seen: &Seen) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::super::concept as this_job;
     use super::*;
     use crate::concept::Concept;
     use crate::machine::Machine;
-    use crate::simulated::Simulated;
-    use wick_core::{Answer, Command, Impact, Proposal};
+    use crate::simulated::test_board::{adopted, Board};
+
+    use wick_core::{Command, Impact, Proposal};
 
     /// A machine whose home network is not in shared mode (synthetic: the
     /// board's recordings with no nftables table and no NetworkManager).
-    fn board(way: &WayAbout, look: &Look) -> Answer {
-        if look == &nft::ruleset() {
-            return Answer::Text(
-                r#"{"nftables": [{"metainfo": {"version": "1.0.9", "release_name": "synthetic", "json_schema_version": 1}}]}"#.into(),
-            );
-        }
-        if look == &Look::file(dnsmasq::FIXED_ADDRESSES) {
-            return Answer::Text("02:00:00:00:00:0e,10.77.0.40,nas\n".into());
-        }
-        Simulated::new().look(way, look)
+    fn board() -> Board {
+        Board::recorded()
+            .without(Thing::Program("nmcli"))
+            .answer(
+                nft::ruleset(),
+                r#"{"nftables": [{"metainfo": {"version": "1.0.9", "release_name": "synthetic", "json_schema_version": 1}}]}"#,
+            )
+            .file(dnsmasq::FIXED_ADDRESSES, "02:00:00:00:00:0e,10.77.0.40,nas\n")
     }
 
     /// The same machine with door forwarding's table running one door on
     /// every outside address.
-    fn with_a_door(way: &WayAbout, look: &Look) -> Answer {
-        if look == &nft::ruleset() {
-            return Answer::Text(
-                r#"{"nftables": [{"metainfo": {"version": "1.0.9", "release_name": "synthetic", "json_schema_version": 1}},
+    fn with_a_door() -> Board {
+        board().answer(
+            nft::ruleset(),
+            r#"{"nftables": [{"metainfo": {"version": "1.0.9", "release_name": "synthetic", "json_schema_version": 1}},
                 {"table": {"family": "inet", "name": "wick_doors", "handle": 1}},
                 {"chain": {"family": "inet", "table": "wick_doors", "name": "dstnat", "handle": 1, "type": "nat", "hook": "prerouting", "prio": -100, "policy": "accept"}},
                 {"rule": {"family": "inet", "table": "wick_doors", "chain": "dstnat", "handle": 2, "comment": "door console",
                   "expr": [{"match": {"op": "==", "left": {"meta": {"key": "iifname"}}, "right": "wlx020000000a90"}},
                            {"match": {"op": "==", "left": {"payload": {"protocol": "tcp", "field": "dport"}}, "right": 8080}},
-                           {"dnat": {"family": "ip", "addr": "10.77.0.50", "port": 80}}]}}]}"#
-                    .into(),
-            );
-        }
-        board(way, look)
+                           {"dnat": {"family": "ip", "addr": "10.77.0.50", "port": 80}}]}}]}"#,
+        )
     }
 
     #[test]
@@ -325,10 +322,7 @@ mod tests {
         assert!(own.contains("the router's own address on the uplink"), "{own}");
         let lent = says(&concept, "tv 10.77.0.41 203.0.113.9");
         assert!(lent.contains("10.77.0.41 is not a fixed address"), "{lent}");
-        let mut doors = super::super::concept();
-        doors.probe(&|thing| thing != &Thing::Program("nmcli"));
-        doors.adopt(&mut with_a_door);
-        doors.look(&mut with_a_door);
+        let doors = with_a_door().adopted(this_job());
         let clash = says(&doors, "nas 10.77.0.40 203.0.113.8");
         assert!(clash.contains("door forwarding forwards 1 door(s) on every outside address"), "{clash}");
         assert!(says(&concept, "nas 10.77.0.40 203.0.113.8").is_empty(), "a fixed device on an address of its own is fine");
@@ -343,12 +337,7 @@ mod tests {
 
     /// The recorded board, where NetworkManager's shared mode shares br-wick.
     fn on_the_board() -> Concept {
-        let board = Simulated::new();
-        let mut concept = super::super::concept();
-        concept.probe(&|thing| board.has(thing));
-        concept.adopt(&mut |way, look| board.look(way, look));
-        concept.look(&mut |way, look| board.look(way, look));
-        concept
+        adopted(this_job())
     }
 
     #[test]
@@ -367,39 +356,31 @@ mod tests {
     }
 
     /// wick's table running beside NetworkManager's, or alone.
-    fn wick_shares(nm_too: bool) -> impl FnMut(&WayAbout, &Look) -> Answer {
-        move |way, look| {
-            let board = Simulated::new();
-            if look == &nft::ruleset() {
-                let recorded = crate::programs::fixture("nft-ruleset.json");
-                let ours = r#"{"table": {"family": "inet", "name": "wick_nat", "handle": 90}},
+    fn wick_shares(nm_too: bool) -> Board {
+        let ours = r#"{"table": {"family": "inet", "name": "wick_nat", "handle": 90}},
                     {"chain": {"family": "inet", "table": "wick_nat", "name": "srcnat", "handle": 1, "type": "nat", "hook": "postrouting", "prio": 100, "policy": "accept"}},
                     {"rule": {"family": "inet", "table": "wick_nat", "chain": "srcnat", "handle": 2, "comment": "home devices share the uplink's address", "expr": [{"masquerade": null}]}},"#;
-                let text = if nm_too {
-                    recorded.replacen("[", &format!("[{ours}"), 1)
-                } else {
-                    format!(
-                        r#"{{"nftables": [{}{{"metainfo": {{"version": "1.0.9", "release_name": "synthetic", "json_schema_version": 1}}}}]}}"#,
-                        ours
-                    )
-                };
-                return Answer::Text(text);
-            }
-            board.look(way, look)
+        if nm_too {
+            Board::recorded().listing_first(nft::ruleset(), ours)
+        } else {
+            Board::recorded().answer(
+                nft::ruleset(),
+                format!(
+                    r#"{{"nftables": [{}{{"metainfo": {{"version": "1.0.9", "release_name": "synthetic", "json_schema_version": 1}}}}]}}"#,
+                    ours
+                ),
+            )
         }
     }
 
     fn handed(nm_too: bool) -> Concept {
-        let board = Simulated::new();
-        let mut concept = super::super::concept();
-        concept.probe(&|thing| board.has(thing));
-        let mut answer = wick_shares(nm_too);
-        concept.adopt(&mut answer);
+        let board = wick_shares(nm_too);
+        let concept = board.adopted(this_job());
         let text = concept.settings().replace("\"way\": \"nm-shared\"", "\"way\": \"wick-table\"");
-        let mut fresh = super::super::concept();
+        let mut fresh = this_job();
         fresh.probe(&|thing| board.has(thing));
         assert!(fresh.load(&text).is_ok());
-        fresh.look(&mut answer);
+        board.look_again(&mut fresh);
         fresh
     }
 
@@ -413,11 +394,7 @@ mod tests {
     }
 
     fn concept() -> Concept {
-        let mut concept = super::super::concept();
-        concept.probe(&|thing| thing != &Thing::Program("nmcli"));
-        concept.adopt(&mut board);
-        concept.look(&mut board);
-        concept
+        board().adopted(this_job())
     }
 
     fn propose(concept: &Concept, typed: &[(&str, &str)]) -> Proposal {
@@ -451,21 +428,16 @@ mod tests {
 
     /// The synthetic board with a spare uplink, `end0`, waiting with a
     /// higher cost.
-    fn with_spare(way: &WayAbout, look: &Look) -> Answer {
-        if look == &ip::routes_v4() {
-            let routes = crate::programs::fixture("ip4-route-all.json");
-            let spare = r#"{"dst":"default","gateway":"198.51.100.1","dev":"end0","protocol":"dhcp","metric":200,"flags":[]},"#;
-            return Answer::Text(routes.replacen('[', &format!("[{spare}"), 1));
-        }
-        board(way, look)
+    fn with_spare() -> Board {
+        board().listing_first(
+            ip::routes_v4(),
+            r#"{"dst":"default","gateway":"198.51.100.1","dev":"end0","protocol":"dhcp","metric":200,"flags":[]},"#,
+        )
     }
 
     #[test]
     fn a_spare_uplink_waiting_with_a_higher_cost_is_shared_too_so_failover_keeps_the_internet() {
-        let mut concept = super::super::concept();
-        concept.probe(&|thing| thing != &Thing::Program("nmcli"));
-        concept.adopt(&mut with_spare);
-        concept.look(&mut with_spare);
+        let concept = with_spare().adopted(this_job());
         let proposal = propose(&concept, &[("share", "on")]);
         let text = proposal.plan().steps[0].commands[0].shown();
         assert!(text.contains("oifname { \"end0\", \"wlx020000000a90\" } ip saddr 10.77.0.0/24 masquerade"), "{text}");
@@ -473,24 +445,19 @@ mod tests {
 
     /// The synthetic board with roads to networks behind home devices: one
     /// the owner added on the Road map (`proto static`), one DHCP made.
-    fn with_roads_behind_home(way: &WayAbout, look: &Look) -> Answer {
-        if look == &ip::routes_v4() {
-            let routes = crate::programs::fixture("ip4-route-all.json");
-            let roads = r#"{"dst":"192.168.50.0/24","gateway":"10.77.0.20","dev":"br-wick","protocol":"static","flags":[]},
-                {"dst":"192.168.60.0/24","gateway":"10.77.0.21","dev":"br-wick","protocol":"dhcp","flags":[]},"#;
-            return Answer::Text(routes.replacen('[', &format!("[{roads}"), 1));
-        }
-        board(way, look)
+    fn with_roads_behind_home() -> Board {
+        board().listing_first(
+            ip::routes_v4(),
+            r#"{"dst":"192.168.50.0/24","gateway":"10.77.0.20","dev":"br-wick","protocol":"static","flags":[]},
+                {"dst":"192.168.60.0/24","gateway":"10.77.0.21","dev":"br-wick","protocol":"dhcp","flags":[]},"#,
+        )
     }
 
     /// NET-24: what is shared is the shared networks' own addresses and the
     /// networks behind them that the owner's roads name, never any source.
     #[test]
     fn a_network_behind_a_home_device_that_a_road_names_is_shared_and_no_other_source_is() {
-        let mut concept = super::super::concept();
-        concept.probe(&|thing| thing != &Thing::Program("nmcli"));
-        concept.adopt(&mut with_roads_behind_home);
-        concept.look(&mut with_roads_behind_home);
+        let concept = with_roads_behind_home().adopted(this_job());
         let proposal = propose(&concept, &[("share", "on")]);
         assert!(proposal.is_ready(), "{:?}", proposal.problems());
         let text = proposal.plan().steps[0].commands[0].shown();

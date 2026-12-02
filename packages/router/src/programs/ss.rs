@@ -40,6 +40,11 @@ pub fn sockets() -> Look {
     Look::command("ss", &["-H", "-t", "-u", "-a", "-n", "-p"])
 }
 
+/// What the board printed for this read, by the look that asks: the
+/// simulated machine answers with these (`simulated.rs` gathers every
+/// program's through [`super::RECORDINGS`]).
+pub const RECORDED: &[super::Recorded] = &[super::Recorded { asks: sockets, said: include_str!("../../fixtures/board/ss-tuanp.txt") }];
+
 /// The programs that are admin doors when they listen: the SSH server and
 /// wickd itself.
 pub const ADMIN_PROGRAMS: [&str; 2] = ["sshd", "wickd"];

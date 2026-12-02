@@ -1416,20 +1416,13 @@ fn prerouting(s: &Settings) -> Option<NewChain> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::concept as this_job;
     use super::*;
     use crate::concept::Concept;
     use crate::machine::Machine;
+    use crate::simulated::test_board::{adopted, Board};
     use crate::simulated::Simulated;
     use wick_core::{Command, Impact, Proposal};
-
-    fn adopted() -> Concept {
-        let board = Simulated::new();
-        let mut concept = super::super::concept();
-        concept.probe(&|thing| board.has(thing));
-        concept.adopt(&mut |way, look| board.look(way, look));
-        concept.look(&mut |way, look| board.look(way, look));
-        concept
-    }
 
     fn propose(concept: &Concept, typed: &[(&str, &str)]) -> Proposal {
         let typed: Vec<(String, String)> = typed.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
@@ -1452,16 +1445,20 @@ mod tests {
     /// The board after a boot with the first guard loaded (synthetic: the
     /// recorded ruleset plus the first guard's table, chains and rules, one
     /// rule per comment, as `nft -j list ruleset` shows them).
-    fn with_first_guard(way: &WayAbout, look: &Look) -> Answer {
-        let answer = Simulated::new().look(way, look);
-        if look != &nft::ruleset() {
-            return answer;
-        }
-        let Answer::Text(text) = answer else { return answer };
-        let mut root: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
-        let Some(items) = root.get_mut("nftables").and_then(serde_json::Value::as_array_mut) else { return Answer::Text(text) };
-        items.extend(running_items(FIRST_GUARD));
-        Answer::Text(root.to_string())
+    fn with_first_guard() -> Board {
+        running(Board::recorded(), FIRST_GUARD)
+    }
+
+    /// The board's ruleset with this table file loaded too (synthetic).
+    fn running(board: Board, file: &str) -> Board {
+        let file = file.to_string();
+        board.changing(nft::ruleset(), move |text| {
+            let mut root: serde_json::Value = serde_json::from_str(text).unwrap_or_default();
+            if let Some(items) = root.get_mut("nftables").and_then(serde_json::Value::as_array_mut) {
+                items.extend(running_items(&file));
+            }
+            root.to_string()
+        })
     }
 
     /// The gatekeeper's table as `nft -j list ruleset` shows it once this
@@ -1485,15 +1482,6 @@ mod tests {
         items
     }
 
-    fn adopted_with_first_guard() -> Concept {
-        let board = Simulated::new();
-        let mut concept = super::super::concept();
-        concept.probe(&|thing| board.has(thing));
-        concept.adopt(&mut with_first_guard);
-        concept.look(&mut with_first_guard);
-        concept
-    }
-
     #[test]
     fn a_chain_policy_or_a_rule_moved_by_hand_is_drift_even_with_the_same_comments() {
         let file = "table inet wick_gatekeeper {\n\tchain input {\n\t\ttype filter hook input priority filter; policy drop;\n\t\tiifname \"lo\" accept comment \"a\"\n\t}\n\tchain forward {\n\t\ttype filter hook forward priority filter; policy drop;\n\t\tct state invalid drop comment \"b\"\n\t}\n}\n";
@@ -1515,13 +1503,13 @@ mod tests {
 
     #[test]
     fn the_first_guard_is_seen_as_wicks_guard_so_the_settings_start_on() {
-        let concept = adopted_with_first_guard();
+        let concept = with_first_guard().adopted(this_job());
         assert!(concept.settings().contains("\"on\": true"), "{}", concept.settings());
         let page = concept.page().labels().join("\n");
         assert!(page.contains("wick's first guard runs"), "{page}");
         assert!(!page.contains("changed by hand"), "the first guard is not drift: {page}");
         let mut ruleset = String::new();
-        if let Answer::Text(text) = with_first_guard(&WAY, &nft::ruleset()) {
+        if let Answer::Text(text) = with_first_guard().look(&WAY, &nft::ruleset()) {
             ruleset = text;
         }
         let parsed = nft::parse_ruleset(&ruleset).unwrap_or_default();
@@ -1530,7 +1518,7 @@ mod tests {
 
     #[test]
     fn applying_over_the_first_guard_loads_the_gatekeepers_rules_and_undo_brings_the_first_guard_back() {
-        let proposal = propose(&adopted_with_first_guard(), &[]);
+        let proposal = propose(&with_first_guard().adopted(this_job()), &[]);
         assert!(proposal.is_ready(), "{:?}", proposal.problems());
         let steps = &proposal.plan().steps;
         let load = steps.iter().find(|s| s.says.contains("in place of the first guard")).unwrap_or_else(|| panic!("{steps:#?}"));
@@ -1540,7 +1528,7 @@ mod tests {
 
     #[test]
     fn turning_the_gatekeeper_off_takes_the_first_guard_down_and_says_it_comes_back_at_boot() {
-        let proposal = propose(&adopted_with_first_guard(), &[("on", "off")]);
+        let proposal = propose(&with_first_guard().adopted(this_job()), &[("on", "off")]);
         assert!(proposal.is_ready(), "{:?}", proposal.problems());
         let steps = &proposal.plan().steps;
         assert_eq!(steps.len(), 1);
@@ -1555,7 +1543,7 @@ mod tests {
     fn the_syn_flood_limit_counts_each_sender_on_its_own() {
         // NET-11: one shared count let one sender at 26 new connections a
         // second turn away every other new connection from the uplink.
-        let text = file_of(&propose(&adopted(), &[("on", "on")]));
+        let text = file_of(&propose(&adopted(this_job()), &[("on", "on")]));
         for (family, kind, key) in [("v4", "ipv4_addr", "ip saddr"), ("v6", "ipv6_addr", "ip6 saddr and ffff:ffff:ffff:ffff::")] {
             assert!(
                 text.contains(&format!(
@@ -1586,7 +1574,7 @@ mod tests {
     fn one_home_device_may_hold_only_so_many_connections_to_the_router() {
         // O16: nothing limited how many connections one home device opened
         // to the router; each cost the web server an accept.
-        let text = file_of(&propose(&adopted(), &[("on", "on")]));
+        let text = file_of(&propose(&adopted(this_job()), &[("on", "on")]));
         let input = text.split("chain input").nth(1).and_then(|rest| rest.split("chain forward").next()).unwrap_or_default();
         for (family, kind, key) in [("v4", "ipv4_addr", "ip saddr"), ("v6", "ipv6_addr", "ip6 saddr")] {
             assert!(
@@ -1600,13 +1588,13 @@ mod tests {
             let at = input.find(&limit).unwrap_or_else(|| panic!("missing: {limit}\n{input}"));
             assert!(at < input.find("iifname \"br-wick\" accept").unwrap_or(0), "counted before home is let in");
         }
-        let fewer = file_of(&propose(&adopted(), &[("on", "on"), ("most_connections_per_home_device", "64")]));
+        let fewer = file_of(&propose(&adopted(this_job()), &[("on", "on"), ("most_connections_per_home_device", "64")]));
         assert!(fewer.contains("ct count over 64 }"), "the limit is the owner's parameter");
     }
 
     #[test]
     fn the_board_adopts_the_gatekeeper_off_with_its_zones() {
-        let concept = adopted();
+        let concept = adopted(this_job());
         let settings = concept.settings();
         assert!(settings.contains("\"on\": false"), "{settings}");
         assert!(settings.contains("\"wlx020000000a90\"") && settings.contains("\"tailscale0\""));
@@ -1614,7 +1602,7 @@ mod tests {
 
     #[test]
     fn turning_it_on_checks_a_scratch_copy_then_loads_the_table_and_is_high_impact() {
-        let proposal = propose(&adopted(), &[("on", "on")]);
+        let proposal = propose(&adopted(this_job()), &[("on", "on")]);
         assert!(proposal.is_ready(), "{:?}", proposal.problems());
         let steps = &proposal.plan().steps;
         let shown: Vec<String> = steps.iter().flat_map(|s| s.commands.iter().map(Command::short)).collect();
@@ -1629,7 +1617,7 @@ mod tests {
 
     #[test]
     fn the_table_closes_admin_doors_to_the_uplink_and_lets_the_essentials_in() {
-        let text = file_of(&propose(&adopted(), &[("on", "on")]));
+        let text = file_of(&propose(&adopted(this_job()), &[("on", "on")]));
         for expected in [
             "table inet wick_gatekeeper\ndelete table inet wick_gatekeeper\ntable inet wick_gatekeeper {",
             "type filter hook input priority filter; policy drop;",
@@ -1669,7 +1657,7 @@ mod tests {
     /// DHCPv6 replies from link-local addresses come in.
     #[test]
     fn inbound_ipv6_from_the_uplink_is_denied_like_ipv4() {
-        let text = file_of(&propose(&adopted(), &[("on", "on")]));
+        let text = file_of(&propose(&adopted(this_job()), &[("on", "on")]));
         assert!(text.contains("table inet wick_gatekeeper {"), "one table for both families");
         assert_eq!(text.matches("policy drop;").count(), 2, "input and forward both drop what no rule takes");
         let input = text.split("chain forward").next().unwrap_or_default();
@@ -1697,7 +1685,7 @@ mod tests {
 
     #[test]
     fn only_door_forwarding_from_the_uplink_to_the_inside_passes_as_rewritten() {
-        let text = file_of(&propose(&adopted(), &[("on", "on")]));
+        let text = file_of(&propose(&adopted(this_job()), &[("on", "on")]));
         let dnat: Vec<&str> = text.lines().filter(|l| l.contains("ct status dnat")).collect();
         assert_eq!(dnat.len(), 1, "{dnat:?}");
         assert!(dnat[0].contains("iifname \"wlx020000000a90\" oifname \"br-wick\" ct status dnat accept"), "{dnat:?}");
@@ -1709,42 +1697,34 @@ mod tests {
 
     #[test]
     fn ipsec_reaches_home_ipv6_by_default_and_the_owner_can_turn_it_off() {
-        let on = file_of(&propose(&adopted(), &[("on", "on")]));
+        let on = file_of(&propose(&adopted(this_job()), &[("on", "on")]));
         assert!(on.contains("meta l4proto { esp, ah } meta nfproto ipv6 accept") && on.contains("udp dport { 500, 4500 } accept"), "{on}");
-        let off = file_of(&propose(&adopted(), &[("on", "on"), ("ipsec_to_home", "off")]));
+        let off = file_of(&propose(&adopted(this_job()), &[("on", "on"), ("ipsec_to_home", "off")]));
         assert!(!off.contains("esp, ah") && !off.contains("500, 4500"), "{off}");
     }
 
     #[test]
     fn a_turned_away_list_also_stops_what_the_router_itself_sends() {
-        let text = file_of(&propose(&adopted(), &[("on", "on"), ("address_lists", "bad 203.0.113.0/24"), ("blocked_lists", "bad")]));
+        let text =
+            file_of(&propose(&adopted(this_job()), &[("on", "on"), ("address_lists", "bad 203.0.113.0/24"), ("blocked_lists", "bad")]));
         let output = text.split("chain output").nth(1).unwrap_or_default();
         assert!(output.contains("policy accept;"), "{text}");
         assert!(output.contains("oifname \"wlx020000000a90\" ip daddr @list_bad_v4 counter drop"), "{text}");
-        let none = file_of(&propose(&adopted(), &[("on", "on")]));
+        let none = file_of(&propose(&adopted(this_job()), &[("on", "on")]));
         assert!(!none.contains("chain output"), "no list, no output chain");
     }
 
     /// The tunnel job's WireGuard profile, as NetworkManager lists it
     /// (synthetic: the board has no WireGuard profile yet).
-    fn with_wireguard(way: &WayAbout, look: &Look) -> Answer {
-        let list = format!("{}wick-wg0:6f1c9b2e-0000-4000-8000-000000000001:wireguard:wg0:yes:/etc/NetworkManager/system-connections/wick-wg0.nmconnection\n", crate::programs::fixture("nmcli-connections-files.txt"));
-        match look {
-            _ if look == &nmcli::list() => Answer::Text(list),
-            _ if look == &nmcli::show(nmcli::WIREGUARD_FIELDS, "wick-wg0") => {
-                Answer::Text("connection.id:wick-wg0\nconnection.interface-name:wg0\nwireguard.listen-port:51820\n".into())
-            }
-            _ => Simulated::new().look(way, look),
-        }
-    }
-
     fn with_wireguard_concept() -> Concept {
-        let board = Simulated::new();
-        let mut concept = super::super::concept();
-        concept.probe(&|thing| board.has(thing));
-        concept.adopt(&mut with_wireguard);
-        concept.look(&mut with_wireguard);
-        concept
+        let profile = "wick-wg0:6f1c9b2e-0000-4000-8000-000000000001:wireguard:wg0:yes:/etc/NetworkManager/system-connections/wick-wg0.nmconnection\n";
+        Board::recorded()
+            .changing(nmcli::list(), move |text| format!("{text}{profile}"))
+            .answer(
+                nmcli::show(nmcli::WIREGUARD_FIELDS, "wick-wg0"),
+                "connection.id:wick-wg0\nconnection.interface-name:wg0\nwireguard.listen-port:51820\n",
+            )
+            .adopted(this_job())
     }
 
     #[test]
@@ -1791,22 +1771,14 @@ mod tests {
 
     /// The board with a second uplink waiting as a spare (synthetic: `end0`
     /// with a cable and a default route of a higher cost).
-    fn with_spare_uplink(way: &WayAbout, look: &Look) -> Answer {
-        if look == &ip::routes_v4() {
-            let routes = crate::programs::fixture("ip4-route-all.json");
-            let spare = r#"{"dst":"default","gateway":"198.51.100.1","dev":"end0","protocol":"dhcp","metric":200,"flags":[]},"#;
-            return Answer::Text(routes.replacen('[', &format!("[{spare}"), 1));
-        }
-        Simulated::new().look(way, look)
+    fn with_spare_uplink() -> Board {
+        let spare = r#"{"dst":"default","gateway":"198.51.100.1","dev":"end0","protocol":"dhcp","metric":200,"flags":[]},"#;
+        Board::recorded().listing_first(ip::routes_v4(), spare)
     }
 
     #[test]
     fn a_spare_uplink_with_a_road_out_is_in_the_uplink_zone_so_failover_is_not_dropped() {
-        let board = Simulated::new();
-        let mut concept = super::super::concept();
-        concept.probe(&|thing| board.has(thing));
-        concept.adopt(&mut with_spare_uplink);
-        concept.look(&mut with_spare_uplink);
+        let concept = with_spare_uplink().adopted(this_job());
         let text = file_of(&propose(&concept, &[("on", "on"), ("uplink", "wlx020000000a90")]));
         assert!(
             text.contains(
@@ -1822,7 +1794,7 @@ mod tests {
 
     #[test]
     fn the_uplink_turns_away_impossible_sources_but_not_its_own_neighbours() {
-        let text = file_of(&propose(&adopted(), &[("on", "on")]));
+        let text = file_of(&propose(&adopted(this_job()), &[("on", "on")]));
         assert!(text.contains(
             "iifname \"wlx020000000a90\" ip saddr { 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16, 224.0.0.0/4, 240.0.0.0/4 } ip saddr != 192.168.8.0/22 meta l4proto != icmp drop"
         ), "{text}");
@@ -1835,7 +1807,7 @@ mod tests {
 
     #[test]
     fn home_devices_send_out_only_from_home_addresses_and_unique_local_ipv6_never_crosses() {
-        let text = file_of(&propose(&adopted(), &[("on", "on")]));
+        let text = file_of(&propose(&adopted(this_job()), &[("on", "on")]));
         let forward = text.split("chain forward").nth(1).unwrap_or_default();
         for expected in [
             "iifname \"br-wick\" oifname \"wlx020000000a90\" ip saddr != 10.77.0.0/24 drop",
@@ -1854,28 +1826,20 @@ mod tests {
     /// one the owner added on the Road map (`proto static`), one DHCP
     /// made, one too wide to be anything but a road to the internet, one in
     /// a table of its own, one through the uplink, and an IPv6 one.
-    fn with_roads_behind_home(way: &WayAbout, look: &Look) -> Answer {
-        let added = |file: &str, roads: &str| {
-            let routes = crate::programs::fixture(file);
-            Answer::Text(routes.replacen('[', &format!("[{roads}"), 1))
-        };
-        if look == &ip::routes_v4() {
-            return added(
-                "ip4-route-all.json",
+    fn with_roads_behind_home() -> Board {
+        Board::recorded()
+            .listing_first(
+                ip::routes_v4(),
                 r#"{"dst":"192.168.50.0/24","gateway":"10.77.0.20","dev":"br-wick","protocol":"static","flags":[]},
                 {"dst":"192.168.60.0/24","gateway":"10.77.0.21","dev":"br-wick","protocol":"dhcp","flags":[]},
                 {"dst":"0.0.0.0/1","gateway":"10.77.0.20","dev":"br-wick","protocol":"static","flags":[]},
                 {"dst":"192.168.70.0/24","gateway":"10.77.0.22","dev":"br-wick","protocol":"static","table":"100","flags":[]},
                 {"dst":"203.0.113.0/24","gateway":"192.168.8.5","dev":"wlx020000000a90","protocol":"static","flags":[]},"#,
-            );
-        }
-        if look == &ip::routes_v6() {
-            return added(
-                "ip6-route-all.json",
+            )
+            .listing_first(
+                ip::routes_v6(),
                 r#"{"dst":"3fff:50::/48","gateway":"fe80::20","dev":"br-wick","protocol":"static","flags":[]},"#,
-            );
-        }
-        Simulated::new().look(way, look)
+            )
     }
 
     /// NET-24: a network behind a home device reaches the internet only
@@ -1883,11 +1847,7 @@ mod tests {
     /// dropped (BCP 38), and the network is never taken for the internet.
     #[test]
     fn a_network_behind_a_home_device_that_a_road_names_may_go_out_and_no_other_source_may() {
-        let board = Simulated::new();
-        let mut concept = super::super::concept();
-        concept.probe(&|thing| board.has(thing));
-        concept.adopt(&mut with_roads_behind_home);
-        concept.look(&mut with_roads_behind_home);
+        let concept = with_roads_behind_home().adopted(this_job());
         let text = file_of(&propose(&concept, &[("on", "on")]));
         let forward = text.split("chain forward").nth(1).unwrap_or_default();
         assert!(
@@ -1900,7 +1860,7 @@ mod tests {
 
     #[test]
     fn home_sources_are_checked_against_their_own_network_as_they_arrive() {
-        let text = file_of(&propose(&adopted(), &[("on", "on")]));
+        let text = file_of(&propose(&adopted(this_job()), &[("on", "on")]));
         let prerouting = text.split("chain prerouting").nth(1).unwrap_or_default();
         assert!(prerouting.contains("type filter hook prerouting priority filter; policy accept;"));
         assert!(prerouting.contains("iifname \"br-wick\" ip saddr 0.0.0.0 accept"), "DHCP from devices without an address yet");
@@ -1911,29 +1871,22 @@ mod tests {
     #[test]
     fn ipv6_pings_to_home_devices_pass_rate_limited_only_while_pings_are_answered() {
         let ping = "iifname \"wlx020000000a90\" oifname \"br-wick\" icmpv6 type echo-request limit rate 1000/second accept";
-        assert!(file_of(&propose(&adopted(), &[("on", "on")])).contains(ping));
-        assert!(!file_of(&propose(&adopted(), &[("on", "on"), ("answer_pings", "off")])).contains(ping));
+        assert!(file_of(&propose(&adopted(this_job()), &[("on", "on")])).contains(ping));
+        assert!(!file_of(&propose(&adopted(this_job()), &[("on", "on"), ("answer_pings", "off")])).contains(ping));
     }
 
     /// The board's kernel switches as `sysctl -n` would print them
     /// (synthetic: Ubuntu's defaults, which accept redirects).
-    fn with_switches(way: &WayAbout, look: &Look) -> Answer {
-        if look == &hardening::read() {
-            return Answer::Text("1\n1\n1\n1\n1\n1\n0\n1\n0\n1\n2\n2\n".into());
-        }
-        if look == &hardening::read_send_redirects("br-wick") {
-            return Answer::Text("1\n".into());
-        }
-        Simulated::new().look(way, look)
+    fn with_switches() -> Board {
+        Board::recorded()
+            .answer(hardening::read(), "1\n1\n1\n1\n1\n1\n0\n1\n0\n1\n2\n2\n")
+            .answer(hardening::read_send_redirects("br-wick"), "1\n")
     }
 
     #[test]
     fn the_kernels_safety_switches_that_differ_are_set_and_kept_for_every_boot() {
-        let board = Simulated::new();
-        let mut concept = super::super::concept();
-        concept.probe(&|thing| board.has(thing));
-        concept.adopt(&mut with_switches);
-        concept.look(&mut with_switches);
+        let board = with_switches();
+        let concept = board.adopted(this_job());
         let proposal = propose(&concept, &[("on", "on")]);
         assert!(proposal.is_ready(), "{:?}", proposal.problems());
         let step = proposal.plan().steps.last().cloned().unwrap_or_else(|| wick_core::Step::new("none"));
@@ -1954,7 +1907,7 @@ mod tests {
 
     #[test]
     fn without_readable_switches_the_table_still_loads_and_no_switch_is_changed() {
-        let proposal = propose(&adopted(), &[("on", "on")]);
+        let proposal = propose(&adopted(this_job()), &[("on", "on")]);
         assert!(proposal.is_ready(), "{:?}", proposal.problems());
         assert!(!proposal.plan().steps.iter().any(|s| s.commands.iter().any(|c| c.short().starts_with("sysctl"))));
         assert!(proposal.plan().steps.iter().any(|s| s.commands.iter().any(|c| c.short() == format!("nft -f {}", TABLE.file))));
@@ -2036,30 +1989,15 @@ mod tests {
 
     #[test]
     fn the_fallback_guard_is_seen_as_wicks_guard_and_its_page_says_the_first_guard_did_not_load() {
-        let mut with_fallback = |way: &WayAbout, look: &Look| {
-            let answer = Simulated::new().look(way, look);
-            let Answer::Text(text) = &answer else { return answer };
-            if look != &nft::ruleset() {
-                return answer;
-            }
-            let mut root: serde_json::Value = serde_json::from_str(text).unwrap_or_default();
-            if let Some(items) = root.get_mut("nftables").and_then(serde_json::Value::as_array_mut) {
-                items.extend(running_items(FALLBACK_GUARD));
-            }
-            Answer::Text(root.to_string())
-        };
+        let with_fallback = running(Board::recorded(), FALLBACK_GUARD);
         let mut ruleset = String::new();
-        if let Answer::Text(text) = with_fallback(&WAY, &nft::ruleset()) {
+        if let Answer::Text(text) = with_fallback.look(&WAY, &nft::ruleset()) {
             ruleset = text;
         }
         let parsed = nft::parse_ruleset(&ruleset).unwrap_or_default();
         assert!(is_fallback_guard(&parsed) && is_first_guard(&parsed), "the gatekeeper adopts it like the first guard");
         assert!(crate::firewall::guards_inbound(&parsed), "the server's guard check counts it");
-        let board = Simulated::new();
-        let mut concept = super::super::concept();
-        concept.probe(&|thing| board.has(thing));
-        concept.adopt(&mut with_fallback);
-        concept.look(&mut with_fallback);
+        let concept = with_fallback.adopted(this_job());
         assert!(concept.settings().contains("\"on\": true"), "{}", concept.settings());
         let page = concept.page().labels().join("\n");
         assert!(page.contains("wick's fallback guard runs") && page.contains("journalctl -u wick-first-guard"), "{page}");
@@ -2068,86 +2006,62 @@ mod tests {
     }
 
     /// The board with Ubuntu's old advice in its boot file (synthetic).
-    fn with_flushing_boot_file(way: &WayAbout, look: &Look) -> Answer {
-        if look == &Look::file(nft::BOOT_FILE) {
-            return Answer::Text(format!("#!/usr/sbin/nft -f\nflush ruleset\n{}\n", nft::BOOT_LINE));
-        }
-        Simulated::new().look(way, look)
+    fn with_flushing_boot_file() -> Board {
+        Board::recorded().file(nft::BOOT_FILE, format!("#!/usr/sbin/nft -f\nflush ruleset\n{}\n", nft::BOOT_LINE))
     }
 
     #[test]
     fn a_boot_file_that_flushes_every_table_and_includes_wicks_files_is_warned_about() {
-        let board = Simulated::new();
-        let mut concept = super::super::concept();
-        concept.probe(&|thing| board.has(thing));
-        concept.adopt(&mut with_flushing_boot_file);
-        concept.look(&mut with_flushing_boot_file);
+        let concept = with_flushing_boot_file().adopted(this_job());
         let page = concept.page().labels().join("\n");
         assert!(page.contains("a reload of nftables.service later wipes NetworkManager's sharing table"), "{page}");
-        assert!(adopted().page().labels().join("\n").contains(
+        assert!(adopted(this_job()).page().labels().join("\n").contains(
             "wick-first-guard.service loads wick's first guard, then wick-apply-kept.service loads this table from its kept file"
         ));
     }
 
     #[test]
     fn a_wireguard_interface_in_another_zone_is_a_problem() {
-        let proposal = propose(&adopted(), &[("on", "on"), ("home", "br-wick wg0")]);
+        let proposal = propose(&adopted(this_job()), &[("on", "on"), ("home", "br-wick wg0")]);
         assert!(proposal.problems().iter().any(|p| p.says.contains("wg0 is a WireGuard tunnel")), "{:?}", proposal.problems());
     }
 
     #[test]
     fn a_door_opened_to_the_internet_is_one_more_rule_after_the_admin_doors() {
-        let text = file_of(&propose(&adopted(), &[("on", "on"), ("open_doors", "tcp 443\nudp 51820")]));
+        let text = file_of(&propose(&adopted(this_job()), &[("on", "on"), ("open_doors", "tcp 443\nudp 51820")]));
         assert!(text.contains("iifname \"wlx020000000a90\" tcp dport 443 accept comment \"a door you opened: tcp 443\""));
         assert!(text.contains("udp dport 51820 accept"));
     }
 
     #[test]
     fn silence_instead_of_closed_is_one_drop() {
-        let text = file_of(&propose(&adopted(), &[("on", "on"), ("knocks", "drop")]));
+        let text = file_of(&propose(&adopted(this_job()), &[("on", "on"), ("knocks", "drop")]));
         assert!(text.contains("iifname \"wlx020000000a90\" drop comment \"strangers: no answer\""));
         assert!(!text.contains("port-unreachable"));
     }
 
     #[test]
     fn a_plan_that_would_shut_out_the_ssh_session_is_refused() {
-        let proposal = propose(&adopted(), &[("on", "on"), ("tunnel", "")]);
+        let proposal = propose(&adopted(this_job()), &[("on", "on"), ("tunnel", "")]);
         assert!(!proposal.is_ready());
         assert!(proposal.problems().iter().any(|p| p.says.contains("100.71.1.33 on door 22")));
     }
 
     #[test]
     fn nothing_changed_means_nothing_to_run() {
-        assert!(propose(&adopted(), &[("on", "off")]).plan().is_empty(), "off and not loaded: nothing to do");
+        assert!(propose(&adopted(this_job()), &[("on", "off")]).plan().is_empty(), "off and not loaded: nothing to do");
     }
 
     /// A board where the gatekeeper's table is loaded from its file
     /// (synthetic: the running table is described by hand from the file).
-    fn running_board(file: &str) -> impl FnMut(&WayAbout, &Look) -> Answer + '_ {
-        move |way, look| {
-            if look == &Look::file(TABLE.file) {
-                return Answer::Text(file.to_string());
-            }
-            if look == &nft::ruleset() {
-                let mut root: serde_json::Value =
-                    serde_json::from_str(include_str!("../../../fixtures/board/nft-ruleset.json")).unwrap_or_default();
-                if let Some(items) = root.get_mut("nftables").and_then(serde_json::Value::as_array_mut) {
-                    items.extend(running_items(file));
-                }
-                return Answer::Text(root.to_string());
-            }
-            Simulated::new().look(way, look)
-        }
+    fn running_board(file: &str) -> Board {
+        running(Board::recorded().file(TABLE.file, file), file)
     }
 
     #[test]
     fn a_loaded_gatekeeper_is_adopted_on_and_planning_the_same_again_runs_nothing() {
-        let file = file_of(&propose(&adopted(), &[("on", "on")]));
-        let board = Simulated::new();
-        let mut concept = super::super::concept();
-        concept.probe(&|thing| board.has(thing));
-        concept.adopt(&mut running_board(&file));
-        concept.look(&mut running_board(&file));
+        let file = file_of(&propose(&adopted(this_job()), &[("on", "on")]));
+        let concept = running_board(&file).adopted(this_job());
         assert!(concept.settings().contains("\"on\": true"));
         assert!(propose(&concept, &[("on", "on")]).plan().is_empty(), "the same rules again: nothing to run");
         let off = propose(&concept, &[("on", "off")]);
@@ -2160,18 +2074,9 @@ mod tests {
 
     #[test]
     fn without_root_the_rules_cannot_be_read_and_nothing_is_planned() {
-        let board = Simulated::new();
-        let no_root = |way: &WayAbout, look: &Look| {
-            if look == &nft::ruleset() {
-                Answer::Failed("`nft -j list ruleset` failed (exit 1): Operation not permitted".into())
-            } else {
-                board.look(way, look)
-            }
-        };
-        let mut concept = super::super::concept();
-        concept.probe(&|thing| board.has(thing));
-        concept.adopt(&mut { no_root });
-        concept.look(&mut { no_root });
+        let no_root = Board::recorded()
+            .answer_with(nft::ruleset(), Answer::Failed("`nft -j list ruleset` failed (exit 1): Operation not permitted".into()));
+        let concept = no_root.adopted(this_job());
         let proposal = propose(&concept, &[("on", "on")]);
         assert!(proposal.problems().iter().any(|p| p.says.contains("needs root")));
         assert!(concept.page().labels().join("\n").contains("Operation not permitted"));
@@ -2197,7 +2102,7 @@ mod tests {
 
     #[test]
     fn every_base_chain_has_the_hook_priority_and_policy_the_design_says() {
-        let text = file_of(&propose(&adopted(), &[("on", "on"), ("mark_rules", "games home udp 3074 road 2")]));
+        let text = file_of(&propose(&adopted(this_job()), &[("on", "on"), ("mark_rules", "games home udp 3074 road 2")]));
         let chains = base_chains(&text);
         assert_eq!(
             chains,
@@ -2219,7 +2124,7 @@ mod tests {
     #[test]
     fn a_road_mark_is_set_before_routing_in_wicks_bits_only_and_never_for_home() {
         let text = file_of(&propose(
-            &adopted(),
+            &adopted(this_job()),
             &[("on", "on"), ("mark_rules", "games home udp 3074-3076 road 2\ntv 10.77.0.50 any - road 1 only wg0")],
         ));
         let marks = text.split("chain marks").nth(1).unwrap_or_default();
@@ -2248,20 +2153,20 @@ mod tests {
     /// IPv4 and its IPv6 alike, so its kill switch leaks over neither.
     #[test]
     fn a_road_for_a_device_by_its_hardware_address_marks_both_families() {
-        let text = file_of(&propose(&adopted(), &[("on", "on"), ("mark_rules", "tv 02:00:00:00:00:0d any - road 1 only wg0")]));
+        let text = file_of(&propose(&adopted(this_job()), &[("on", "on"), ("mark_rules", "tv 02:00:00:00:00:0d any - road 1 only wg0")]));
         let marks = text.split("chain marks").nth(1).unwrap_or_default();
         let lines: Vec<&str> = marks.lines().filter(|l| l.contains("ether saddr 02:00:00:00:00:0d")).collect();
         assert_eq!(lines.len(), 2, "one line per family: {marks}");
         assert!(lines.iter().any(|l| l.contains(" ip daddr != ")) && lines.iter().any(|l| l.contains(" ip6 daddr != ")), "{lines:#?}");
         assert!(lines.iter().all(|l| l.contains("\"br-wick\"") && !l.contains("wlx020000000a90")), "only from inside: {lines:#?}");
-        let forward = propose(&adopted(), &[("on", "on"), ("forward_rules", "x home 02:00:00:00:00:0d any - drop")]);
+        let forward = propose(&adopted(this_job()), &[("on", "on"), ("forward_rules", "x home 02:00:00:00:00:0d any - drop")]);
         let says: Vec<&str> = forward.problems().iter().map(|p| p.says.as_str()).collect();
         assert!(says.iter().any(|s| s.contains("never where it goes")), "{says:?}");
     }
 
     #[test]
     fn ipv6_doors_door_forwarding_opened_pass_by_their_connection_mark() {
-        let text = file_of(&propose(&adopted(), &[("on", "on")]));
+        let text = file_of(&propose(&adopted(this_job()), &[("on", "on")]));
         let forward = text.split("chain forward").nth(1).unwrap_or_default();
         let pinhole = "ct mark & 0x08000000 == 0x08000000 accept comment \"IPv6 doors that door forwarding opened (pinholes)\"";
         assert!(forward.contains(pinhole), "{forward}");
@@ -2275,7 +2180,7 @@ mod tests {
     fn owners_rules_come_after_the_shields_before_the_zones_and_never_let_the_uplink_in() {
         let lines =
             "camera-nvr 10.77.0.20 10.77.0.30 tcp 554 accept\ncamera-out 10.77.0.20 uplink any - drop\nno-dns home uplink both 53 reject";
-        let proposal = propose(&adopted(), &[("on", "on"), ("forward_rules", lines), ("log_drops", "on")]);
+        let proposal = propose(&adopted(this_job()), &[("on", "on"), ("forward_rules", lines), ("log_drops", "on")]);
         assert!(proposal.is_ready(), "{:?}", proposal.problems());
         let forward = file_of(&proposal).split("chain forward").nth(1).unwrap_or_default().to_string();
         let accept = "iifname { \"br-wick\", \"tailscale0\", \"docker0\", \"br-a64306831755\", \"br-aee2f3cc9290\" } ip saddr 10.77.0.20 ip daddr 10.77.0.30 tcp dport 554 accept";
@@ -2294,26 +2199,18 @@ mod tests {
         assert!(at("ip saddr != 10.77.0.0/24 drop") < at(drop) && at(drop) < at("ct status dnat accept"));
         assert!(at(reject) < at("iifname \"br-wick\" oifname \"wlx020000000a90\" accept"), "before the zones");
         assert!(forward.trim_end().ends_with("}") && forward.contains("limit rate 10/minute log prefix \"wick-drop through: \""));
-        let refused = propose(&adopted(), &[("on", "on"), ("forward_rules", "in-ssh uplink 10.77.0.20 tcp 22 accept")]);
+        let refused = propose(&adopted(this_job()), &[("on", "on"), ("forward_rules", "in-ssh uplink 10.77.0.20 tcp 22 accept")]);
         assert!(refused.problems().iter().any(|p| p.says.contains("never let it in")), "{:?}", refused.problems());
-        let anywhere = propose(&adopted(), &[("on", "on"), ("forward_rules", "x any 10.77.0.20 tcp 22 accept")]);
+        let anywhere = propose(&adopted(this_job()), &[("on", "on"), ("forward_rules", "x any 10.77.0.20 tcp 22 accept")]);
         assert!(anywhere.problems().iter().any(|p| p.says.contains("never let it in")));
     }
 
     #[test]
     fn a_zone_of_the_owners_behaves_like_guests_and_never_reaches_the_admin_doors() {
         // Synthetic: a VLAN bridge br-iot with its own network.
-        let board = |way: &WayAbout, look: &Look| {
-            if look == &ip::addresses() {
-                let extra = r#"{"ifindex":99,"ifname":"br-iot","flags":["UP"],"addr_info":[{"family":"inet","local":"10.78.0.1","prefixlen":24}]},"#;
-                return Answer::Text(crate::programs::fixture("ip-addr.json").replacen('[', &format!("[{extra}"), 1));
-            }
-            Simulated::new().look(way, look)
-        };
-        let mut concept = super::super::concept();
-        concept.probe(&|_| true);
-        concept.adopt(&mut { board });
-        concept.look(&mut { board });
+        let extra =
+            r#"{"ifindex":99,"ifname":"br-iot","flags":["UP"],"addr_info":[{"family":"inet","local":"10.78.0.1","prefixlen":24}]},"#;
+        let concept = Board::recorded().listing_first(ip::addresses(), extra).adopted(this_job());
         let proposal =
             propose(&concept, &[("on", "on"), ("zones", "iot guest br-iot"), ("forward_rules", "iot-nvr iot 10.77.0.30 tcp 554 accept")]);
         assert!(proposal.is_ready(), "{:?}", proposal.problems());
@@ -2345,7 +2242,7 @@ mod tests {
         // allows; the gatekeeper's home input accepts every door but the
         // admin ones, so it needs no rule of its own for it. Guests and
         // isolated zones get only DHCP, DNS and ICMP; the uplink nothing.
-        let proposal = propose(&adopted(), &[("on", "on")]);
+        let proposal = propose(&adopted(this_job()), &[("on", "on")]);
         let text = file_of(&proposal);
         let home = text.find("iifname \"br-wick\" accept comment \"home devices may reach the router\"");
         assert!(home.is_some(), "{text}");
@@ -2357,23 +2254,15 @@ mod tests {
     }
 
     fn first_settings_on_board() -> Settings {
-        let file: serde_json::Value = serde_json::from_str(&adopted().settings()).unwrap_or_default();
+        let file: serde_json::Value = serde_json::from_str(&adopted(this_job()).settings()).unwrap_or_default();
         serde_json::from_value(file["settings"].clone()).unwrap_or_default()
     }
 
     #[test]
     fn an_isolated_zone_for_cameras_follows_the_guests_rules_and_reads_back_as_written() {
-        let board = |way: &WayAbout, look: &Look| {
-            if look == &ip::addresses() {
-                let extra = r#"{"ifindex":99,"ifname":"br-cam","flags":["UP"],"addr_info":[{"family":"inet","local":"10.79.0.1","prefixlen":24}]},"#;
-                return Answer::Text(crate::programs::fixture("ip-addr.json").replacen('[', &format!("[{extra}"), 1));
-            }
-            Simulated::new().look(way, look)
-        };
-        let mut concept = super::super::concept();
-        concept.probe(&|_| true);
-        concept.adopt(&mut { board });
-        concept.look(&mut { board });
+        let extra =
+            r#"{"ifindex":99,"ifname":"br-cam","flags":["UP"],"addr_info":[{"family":"inet","local":"10.79.0.1","prefixlen":24}]},"#;
+        let concept = Board::recorded().listing_first(ip::addresses(), extra).adopted(this_job());
         let proposal = propose(&concept, &[("on", "on"), ("zones", "cameras isolated br-cam")]);
         assert!(proposal.is_ready(), "{:?}", proposal.problems());
         let text = file_of(&proposal);
@@ -2391,8 +2280,10 @@ mod tests {
 
     #[test]
     fn address_lists_are_interval_sets_turned_away_both_ways_before_replies() {
-        let proposal =
-            propose(&adopted(), &[("on", "on"), ("address_lists", "bad 203.0.113.0/24 2001:db8:bad::/48"), ("blocked_lists", "bad")]);
+        let proposal = propose(
+            &adopted(this_job()),
+            &[("on", "on"), ("address_lists", "bad 203.0.113.0/24 2001:db8:bad::/48"), ("blocked_lists", "bad")],
+        );
         assert!(proposal.is_ready(), "{:?}", proposal.problems());
         let text = file_of(&proposal);
         assert!(
@@ -2412,13 +2303,13 @@ mod tests {
                 "{expected}"
             );
         }
-        let mine = propose(&adopted(), &[("on", "on"), ("address_lists", "oops 10.77.0.0/16"), ("blocked_lists", "oops")]);
+        let mine = propose(&adopted(this_job()), &[("on", "on"), ("address_lists", "oops 10.77.0.0/16"), ("blocked_lists", "oops")]);
         assert!(
             mine.problems().iter().any(|p| p.says.contains("oops holds 10.77.0.0/24, the network of the router's own br-wick")),
             "{:?}",
             mine.problems()
         );
-        let talking = propose(&adopted(), &[("on", "on"), ("address_lists", "ts 100.71.1.33"), ("blocked_lists", "ts")]);
+        let talking = propose(&adopted(this_job()), &[("on", "on"), ("address_lists", "ts 100.71.1.33"), ("blocked_lists", "ts")]);
         assert!(
             talking.problems().iter().any(|p| p.says.contains("someone talking to the router's door 22 right now")),
             "{:?}",
@@ -2428,20 +2319,17 @@ mod tests {
 
     /// The board with a downloaded list (synthetic content) or none.
     fn with_download(text: Option<&'static str>) -> Concept {
-        let board = move |way: &WayAbout, look: &Look| match (look, text) {
-            (Look::File { path }, Some(text)) if path == "/var/lib/wick-gatekeeper/cn.download" => Answer::Text(text.into()),
-            _ => Simulated::new().look(way, look),
+        let board = match text {
+            Some(text) => Board::recorded().file("/var/lib/wick-gatekeeper/cn.download", text),
+            None => Board::recorded(),
         };
-        let mut concept = super::super::concept();
-        concept.probe(&|_| true);
-        concept.adopt(&mut { board });
-        concept.look(&mut { board });
+        let mut concept = board.adopted(this_job());
         let typed = [("on", "on"), ("feeds", "cn https://example.org/zones/cn.zone"), ("blocked_lists", "cn")];
         let typed: Vec<(String, String)> = typed.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
         let first = concept.propose(&typed);
         let loaded = concept.load(first.settings());
         assert!(loaded.is_ok(), "{loaded:?} {:?}", first.problems());
-        concept.look(&mut { board });
+        board.look_again(&mut concept);
         concept
     }
 
@@ -2469,7 +2357,7 @@ mod tests {
 
     #[test]
     fn logging_writes_a_rate_limited_line_before_the_uplinks_last_word_and_the_page_shows_the_journal() {
-        let concept = adopted();
+        let concept = adopted(this_job());
         let text = file_of(&propose(&concept, &[("on", "on"), ("log_drops", "on")]));
         let input = text.split("chain forward").next().unwrap_or_default();
         let log = "iifname \"wlx020000000a90\" limit rate 10/minute log prefix \"wick-drop in: \"";
@@ -2481,16 +2369,9 @@ mod tests {
 
     #[test]
     fn an_unreadable_journal_or_ruleset_is_said_as_not_known() {
-        let board = |way: &WayAbout, look: &Look| {
-            if look == &nft::ruleset() || look == &nft::drop_log(200) {
-                return Answer::Failed("Operation not permitted".into());
-            }
-            Simulated::new().look(way, look)
-        };
-        let mut concept = super::super::concept();
-        concept.probe(&|_| true);
-        concept.adopt(&mut { board });
-        concept.look(&mut { board });
+        let unread = Answer::Failed("Operation not permitted".into());
+        let board = Board::recorded().answer_with(nft::ruleset(), unread.clone()).answer_with(nft::drop_log(200), unread);
+        let concept = board.adopted(this_job());
         let page = concept.page().labels().join("\n");
         assert!(page.contains("whether its rules are loaded is not known"), "{page}");
         assert!(!page.contains("wick guards nothing of its own"), "no conclusion from unread rules (BD-05)");
@@ -2500,16 +2381,7 @@ mod tests {
 
     #[test]
     fn with_the_routes_unreadable_nothing_is_planned() {
-        let board = |way: &WayAbout, look: &Look| {
-            if look == &ip::routes_v4() {
-                return Answer::Failed("ip: permission denied".into());
-            }
-            Simulated::new().look(way, look)
-        };
-        let mut concept = super::super::concept();
-        concept.probe(&|_| true);
-        concept.adopt(&mut { board });
-        concept.look(&mut { board });
+        let concept = Board::recorded().answer_with(ip::routes_v4(), Answer::Failed("ip: permission denied".into())).adopted(this_job());
         let proposal = propose(&concept, &[("on", "on")]);
         assert!(
             proposal.problems().iter().any(|p| p.says.contains("The roads to the internet could not be read")),
@@ -2521,7 +2393,7 @@ mod tests {
     #[test]
     fn the_applied_plan_writes_and_loads_through_the_simulated_board() {
         let board = Simulated::new();
-        let proposal = propose(&adopted(), &[("on", "on")]);
+        let proposal = propose(&adopted(this_job()), &[("on", "on")]);
         for command in proposal.plan().steps.iter().flat_map(|s| &s.commands) {
             assert!(board.run(&WAY, command).is_ok(), "{}", command.short());
         }
@@ -2541,7 +2413,7 @@ mod tests {
 
     #[test]
     fn every_preset_rule_sits_after_the_admin_doors_and_replies_and_before_doors_and_zones() {
-        let proposal = propose(&adopted(), &every_preset());
+        let proposal = propose(&adopted(this_job()), &every_preset());
         assert!(proposal.is_ready(), "{:?}", proposal.problems());
         let text = file_of(&proposal);
         let (input, forward) = text.split_once("chain forward").unwrap_or_default();
@@ -2586,19 +2458,19 @@ mod tests {
 
     #[test]
     fn with_every_preset_on_the_lock_out_check_still_keeps_the_owner_in() {
-        let proposal = propose(&adopted(), &every_preset());
+        let proposal = propose(&adopted(this_job()), &every_preset());
         assert!(proposal.is_ready(), "the phone on br-wick and the SSH session over Tailscale stay in: {:?}", proposal.problems());
         let text = file_of(&proposal);
         assert!(text.contains(
             "tcp dport { 22, 8088 } iifname != { \"lo\", \"br-wick\", \"tailscale0\" } drop comment \"admin doors answer only loopback, home and the tunnels you chose"
         ));
-        let mut s = Settings { on: true, ..first_settings(&adopted_seen(), false) };
+        let mut s = Settings { on: true, ..first_settings(&seen_on_the_board(), false) };
         s.presets = presets::PRESETS.iter().map(presets::PresetChoice::of).collect();
         assert!(super::super::router_takes(&s, Some("br-wick"), 22, &[22, 8088]));
         assert!(super::super::router_takes(&s, Some("tailscale0"), 8088, &[22, 8088]));
         let mut typed = every_preset();
         typed.push(("tunnel", ""));
-        let shut_out = propose(&adopted(), &typed);
+        let shut_out = propose(&adopted(this_job()), &typed);
         assert!(
             shut_out.problems().iter().any(|p| p.says.contains("through tailscale0, which these settings put in no zone")),
             "the lock-out check still refuses: {:?}",
@@ -2607,8 +2479,8 @@ mod tests {
     }
 
     /// The gatekeeper's facts on the recorded board.
-    fn adopted_seen() -> Seen {
-        let board = Simulated::new();
+    fn seen_on_the_board() -> Seen {
+        let board = Board::recorded();
         let answers = |way: &WayAbout, look: &Look| board.look(way, look);
         let mut seen = Seen::default();
         let mut facts = Facts::default();
@@ -2625,7 +2497,7 @@ mod tests {
 
     #[test]
     fn a_door_a_preset_drops_is_a_problem_and_the_lock_out_model_knows_it() {
-        let both = propose(&adopted(), &[("on", "on"), ("open_doors", "tcp 2869"), ("preset_discovery_stays_home", "on")]);
+        let both = propose(&adopted(this_job()), &[("on", "on"), ("open_doors", "tcp 2869"), ("preset_discovery_stays_home", "on")]);
         assert!(both.problems().iter().any(|p| p.says.contains("drops these doors from the internet")), "{:?}", both.problems());
         let mut s = Settings {
             on: true,
@@ -2644,7 +2516,7 @@ mod tests {
     #[test]
     fn an_owners_rule_comes_before_the_presets_so_one_device_can_still_send_mail() {
         let text = file_of(&propose(
-            &adopted(),
+            &adopted(this_job()),
             &[("on", "on"), ("forward_rules", "mail 10.77.0.9 uplink tcp 25 accept"), ("preset_no_mail_from_devices", "on")],
         ));
         assert!(position(&text, "comment \"rule mail: accept\"") < position(&text, "comment \"preset no-mail-from-devices"), "{text}");
@@ -2653,23 +2525,19 @@ mod tests {
     /// The board with Spamhaus DROP downloaded (synthetic, in its shape),
     /// made `made` seconds since 1970.
     fn with_spamhaus(download: Option<&'static str>, made: Option<u64>) -> Concept {
-        let board = move |way: &WayAbout, look: &Look| match look {
-            Look::File { path } if path == "/var/lib/wick-gatekeeper/spamhaus-drop.download" => {
-                download.map_or(Answer::NoSuchFile, |text| Answer::Text(text.into()))
-            }
-            _ if look == &stat::modified("/var/lib/wick-gatekeeper/spamhaus-drop.download") => {
-                made.map_or(Answer::Failed("stat: No such file".into()), |at| Answer::Text(format!("{at}\n")))
-            }
-            _ => Simulated::new().look(way, look),
-        };
-        let mut concept = super::super::concept();
-        concept.probe(&|_| true);
-        concept.adopt(&mut { board });
-        concept.look(&mut { board });
+        const DOWNLOAD: &str = "/var/lib/wick-gatekeeper/spamhaus-drop.download";
+        let mut board = Board::recorded().answer_with(
+            stat::modified(DOWNLOAD),
+            made.map_or(Answer::Failed("stat: No such file".into()), |at| Answer::Text(format!("{at}\n"))),
+        );
+        if let Some(text) = download {
+            board = board.file(DOWNLOAD, text);
+        }
+        let mut concept = board.adopted(this_job());
         let first = propose(&concept, &[("on", "on"), ("known_spamhaus_drop", "on")]);
         let loaded = concept.load(first.settings());
         assert!(loaded.is_ok(), "{loaded:?}");
-        concept.look(&mut { board });
+        board.look_again(&mut concept);
         concept
     }
 
@@ -2704,7 +2572,7 @@ mod tests {
 
     #[test]
     fn an_owners_list_cannot_take_a_known_lists_name() {
-        let clash = propose(&adopted(), &[("on", "on"), ("address_lists", "spamhaus-drop 203.0.113.0/24")]);
+        let clash = propose(&adopted(this_job()), &[("on", "on"), ("address_lists", "spamhaus-drop 203.0.113.0/24")]);
         assert!(clash.problems().iter().any(|p| p.says.contains("is the name of a known list")), "{:?}", clash.problems());
     }
 
@@ -2729,7 +2597,7 @@ mod tests {
 
     #[test]
     fn the_page_shows_each_preset_with_why_what_breaks_and_its_risk() {
-        let page = adopted().page().labels().join("\n");
+        let page = adopted(this_job()).page().labels().join("\n");
         for preset in presets::PRESETS {
             assert!(page.contains(preset.title) && page.contains(preset.breaks), "{}", preset.id);
         }

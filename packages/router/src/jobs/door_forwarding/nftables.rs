@@ -350,9 +350,11 @@ fn body(s: &Settings, seen: &Seen) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::super::concept as this_job;
     use super::*;
     use crate::concept::Concept;
     use crate::machine::Machine;
+    use crate::simulated::test_board::Board;
     use crate::simulated::Simulated;
     use wick_core::{Command, Impact, Proposal};
 
@@ -360,27 +362,20 @@ mod tests {
     /// pool's NetworkManager file and, when `nm_shared` is false, without
     /// NetworkManager's shared table (synthetic: a home network that is not
     /// in shared mode). The uplink stays the hotel's.
-    fn board(nm_shared: bool) -> impl FnMut(&WayAbout, &Look) -> Answer {
-        move |way, look| {
-            if look == &Look::file(dnsmasq::OLD_FIXED_ADDRESSES) {
-                return Answer::Text("dhcp-host=02:00:00:00:00:0e,10.77.0.50,console\n".into());
-            }
-            if look == &nft::ruleset() && !nm_shared {
-                return Answer::Text(
-                    r#"{"nftables": [{"metainfo": {"version": "1.0.9", "release_name": "synthetic", "json_schema_version": 1}}]}"#.into(),
-                );
-            }
-            Simulated::new().look(way, look)
+    fn board(nm_shared: bool) -> Board {
+        let board = Board::recorded().file(dnsmasq::OLD_FIXED_ADDRESSES, "dhcp-host=02:00:00:00:00:0e,10.77.0.50,console\n");
+        if nm_shared {
+            board
+        } else {
+            board.answer(
+                nft::ruleset(),
+                r#"{"nftables": [{"metainfo": {"version": "1.0.9", "release_name": "synthetic", "json_schema_version": 1}}]}"#,
+            )
         }
     }
 
     fn concept(nm_shared: bool) -> Concept {
-        let sim = Simulated::new();
-        let mut concept = super::super::concept();
-        concept.probe(&|thing| sim.has(thing));
-        concept.adopt(&mut board(nm_shared));
-        concept.look(&mut board(nm_shared));
-        concept
+        board(nm_shared).adopted(this_job())
     }
 
     fn propose(concept: &Concept, typed: &[(&str, &str)]) -> Proposal {
@@ -477,22 +472,16 @@ mod tests {
         // The address pool (NetworkManager shared way) plans a fixed address
         // on the simulated board, and its plan runs there; door forwarding
         // then looks at the same board through the one reader.
-        let board = Simulated::new();
-        let mut pool = crate::jobs::address_pool::concept();
-        pool.probe(&|thing| board.has(thing));
-        pool.adopt(&mut |way, look| board.look(way, look));
-        pool.look(&mut |way, look| board.look(way, look));
+        let board = Board::recorded();
+        let pool = board.adopted(crate::jobs::address_pool::concept());
         let fixed = pool.propose(&[("fixed".to_string(), "02:00:00:00:00:0e 10.77.0.50 console".to_string())]);
         assert!(fixed.is_ready(), "{:?}", fixed.problems());
         let way = fixed.way().copied().unwrap_or(WAY);
         for command in fixed.plan().steps.iter().flat_map(|s| &s.commands) {
             assert!(board.run(&way, command).is_ok(), "{}", command.short());
         }
-        assert!(board.file(dnsmasq::FIXED_ADDRESSES).is_some_and(|f| f.contains("10.77.0.50")), "the pool wrote the shared file");
-        let mut doors = super::super::concept();
-        doors.probe(&|thing| board.has(thing));
-        doors.adopt(&mut |way, look| board.look(way, look));
-        doors.look(&mut |way, look| board.look(way, look));
+        assert!(board.machine().file(dnsmasq::FIXED_ADDRESSES).is_some_and(|f| f.contains("10.77.0.50")), "the pool wrote the shared file");
+        let doors = board.adopted(this_job());
         let proposal = propose(&doors, &[("doors", "console tcp 8080 10.77.0.50:80")]);
         assert!(!proposal.problems().iter().any(|p| p.says.contains("not a fixed address")), "{:?}", proposal.problems());
     }
@@ -501,42 +490,31 @@ mod tests {
     /// global address on the home bridge, an IPv6 default route out of the
     /// uplink, no NetworkManager shared table, and the gatekeeper's table
     /// with or without its rule for the pinhole mark.
-    fn ipv6_board(marked: bool) -> impl FnMut(&WayAbout, &Look) -> Answer {
-        move |way, look| {
-            if look == &ip::addresses() {
-                let text = crate::programs::fixture("ip-addr.json");
+    fn ipv6_board(marked: bool) -> Board {
+        let rule = if marked {
+            r#",{"rule": {"family": "inet", "table": "wick_gatekeeper", "chain": "forward", "handle": 9, "comment": "IPv6 doors", "expr": [{"match": {"op": "==", "left": {"&": [{"ct": {"key": "mark"}}, 134217728]}, "right": 134217728}}, {"accept": null}]}}"#
+        } else {
+            ""
+        };
+        let ruleset = format!(
+            r#"{{"nftables": [{{"metainfo": {{"version": "1.0.9", "release_name": "synthetic", "json_schema_version": 1}}}},
+            {{"table": {{"family": "inet", "name": "wick_gatekeeper"}}}},
+            {{"chain": {{"family": "inet", "table": "wick_gatekeeper", "name": "forward", "type": "filter", "hook": "forward", "prio": 0, "policy": "drop"}}}}{rule}]}}"#
+        );
+        let public = r#"{"family":"inet6","local":"2001:db8:77::1","prefixlen":64},"#;
+        let road = r#"{"dst":"default","gateway":"fe80::1","dev":"wlx020000000a90","protocol":"ra","metric":600,"flags":[]},"#;
+        Board::recorded()
+            .changing(ip::addresses(), move |text| {
                 let bridge = text.find(r#""ifname":"br-wick""#).unwrap_or(0);
                 let at = bridge + text[bridge..].find(r#""addr_info":["#).unwrap_or(0) + r#""addr_info":["#.len();
-                let public = r#"{"family":"inet6","local":"2001:db8:77::1","prefixlen":64},"#;
-                return Answer::Text(format!("{}{public}{}", &text[..at], &text[at..]));
-            }
-            if look == &ip::routes_v6() {
-                let text = crate::programs::fixture("ip6-route-all.json");
-                let road = r#"{"dst":"default","gateway":"fe80::1","dev":"wlx020000000a90","protocol":"ra","metric":600,"flags":[]},"#;
-                return Answer::Text(text.replacen('[', &format!("[{road}"), 1));
-            }
-            if look == &nft::ruleset() {
-                let rule = if marked {
-                    r#",{"rule": {"family": "inet", "table": "wick_gatekeeper", "chain": "forward", "handle": 9, "comment": "IPv6 doors", "expr": [{"match": {"op": "==", "left": {"&": [{"ct": {"key": "mark"}}, 134217728]}, "right": 134217728}}, {"accept": null}]}}"#
-                } else {
-                    ""
-                };
-                return Answer::Text(format!(
-                    r#"{{"nftables": [{{"metainfo": {{"version": "1.0.9", "release_name": "synthetic", "json_schema_version": 1}}}},
-                    {{"table": {{"family": "inet", "name": "wick_gatekeeper"}}}},
-                    {{"chain": {{"family": "inet", "table": "wick_gatekeeper", "name": "forward", "type": "filter", "hook": "forward", "prio": 0, "policy": "drop"}}}}{rule}]}}"#
-                ));
-            }
-            Simulated::new().look(way, look)
-        }
+                format!("{}{public}{}", &text[..at], &text[at..])
+            })
+            .listing_first(ip::routes_v6(), road)
+            .answer(nft::ruleset(), ruleset)
     }
 
     fn ipv6_concept(marked: bool) -> Concept {
-        let mut concept = super::super::concept();
-        concept.probe(&|_| true);
-        concept.adopt(&mut ipv6_board(marked));
-        concept.look(&mut ipv6_board(marked));
-        concept
+        ipv6_board(marked).adopted(this_job())
     }
 
     #[test]
@@ -573,15 +551,15 @@ mod tests {
         // priority names); the gatekeeper's forward chain is written at it.
         let gatekeeper = include_str!("../gatekeeper/nftables.rs");
         assert!(gatekeeper.contains("\"type filter hook forward priority filter; policy drop\""));
-        let running = match ipv6_board(true)(&WAY, &nft::ruleset()) {
+        let running = match ipv6_board(true).look(&WAY, &nft::ruleset()) {
             Answer::Text(text) => nft::parse_ruleset(&text).unwrap_or_default(),
             _ => nft::Ruleset::default(),
         };
         let forward = running.chains.iter().find(|c| c.table == GUARD_TABLE && c.hook.as_deref() == Some("forward"));
         assert!(forward.and_then(|c| c.priority).is_some_and(|p| PINHOLE_PRIORITY_NUMBER < p), "a lower priority runs first");
-        let mut doors = ipv6_concept(true);
-        let marked = |way: &WayAbout, look: &Look| ipv6_board(true)(way, look);
-        doors.look(&mut { marked });
+        let marked = ipv6_board(true);
+        let mut doors = marked.adopted(this_job());
+        marked.look_again(&mut doors);
         assert!(doors.page().labels().join("\n").contains("The gatekeeper lets connections an IPv6 door marked through"));
     }
 
@@ -632,11 +610,8 @@ mod tests {
     fn the_pinhole_mark_and_the_gatekeepers_accept_agree_on_value_and_order_across_both_tables() {
         let doors = file_of(&propose(&ipv6_concept(true), &[("pinholes", "nas tcp 443 2001:db8:77::50")]));
         let guard = {
-            let board = Simulated::new();
-            let mut gatekeeper = crate::jobs::gatekeeper::concept();
-            gatekeeper.probe(&|thing| board.has(thing));
-            gatekeeper.adopt(&mut |way, look| board.look(way, look));
-            gatekeeper.look(&mut |way, look| board.look(way, look));
+            let board = Board::recorded();
+            let gatekeeper = board.adopted(crate::jobs::gatekeeper::concept());
             let typed = [("on".to_string(), "on".to_string())];
             let proposal = gatekeeper.propose(&typed);
             assert!(proposal.is_ready(), "{:?}", proposal.problems());

@@ -690,10 +690,11 @@ fn says(profile: &str, new: &Settings, same_address: bool, same_port: bool) -> S
 
 #[cfg(test)]
 mod tests {
+    use super::super::concept as this_job;
     use super::*;
     use crate::concept::Concept;
-    use crate::machine::Machine;
-    use crate::simulated::Simulated;
+    use crate::simulated::test_board::Board;
+
     use wick_core::{Impact, Proposal};
 
     const WIRED_LIST: &str = "# synthetic: a cable in end0, its profile active with the road to the internet\nWired connection 1:00000000-0000-4000-8000-000000000008:802-3-ethernet:end0:yes:\nwick-lan:00000000-0000-4000-8000-000000000001:bridge:br-wick:yes:/etc/NetworkManager/system-connections/wick-lan.nmconnection\n";
@@ -705,56 +706,36 @@ mod tests {
 
     /// A board with a cable in `end0` (hand-written answers; the real board
     /// has no cable), named `wired-uplink`.
-    fn wired(way: &WayAbout, look: &Look) -> Answer {
-        let list = WIRED_LIST.replace("Wired connection 1", "wired-uplink");
-        match look {
-            _ if look == &nmcli::list() => Answer::Text(list),
-            _ if look == &nmcli::show(PROFILE_FIELDS, "wired-uplink") => Answer::Text(WIRED_FIELDS.into()),
-            _ if look == &nmcli::show(PORT_FIELDS, "wired-uplink") => Answer::Text(WIRED_PORT.into()),
-            _ if look == &nmcli::device("end0") => Answer::Text(WIRED_DEVICE.into()),
-            _ if look == &ip::routes_v4() => Answer::Text(WIRED_ROUTES.into()),
-            _ => Simulated::new().look(way, look),
-        }
+    fn wired() -> Board {
+        Board::recorded()
+            .answer(nmcli::list(), WIRED_LIST.replace("Wired connection 1", "wired-uplink"))
+            .answer(nmcli::show(PROFILE_FIELDS, "wired-uplink"), WIRED_FIELDS)
+            .answer(nmcli::show(PORT_FIELDS, "wired-uplink"), WIRED_PORT)
+            .answer(nmcli::device("end0"), WIRED_DEVICE)
+            .answer(ip::routes_v4(), WIRED_ROUTES)
     }
 
     /// The same cable, tagged with VLAN 7 by this way before (synthetic):
     /// the tagged profile is active on `end0.7` with the road out, and the
     /// port's own profile has no address.
-    fn tagged(way: &WayAbout, look: &Look) -> Answer {
+    fn tagged() -> Board {
         let file = port::vlan_file("end0", 7, None, Some(&Settings::default()), 1492, &MacChoice::default()).unwrap_or_default();
-        match look {
-            Look::File { path } if *path == port::vlan_path() => Answer::Text(file),
-            _ if look == &nmcli::list() => Answer::Text(format!(
-                "{}{VLAN_PROFILE}:00000000-0000-4000-8000-00000000000d:vlan:end0.7:yes:{}\n",
-                WIRED_LIST.replace("Wired connection 1", "wired-uplink"),
-                port::vlan_path()
-            )),
-            _ if look == &nmcli::show(PROFILE_FIELDS, "wired-uplink") => {
-                Answer::Text(WIRED_FIELDS.replace("ipv4.method:auto", "ipv4.method:disabled"))
-            }
-            _ if look == &nmcli::show(PORT_FIELDS, "wired-uplink") => {
-                Answer::Text(WIRED_PORT.replace("ipv6.method:auto", "ipv6.method:disabled"))
-            }
-            _ if look == &nmcli::show(PROFILE_FIELDS, VLAN_PROFILE) => Answer::Text(
+        let list = format!(
+            "{}{VLAN_PROFILE}:00000000-0000-4000-8000-00000000000d:vlan:end0.7:yes:{}\n",
+            WIRED_LIST.replace("Wired connection 1", "wired-uplink"),
+            port::vlan_path()
+        );
+        wired()
+            .file(&port::vlan_path(), file)
+            .answer(nmcli::list(), list)
+            .answer(nmcli::show(PROFILE_FIELDS, "wired-uplink"), WIRED_FIELDS.replace("ipv4.method:auto", "ipv4.method:disabled"))
+            .answer(nmcli::show(PORT_FIELDS, "wired-uplink"), WIRED_PORT.replace("ipv6.method:auto", "ipv6.method:disabled"))
+            .answer(
+                nmcli::show(PROFILE_FIELDS, VLAN_PROFILE),
                 WIRED_FIELDS.replace("wired-uplink", VLAN_PROFILE).replace("802-3-ethernet", "vlan").replace(":end0", ":end0.7"),
-            ),
-            _ if look == &nmcli::device("end0.7") => Answer::Text(WIRED_DEVICE.replace("wired-uplink", VLAN_PROFILE)),
-            _ if look == &ip::routes_v4() => Answer::Text(WIRED_ROUTES.replace("\"end0\"", "\"end0.7\"")),
-            _ => wired(way, look),
-        }
-    }
-
-    fn on(board: fn(&WayAbout, &Look) -> Answer) -> Concept {
-        let sim = Simulated::new();
-        let mut concept = super::super::concept();
-        concept.probe(&|thing| sim.has(thing));
-        concept.adopt(&mut { board });
-        concept.look(&mut { board });
-        concept
-    }
-
-    fn adopted() -> Concept {
-        on(wired)
+            )
+            .answer(nmcli::device("end0.7"), WIRED_DEVICE.replace("wired-uplink", VLAN_PROFILE))
+            .answer(ip::routes_v4(), WIRED_ROUTES.replace("\"end0\"", "\"end0.7\""))
     }
 
     fn propose(concept: &Concept, typed: &[(&str, &str)]) -> Proposal {
@@ -767,7 +748,7 @@ mod tests {
 
     #[test]
     fn a_cable_with_the_road_to_the_internet_is_adopted() {
-        let concept = adopted();
+        let concept = wired().adopted(this_job());
         assert_eq!(concept.way().map(|w| w.id), Some("cable"));
         let settings = concept.settings();
         assert!(settings.contains("\"profile\": \"wired-uplink\"") && settings.contains("\"interface\": \"end0\""), "{settings}");
@@ -780,7 +761,7 @@ mod tests {
     #[test]
     fn a_fixed_address_is_set_with_nmcli_and_undone_to_what_was_read() {
         let proposal = propose(
-            &adopted(),
+            &wired().adopted(this_job()),
             &[("addressing", "fixed"), ("address", "198.51.100.20/24"), ("gateway", "198.51.100.1"), ("name_servers", "9.9.9.9")],
         );
         assert!(proposal.is_ready(), "{:?}", proposal.problems());
@@ -805,7 +786,7 @@ mod tests {
 
     #[test]
     fn a_borrowed_address_and_a_packet_size_are_set_on_the_port_and_undone_to_what_was_read() {
-        let proposal = propose(&adopted(), &[("cable_mac", "02:00:00:00:00:1A"), ("mtu", "1492")]);
+        let proposal = propose(&wired().adopted(this_job()), &[("cable_mac", "02:00:00:00:00:1A"), ("mtu", "1492")]);
         assert!(proposal.is_ready(), "{:?}", proposal.problems());
         let step = &proposal.plan().steps[0];
         assert_eq!(
@@ -828,7 +809,9 @@ mod tests {
 
     #[test]
     fn a_packet_size_ipv6_cannot_carry_and_a_group_address_are_refused() {
-        let says = |typed: &[(&str, &str)]| propose(&adopted(), typed).problems().iter().map(|p| p.says.clone()).collect::<String>();
+        let says = |typed: &[(&str, &str)]| {
+            propose(&wired().adopted(this_job()), typed).problems().iter().map(|p| p.says.clone()).collect::<String>()
+        };
         assert!(says(&[("mtu", "1000")]).contains("IPv6 needs at least 1280 (RFC 8200, section 5)"));
         assert!(says(&[("cable_mac", "ff:ff:ff:ff:ff:ff")]).contains("group"));
         assert!(says(&[("vlan_id", "4095")]).contains("4094"), "4095 is reserved");
@@ -836,7 +819,7 @@ mod tests {
 
     #[test]
     fn a_provider_vlan_is_a_tagged_profile_and_the_port_keeps_only_the_link() {
-        let proposal = propose(&adopted(), &[("vlan_id", "7")]);
+        let proposal = propose(&wired().adopted(this_job()), &[("vlan_id", "7")]);
         assert!(proposal.is_ready(), "{:?}", proposal.problems());
         let step = &proposal.plan().steps[0];
         let commands = shown(&step.commands);
@@ -869,7 +852,7 @@ mod tests {
 
     #[test]
     fn a_tagged_uplink_is_adopted_with_its_vlan_and_untagging_puts_the_port_back() {
-        let concept = on(tagged);
+        let concept = tagged().adopted(this_job());
         assert_eq!(concept.way().map(|w| w.id), Some("cable"));
         let settings = concept.settings();
         assert!(settings.contains("\"vlan_id\": 7") && settings.contains("\"mtu\": 1492"), "{settings}");
@@ -898,19 +881,16 @@ mod tests {
 
     #[test]
     fn nothing_changed_means_nothing_to_run() {
-        assert!(propose(&adopted(), &[("addressing", "automatic")]).plan().is_empty());
-        assert!(propose(&adopted(), &[("cable_mac", ""), ("mtu", "0"), ("vlan_id", "0")]).plan().is_empty());
-        let check = propose(&adopted(), &[("check_internet", "on")]);
+        assert!(propose(&wired().adopted(this_job()), &[("addressing", "automatic")]).plan().is_empty());
+        assert!(propose(&wired().adopted(this_job()), &[("cable_mac", ""), ("mtu", "0"), ("vlan_id", "0")]).plan().is_empty());
+        let check = propose(&wired().adopted(this_job()), &[("check_internet", "on")]);
         assert!(check.is_ready() && check.plan().is_empty(), "the internet check changes nothing on the machine");
     }
 
     #[test]
     fn without_a_cable_there_is_nothing_to_change() {
-        let board = Simulated::new();
-        let mut concept = Concept::new(super::super::Uplink).way(Cable).build();
-        concept.probe(&|thing| board.has(thing));
-        concept.adopt(&mut |way, look| board.look(way, look));
-        concept.look(&mut |way, look| board.look(way, look));
+        let board = Board::recorded();
+        let concept = board.adopted(Concept::new(super::super::Uplink).way(Cable).build());
         let proposal = propose(&concept, &[("addressing", "fixed")]);
         let says: String = proposal.problems().iter().map(|p| p.says.clone()).collect::<Vec<_>>().join(" ");
         assert!(says.contains("end0, enx020000000e70"), "{says}");
@@ -919,13 +899,11 @@ mod tests {
 
     #[test]
     fn a_phone_shared_over_usb_is_named_by_its_driver() {
-        let phone = |way: &WayAbout, look: &Look| match look {
-            _ if look == &super::super::driver("enx020000000e70") => Answer::Text("GENERAL.DRIVER:rndis_host\n".into()),
-            _ if look == &super::super::driver("end0") => Answer::Text("GENERAL.DRIVER:st_gmac\n".into()),
-            _ => wired(way, look),
-        };
-        let mut concept = adopted();
-        concept.look(&mut { phone });
+        let phone = wired()
+            .answer(super::super::driver("enx020000000e70"), "GENERAL.DRIVER:rndis_host\n")
+            .answer(super::super::driver("end0"), "GENERAL.DRIVER:st_gmac\n");
+        let mut concept = wired().adopted(this_job());
+        phone.look_again(&mut concept);
         let page = concept.page().labels().join("\n");
         assert!(page.contains("enx020000000e70 is an Android phone sharing its internet over USB (RNDIS), driver rndis_host"), "{page}");
         assert!(!page.contains("end0 is"), "a plain port is not a phone");

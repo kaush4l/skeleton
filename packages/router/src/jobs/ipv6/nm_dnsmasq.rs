@@ -497,62 +497,62 @@ impl Way<Ipv6> for NmDnsmasq {
 
 #[cfg(test)]
 mod tests {
+    use super::super::concept as this_job;
     use super::*;
     use crate::concept::Concept;
-    use crate::machine::Machine;
-    use crate::simulated::Simulated;
-    use wick_core::{Impact, Proposal};
+    use crate::simulated::test_board::{adopted, Board};
 
-    fn adopted() -> Concept {
-        let board = Simulated::new();
-        let mut concept = super::super::concept();
-        concept.probe(&|thing| board.has(thing));
-        concept.adopt(&mut |way, look| board.look(way, look));
-        concept.look(&mut |way, look| board.look(way, look));
-        concept
-    }
+    use wick_core::{Impact, Proposal};
 
     fn propose(concept: &Concept, typed: &[(&str, &str)]) -> Proposal {
         concept.propose(&typed.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect::<Vec<_>>())
     }
 
+    /// The gatekeeper's table loaded, as `nft -j list ruleset` shows it
+    /// (synthetic).
+    const GUARDED: &str = r#"{"nftables": [{"table": {"family": "inet", "name": "wick_gatekeeper"}},
+                    {"chain": {"family": "inet", "table": "wick_gatekeeper", "name": "input", "type": "filter", "hook": "input", "prio": 0, "policy": "drop"}},
+                    {"chain": {"family": "inet", "table": "wick_gatekeeper", "name": "forward", "type": "filter", "hook": "forward", "prio": 0, "policy": "drop"}}]}"#;
+
     /// The board with a public IPv6 address on the home bridge (synthetic:
     /// put there by hand or by another program), and the gatekeeper's
     /// table loaded or not.
-    fn with_public_home(guarded: bool) -> impl FnMut(&WayAbout, &Look) -> Answer + Clone {
-        move |way, look| {
-            if look == &ip::addresses() {
-                let text = crate::programs::fixture("ip-addr.json");
-                let bridge = text.find(r#""ifname":"br-wick""#).unwrap_or(0);
-                let addresses = bridge + text[bridge..].find(r#""addr_info":["#).unwrap_or(0) + r#""addr_info":["#.len();
-                let public = r#"{"family":"inet6","local":"2001:db8:77::1","prefixlen":64},"#;
-                return Answer::Text(format!("{}{public}{}", &text[..addresses], &text[addresses..]));
-            }
-            if look == &nft::ruleset() && guarded {
-                return Answer::Text(
-                    r#"{"nftables": [{"table": {"family": "inet", "name": "wick_gatekeeper"}},
-                    {"chain": {"family": "inet", "table": "wick_gatekeeper", "name": "input", "type": "filter", "hook": "input", "prio": 0, "policy": "drop"}},
-                    {"chain": {"family": "inet", "table": "wick_gatekeeper", "name": "forward", "type": "filter", "hook": "forward", "prio": 0, "policy": "drop"}}]}"#
-                        .into(),
-                );
-            }
-            Simulated::new().look(way, look)
+    fn with_public_home(guarded: bool) -> Board {
+        let board = Board::recorded().changing(ip::addresses(), |text| {
+            let bridge = text.find(r#""ifname":"br-wick""#).unwrap_or(0);
+            let addresses = bridge + text[bridge..].find(r#""addr_info":["#).unwrap_or(0) + r#""addr_info":["#.len();
+            let public = r#"{"family":"inet6","local":"2001:db8:77::1","prefixlen":64},"#;
+            format!("{}{public}{}", &text[..addresses], &text[addresses..])
+        });
+        if guarded {
+            board.answer(nft::ruleset(), GUARDED)
+        } else {
+            board
         }
     }
 
     /// The board with the gatekeeper's table loaded (synthetic), and no
     /// public address at home.
-    fn guarded_board() -> impl FnMut(&WayAbout, &Look) -> Answer + Clone {
-        let mut guarded = with_public_home(true);
-        move |way: &WayAbout, look: &Look| if look == &ip::addresses() { Simulated::new().look(way, look) } else { guarded(way, look) }
+    fn guarded_board() -> Board {
+        Board::recorded().answer(nft::ruleset(), GUARDED)
     }
 
-    fn on_board(answer: impl FnMut(&WayAbout, &Look) -> Answer + Clone) -> Concept {
-        let mut concept = super::super::concept();
-        concept.probe(&|_| true);
-        concept.adopt(&mut answer.clone());
-        concept.look(&mut answer.clone());
-        concept
+    /// The home profile as wick's file left it: IPv6 `method`, the router's
+    /// address, and these more of its fields changed (synthetic).
+    fn home_profile(method: &'static str, more: &'static [(&'static str, &'static str)]) -> impl Fn(&str) -> String + Send + Sync {
+        move |text| {
+            let mut text = text
+                .replace("ipv6.method:disabled", &format!("ipv6.method:{method}"))
+                .replace("ipv6.addresses:", "ipv6.addresses:fd4a:7f13:c290::1/64");
+            for (from, to) in more {
+                text = text.replace(from, to);
+            }
+            text
+        }
+    }
+
+    fn on_board(board: Board) -> Concept {
+        board.adopted(this_job())
     }
 
     #[test]
@@ -567,7 +567,7 @@ mod tests {
 
     #[test]
     fn the_board_adopts_ipv6_off_with_a_local_prefix_made_once_from_random_bits() {
-        let concept = adopted();
+        let concept = adopted(this_job());
         let settings = concept.settings();
         assert!(settings.contains("\"enabled\": false") && settings.contains("\"local_prefix\": \"fd4a:7f13:c290::/48\""), "{settings}");
         let page = concept.page().labels().join("\n");
@@ -576,14 +576,15 @@ mod tests {
 
     #[test]
     fn a_chosen_prefix_stops_asking_for_random_bits() {
-        let mut concept = adopted();
-        let answers = concept.look(&mut |way, look| Simulated::new().look(way, look));
+        let board = Board::recorded();
+        let mut concept = board.adopted(this_job());
+        let answers = board.look_again(&mut concept);
         assert!(answers.iter().all(|(look, _)| !look.shown().starts_with("od ")), "the prefix is kept, so no random bits are read again");
     }
 
     #[test]
     fn with_a_local_prefix_names_are_answered_and_announced_over_ipv6_too() {
-        let proposal = propose(&adopted(), &[("enabled", "on")]);
+        let proposal = propose(&adopted(this_job()), &[("enabled", "on")]);
         let file = proposal.plan().steps[0].commands[0].shown();
         assert!(file.contains("\nlisten-address=fd4a:7f13:c290::1\n"), "{file}");
         assert!(file.contains("\ndhcp-option=tag:br-wick,option6:dns-server,[fd4a:7f13:c290::1]\n"), "{file}");
@@ -595,17 +596,12 @@ mod tests {
     /// shared, and turning it off never is.
     #[test]
     fn ipv6_is_refused_while_another_network_shares_the_folder_and_off_is_always_allowed() {
-        let concept = on_board(dnsmasq::with_guest_network);
+        let concept = on_board(Board::recorded().with_guest_network());
         let says: String = propose(&concept, &[("enabled", "on")]).problems().iter().map(|p| p.says.clone()).collect();
         assert!(says.contains("cannot be on while another network is shared (br-guest)"), "{says}");
         assert!(propose(&concept, &[("enabled", "off")]).is_ready());
-        assert!(propose(&adopted(), &[("enabled", "on")]).is_ready(), "the board has no other network");
-        let unread = |way: &WayAbout, look: &Look| {
-            if look == &nmcli::list() {
-                return Answer::Failed("nmcli: not running".into());
-            }
-            Simulated::new().look(way, look)
-        };
+        assert!(propose(&adopted(this_job()), &[("enabled", "on")]).is_ready(), "the board has no other network");
+        let unread = Board::recorded().answer_with(nmcli::list(), Answer::Failed("nmcli: not running".into()));
         let says: String = propose(&on_board(unread), &[("enabled", "on")]).problems().iter().map(|p| p.says.clone()).collect();
         assert!(says.contains("The profile list could not be read"), "{says}");
     }
@@ -615,15 +611,10 @@ mod tests {
     #[test]
     fn turning_ipv6_off_beside_another_network_restarts_that_network_too() {
         let on = announcement("br-wick", &Settings { local_prefix: LocalPrefix::parse("fd4a:7f13:c290::/48").ok(), ..Settings::default() });
-        let board = move |way: &WayAbout, look: &Look| match look {
-            Look::File { path } if path == DROP_IN => Answer::Text(on.clone()),
-            _ if look == &nmcli::show(nmcli::HOME_FIELDS, "wick-lan") => Answer::Text(
-                include_str!("../../../fixtures/board/nmcli-wick-lan-more.txt")
-                    .replace("ipv6.method:disabled", "ipv6.method:manual")
-                    .replace("ipv6.addresses:", "ipv6.addresses:fd4a:7f13:c290::1/64"),
-            ),
-            _ => dnsmasq::with_guest_network(way, look),
-        };
+        let board = Board::recorded()
+            .with_guest_network()
+            .file(DROP_IN, on)
+            .changing(nmcli::show(nmcli::HOME_FIELDS, "wick-lan"), home_profile("manual", &[]));
         let proposal = propose(&on_board(board), &[("enabled", "off")]);
         assert!(proposal.is_ready(), "{:?}", proposal.problems());
         let shown: Vec<String> =
@@ -637,17 +628,14 @@ mod tests {
     #[test]
     fn the_page_warns_when_ipv6_runs_beside_another_shared_network() {
         let on = announcement("br-wick", &Settings { local_prefix: LocalPrefix::parse("fd4a:7f13:c290::/48").ok(), ..Settings::default() });
-        let board = move |way: &WayAbout, look: &Look| match look {
-            Look::File { path } if path == DROP_IN => Answer::Text(on.clone()),
-            _ => dnsmasq::with_guest_network(way, look),
-        };
+        let board = Board::recorded().with_guest_network().file(DROP_IN, on);
         let page = on_board(board).page().labels().join("\n");
         assert!(page.contains("stops other networks") && page.contains("br-guest cannot answer names"), "{page}");
     }
 
     #[test]
     fn turning_ipv6_on_checks_the_file_then_writes_it_and_restarts_the_home_network() {
-        let proposal = propose(&adopted(), &[("enabled", "on")]);
+        let proposal = propose(&adopted(this_job()), &[("enabled", "on")]);
         assert!(proposal.is_ready(), "{:?}", proposal.problems());
         let step = &proposal.plan().steps[0];
         let shown: Vec<String> = step.commands.iter().map(Command::short).collect();
@@ -678,34 +666,26 @@ mod tests {
 
     #[test]
     fn dhcpv6_answers_the_name_server_or_hands_out_addresses_from_the_same_line() {
-        let file = |mode: &str| propose(&adopted(), &[("enabled", "on"), ("dhcpv6", mode)]).plan().steps[0].commands[2].shown();
+        let file = |mode: &str| propose(&adopted(this_job()), &[("enabled", "on"), ("dhcpv6", mode)]).plan().steps[0].commands[2].shown();
         assert!(file("stateless").contains("\ndhcp-range=::,constructor:br-wick,ra-stateless,64,2700\n"));
         let addresses = file("addresses");
         assert!(addresses.contains("\ndhcp-range=::1000,::1fff,constructor:br-wick,slaac,64,2700\n"), "{addresses}");
         assert!(addresses.contains("ra-param=br-wick,600,0") && addresses.contains("option6:dns-server"), "{addresses}");
-        let page = adopted().page().labels().join("\n");
+        let page = adopted(this_job()).page().labels().join("\n");
         assert!(page.contains("L-8") && page.contains("Off: devices make their own addresses"), "{page}");
     }
 
     #[test]
     fn a_dhcpv6_mode_is_adopted_from_the_file_wick_wrote() {
         let on = announcement("br-wick", &Settings { dhcpv6: Dhcpv6::Stateless, ..Settings::default() });
-        let board = move |way: &WayAbout, look: &Look| match look {
-            Look::File { path } if path == DROP_IN => Answer::Text(on.clone()),
-            _ if look == &nmcli::show(nmcli::HOME_FIELDS, "wick-lan") => Answer::Text(
-                include_str!("../../../fixtures/board/nmcli-wick-lan-more.txt")
-                    .replace("ipv6.method:disabled", "ipv6.method:manual")
-                    .replace("ipv6.addresses:", "ipv6.addresses:fd4a:7f13:c290::1/64"),
-            ),
-            _ => Simulated::new().look(way, look),
-        };
+        let board = Board::recorded().file(DROP_IN, on).changing(nmcli::show(nmcli::HOME_FIELDS, "wick-lan"), home_profile("manual", &[]));
         let concept = on_board(board);
         assert!(concept.settings().contains("\"dhcpv6\": \"stateless\""), "{}", concept.settings());
     }
 
     #[test]
     fn a_public_prefix_from_the_uplink_waits_for_the_gatekeeper() {
-        let unguarded = propose(&adopted(), &[("enabled", "on"), ("delegated", "on")]);
+        let unguarded = propose(&adopted(this_job()), &[("enabled", "on"), ("delegated", "on")]);
         let said: String = unguarded.problems().iter().map(|p| p.says.clone()).collect();
         assert!(
             said.contains("a public prefix from the uplink (prefix delegation)") && said.contains("Turn the gatekeeper on first"),
@@ -745,17 +725,8 @@ mod tests {
             "br-wick",
             &Settings { delegated: true, local_prefix: LocalPrefix::parse("fd4a:7f13:c290::/48").ok(), ..Settings::default() },
         );
-        let board = move |way: &WayAbout, look: &Look| match look {
-            Look::File { path } if path == DROP_IN => Answer::Text(on.clone()),
-            _ if look == &nmcli::show(nmcli::HOME_FIELDS, "wick-lan") => Answer::Text(
-                include_str!("../../../fixtures/board/nmcli-wick-lan-more.txt")
-                    .replace("ipv6.method:disabled", "ipv6.method:shared")
-                    .replace("ipv6.addresses:", "ipv6.addresses:fd4a:7f13:c290::1/64")
-                    .replace("ipv6.dns:", "ipv6.dns:fd4a:7f13:c290::1")
-                    .replace("ipv6.ignore-auto-dns:no", "ipv6.ignore-auto-dns:yes"),
-            ),
-            _ => guarded_board()(way, look),
-        };
+        let more = &[("ipv6.dns:", "ipv6.dns:fd4a:7f13:c290::1"), ("ipv6.ignore-auto-dns:no", "ipv6.ignore-auto-dns:yes")];
+        let board = guarded_board().file(DROP_IN, on).changing(nmcli::show(nmcli::HOME_FIELDS, "wick-lan"), home_profile("shared", more));
         let concept = on_board(board);
         let settings = concept.settings();
         assert!(settings.contains("\"enabled\": true") && settings.contains("\"delegated\": true"), "{settings}");
@@ -772,25 +743,14 @@ mod tests {
 
     #[test]
     fn off_and_never_on_means_nothing_to_run() {
-        assert!(propose(&adopted(), &[("enabled", "off")]).plan().is_empty());
+        assert!(propose(&adopted(this_job()), &[("enabled", "off")]).plan().is_empty());
     }
 
     #[test]
     fn turning_it_off_removes_only_our_file() {
         let on = announcement("br-wick", &Settings::default());
-        let board = move |way: &WayAbout, look: &Look| match look {
-            Look::File { path } if path == DROP_IN => Answer::Text(on.clone()),
-            _ if look == &nmcli::show(nmcli::HOME_FIELDS, "wick-lan") => Answer::Text(
-                include_str!("../../../fixtures/board/nmcli-wick-lan-more.txt")
-                    .replace("ipv6.method:disabled", "ipv6.method:manual")
-                    .replace("ipv6.addresses:", "ipv6.addresses:fd4a:7f13:c290::1/64"),
-            ),
-            _ => Simulated::new().look(way, look),
-        };
-        let mut concept = super::super::concept();
-        concept.probe(&|_| true);
-        concept.adopt(&mut { board.clone() });
-        concept.look(&mut { board });
+        let board = Board::recorded().file(DROP_IN, on).changing(nmcli::show(nmcli::HOME_FIELDS, "wick-lan"), home_profile("manual", &[]));
+        let concept = on_board(board);
         assert!(concept.settings().contains("\"enabled\": true"));
         let proposal = propose(&concept, &[("enabled", "off")]);
         let shown: Vec<String> = proposal.plan().steps[0].commands.iter().map(Command::short).collect();

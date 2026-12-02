@@ -316,10 +316,12 @@ fn read_resolved(text: &str) -> Vec<Server> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::concept as this_job;
     use super::super::dnsmasq_common::{time_text, TIME_FILE};
     use super::*;
     use crate::concept::Concept;
     use crate::machine::Machine;
+    use crate::simulated::test_board::{adopted_on, Board};
     use crate::simulated::Simulated;
     use wick_core::{Impact, Proposal};
 
@@ -334,27 +336,17 @@ mod tests {
 
     /// The same, with or without the time servers' drop-in.
     fn running_with(clock: &'static str, time_file: bool) -> Concept {
-        let board = Simulated::new();
-        let answer = |way: &WayAbout, look: &Look| match look {
-            Look::File { path } if path == RESOLVED_FILE => Answer::Text(RESOLVED.into()),
-            Look::File { path } if path == TIME_FILE && time_file => Answer::Text(time_text()),
-            Look::File { path } if path == dnsmasq::DROP_IN => Answer::Text(dnsmasq::drop_in()),
-            Look::File { path } if path == super::super::DROP_IN => {
-                Answer::Text(super::super::dnsmasq_common::drop_in_text(&Settings::default(), ASK_THE_RESOLVER))
-            }
-            _ if look == &timedatectl::show() => Answer::Text(format!("Timezone=Etc/UTC\nNTP=yes\nNTPSynchronized={clock}\n")),
+        let mut board = Board::recorded()
+            .file(RESOLVED_FILE, RESOLVED)
+            .file(dnsmasq::DROP_IN, dnsmasq::drop_in())
+            .file(super::super::DROP_IN, super::super::dnsmasq_common::drop_in_text(&Settings::default(), ASK_THE_RESOLVER))
+            .answer(timedatectl::show(), format!("Timezone=Etc/UTC\nNTP=yes\nNTPSynchronized={clock}\n"))
             // resolved with this drop-in says so in its status.
-            _ if look == &resolvectl::status() => match board.look(way, look) {
-                Answer::Text(text) => Answer::Text(text.replacen("-DNSOverTLS", "+DNSOverTLS", 1)),
-                other => other,
-            },
-            _ => board.look(way, look),
-        };
-        let mut concept = super::super::concept();
-        concept.probe(&|thing| board.has(thing));
-        concept.adopt(&mut { answer });
-        concept.look(&mut { answer });
-        concept
+            .changing(resolvectl::status(), |text| text.replacen("-DNSOverTLS", "+DNSOverTLS", 1));
+        if time_file {
+            board = board.file(TIME_FILE, time_text());
+        }
+        board.adopted(this_job())
     }
 
     fn propose(concept: &Concept, typed: &[(&str, &str)]) -> Proposal {
@@ -442,10 +434,7 @@ mod tests {
     #[test]
     fn handing_back_to_plain_dns_stops_dns_over_tls_as_this_way_then_starts_the_plain_way() {
         let board = board_running_dot();
-        let mut concept = super::super::concept();
-        concept.probe(&|thing| board.has(thing));
-        concept.adopt(&mut |way, look| board.look(way, look));
-        concept.look(&mut |way, look| board.look(way, look));
+        let concept = adopted_on(&board, this_job());
         assert_eq!(concept.way().map(|w| w.id), Some("resolved-dot"));
         let proposal = propose(&concept, &[("way", "upstream"), ("servers", "9.9.9.9")]);
         assert!(proposal.is_ready(), "{:?}", proposal.problems());

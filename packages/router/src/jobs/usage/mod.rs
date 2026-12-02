@@ -600,11 +600,13 @@ pub fn concept() -> crate::concept::Concept {
 
 #[cfg(test)]
 mod tests {
+    use super::concept as this_job;
     use super::*;
+    use crate::simulated::test_board::adopted;
 
     #[test]
     fn its_numbers_come_from_the_recorded_board() {
-        let on_board = crate::simulated::on_the_board(concept());
+        let on_board = crate::simulated::test_board::on_the_board(concept());
         assert!(matches!(on_board("uplink_received"), Some(Reading::Bytes(n)) if n > 0), "{:?}", on_board("uplink_received"));
         assert!(matches!(on_board("uplink_sent"), Some(Reading::Bytes(n)) if n > 0));
     }
@@ -635,16 +637,6 @@ mod tests {
         assert!(Usage.check(&s, &seen)[0].says.contains("is the uplink"));
     }
 
-    fn adopted() -> crate::Concept {
-        use crate::machine::Machine;
-        let board = crate::simulated::Simulated::new();
-        let mut concept = concept();
-        concept.probe(&|thing| board.has(thing));
-        concept.adopt(&mut |way, look| board.look(way, look));
-        concept.look(&mut |way, look| board.look(way, look));
-        concept
-    }
-
     fn sample(at: u64, interface: &str, received: u64, sent: u64) -> Sample {
         Sample { at, interface: interface.into(), received, sent }
     }
@@ -667,7 +659,7 @@ mod tests {
 
     #[test]
     fn a_snapshot_runs_the_same_words_every_time_is_low_impact_and_is_never_stored() {
-        let proposal = adopted().propose(&[("snapshot".to_string(), "on".to_string())]);
+        let proposal = adopted(this_job()).propose(&[("snapshot".to_string(), "on".to_string())]);
         assert!(proposal.is_ready(), "{:?}", proposal.problems());
         let shown: Vec<String> = proposal.plan().steps.iter().flat_map(|s| s.commands.iter().map(|c| c.shown())).collect();
         assert_eq!(shown, ["/usr/local/bin/wickd usage-snapshot 13"]);
@@ -677,7 +669,7 @@ mod tests {
 
     #[test]
     fn the_connection_list_is_off_until_the_owner_turns_it_on() {
-        let concept = adopted();
+        let concept = adopted(this_job());
         let text = concept.page().labels().join("\n");
         assert!(text.contains("4 of at most 262144"), "the table's fill is always shown");
         assert!(text.contains("The list is off") && !text.contains("198.51.100.14"));

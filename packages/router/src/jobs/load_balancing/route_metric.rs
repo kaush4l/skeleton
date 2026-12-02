@@ -611,20 +611,13 @@ fn sharing(new: &Settings, seen: &Seen, facts: &Facts) -> Option<Step> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::concept as this_job;
     use super::*;
     use crate::concept::Concept;
     use crate::machine::Machine;
+    use crate::simulated::test_board::{adopted, Board};
     use crate::simulated::Simulated;
     use wick_core::{Impact, Proposal};
-
-    fn adopted() -> Concept {
-        let board = Simulated::new();
-        let mut concept = super::super::concept();
-        concept.probe(&|thing| board.has(thing));
-        concept.adopt(&mut |way, look| board.look(way, look));
-        concept.look(&mut |way, look| board.look(way, look));
-        concept
-    }
 
     fn propose(concept: &Concept, typed: &[(&str, &str)]) -> Proposal {
         concept.propose(&typed.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect::<Vec<_>>())
@@ -636,7 +629,7 @@ mod tests {
 
     #[test]
     fn the_board_has_one_uplink_up_and_two_cable_ports_waiting() {
-        let concept = adopted();
+        let concept = adopted(this_job());
         assert!(concept.settings().contains("\"uplinks\": []"), "the first start changes nothing");
         let page = concept.page().labels().join("\n");
         for expected in [
@@ -654,7 +647,7 @@ mod tests {
 
     #[test]
     fn listing_the_uplink_sets_its_cost_and_undo_puts_networkmanagers_default_back() {
-        let proposal = propose(&adopted(), &[("uplinks", "wlx020000000a90")]);
+        let proposal = propose(&adopted(this_job()), &[("uplinks", "wlx020000000a90")]);
         assert!(proposal.is_ready(), "{:?}", proposal.problems());
         let step = &proposal.plan().steps[0];
         assert_eq!(
@@ -670,16 +663,18 @@ mod tests {
 
     #[test]
     fn a_cable_port_that_never_had_a_cable_has_no_cost_to_set() {
-        let said: String = propose(&adopted(), &[("uplinks", "wlx020000000a90\nend0")]).problems().iter().map(|p| p.says.clone()).collect();
+        let said: String =
+            propose(&adopted(this_job()), &[("uplinks", "wlx020000000a90\nend0")]).problems().iter().map(|p| p.says.clone()).collect();
         assert!(said.contains("end0 has no NetworkManager profile yet"), "{said}");
     }
 
     #[test]
     fn the_internet_check_through_each_uplink_runs_only_when_on() {
-        let mut concept = adopted();
+        let board = Board::recorded();
+        let mut concept = board.adopted(this_job());
         let text = concept.settings().replace("\"check_uplinks\": false", "\"check_uplinks\": true");
         assert!(concept.load(&text).is_ok());
-        concept.look(&mut |way, look| Simulated::new().look(way, look));
+        board.look_again(&mut concept);
         assert!(concept.page().labels().contains(&"works"));
     }
 
@@ -751,32 +746,27 @@ mod tests {
             routes.push_str(&format!(r#",{{"dst":"default","protocol":"static","metric":50,"flags":[],"nexthops":[{{"gateway":"192.168.8.1","dev":"wlx020000000a90","weight":1,"flags":[]}},{{"gateway":"198.51.100.1","dev":"end0","weight":2,"flags":{end0_flags}}}]}}"#));
         }
         routes.push(']');
-        let answer = move |way: &WayAbout, look: &Look| match look {
-            _ if look == &Look::file(LINKDOWN) && linkdown.is_some() => linkdown.clone().unwrap_or(Answer::NoSuchFile),
-            _ if look == &nmcli::device_list() => Answer::Text(devices.into()),
-            _ if look == &ip::routes_v4() => Answer::Text(routes.clone()),
-            _ if look == &nmcli::show(nmcli::METRIC_FIELDS, "wired-uplink") => {
-                Answer::Text("ipv4.route-metric:-1\nipv6.route-metric:-1\n".into())
-            }
-            _ if look == &Look::file(wickd::HEALTH_RESULTS) => health.clone().map_or(Answer::NoSuchFile, Answer::Text),
-            _ if look == &Look::file(HASH_POLICY) && !hash_readable => Answer::Failed("Permission denied".into()),
+        let mut board = Board::recorded()
+            .answer(nmcli::device_list(), devices)
+            .answer(ip::routes_v4(), routes)
+            .answer(nmcli::show(nmcli::METRIC_FIELDS, "wired-uplink"), "ipv4.route-metric:-1\nipv6.route-metric:-1\n")
             // end0 has an address of its own from its provider (synthetic).
-            _ if look == &ip::addresses() => match Simulated::new().look(way, look) {
-                Answer::Text(text) => {
-                    let end0 = text.find(r#""ifname":"end0""#).unwrap_or(0);
-                    let empty = end0 + text[end0..].find(r#""addr_info":[]"#).unwrap_or(0);
-                    let address = r#""addr_info":[{"family":"inet","local":"198.51.100.7","prefixlen":24}]"#;
-                    Answer::Text(format!("{}{address}{}", &text[..empty], &text[empty + r#""addr_info":[]"#.len()..]))
-                }
-                other => other,
-            },
-            _ => Simulated::new().look(way, look),
-        };
-        let mut concept = super::super::concept();
-        concept.probe(&|_| true);
-        concept.adopt(&mut { answer.clone() });
-        concept.look(&mut { answer });
-        concept
+            .changing(ip::addresses(), |text| {
+                let end0 = text.find(r#""ifname":"end0""#).unwrap_or(0);
+                let empty = end0 + text[end0..].find(r#""addr_info":[]"#).unwrap_or(0);
+                let address = r#""addr_info":[{"family":"inet","local":"198.51.100.7","prefixlen":24}]"#;
+                format!("{}{address}{}", &text[..empty], &text[empty + r#""addr_info":[]"#.len()..])
+            });
+        if let Some(answer) = linkdown {
+            board = board.answer_with(Look::file(LINKDOWN), answer);
+        }
+        if let Some(text) = health {
+            board = board.file(wickd::HEALTH_RESULTS, text);
+        }
+        if !hash_readable {
+            board = board.answer_with(Look::file(HASH_POLICY), Answer::Failed("Permission denied".into()));
+        }
+        board.adopted(this_job())
     }
 
     #[test]
@@ -929,8 +919,11 @@ mod tests {
 
     #[test]
     fn sharing_needs_two_working_uplinks() {
-        let said: String =
-            propose(&adopted(), &[("uplinks", "wlx020000000a90"), ("share", "on")]).problems().iter().map(|p| p.says.clone()).collect();
+        let said: String = propose(&adopted(this_job()), &[("uplinks", "wlx020000000a90"), ("share", "on")])
+            .problems()
+            .iter()
+            .map(|p| p.says.clone())
+            .collect();
         assert!(said.contains("at least two uplinks"), "{said}");
     }
 

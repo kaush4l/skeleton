@@ -326,20 +326,13 @@ pub fn sample(check: &Check, answer: &Answer, at: &str) -> Sample {
 
 #[cfg(test)]
 mod tests {
+    use super::super::concept as this_job;
     use super::*;
     use crate::concept::Concept;
     use crate::machine::Machine;
+    use crate::simulated::test_board::{adopted, Board};
     use crate::simulated::Simulated;
     use wick_core::{Impact, Proposal};
-
-    fn adopted() -> Concept {
-        let board = Simulated::new();
-        let mut concept = super::super::concept();
-        concept.probe(&|thing| board.has(thing));
-        concept.adopt(&mut |way, look| board.look(way, look));
-        concept.look(&mut |way, look| board.look(way, look));
-        concept
-    }
 
     fn propose(concept: &Concept, typed: &[(&str, &str)]) -> Proposal {
         let typed: Vec<(String, String)> = typed.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
@@ -352,7 +345,7 @@ mod tests {
 
     #[test]
     fn arming_checks_writes_the_armed_list_and_is_high_impact() {
-        let proposal = propose(&adopted(), &[("checks", "internet ping 1.1.1.1\nwifi service hostapd@wlp3s0")]);
+        let proposal = propose(&adopted(this_job()), &[("checks", "internet ping 1.1.1.1\nwifi service hostapd@wlp3s0")]);
         assert!(proposal.is_ready(), "{:?}", proposal.problems());
         let step = &proposal.plan().steps[0];
         assert_eq!(step.commands.len(), 1);
@@ -364,13 +357,10 @@ mod tests {
 
     #[test]
     fn an_armed_list_that_matches_the_settings_needs_nothing() {
-        let board = Simulated::new();
+        let board = Board::recorded();
         let settings = Settings { checks: vec![check("internet ping 1.1.1.1")], ..Settings::default() };
         let _ = board.run(&WAY, &Command::write_file(ARMED, Armed::from_settings(&settings).text()));
-        let mut concept = super::super::concept();
-        concept.probe(&|thing| board.has(thing));
-        concept.adopt(&mut |way, look| board.look(way, look));
-        concept.look(&mut |way, look| board.look(way, look));
+        let concept = board.adopted(this_job());
         assert!(concept.settings().contains("internet ping 1.1.1.1"), "the armed list is adopted");
         assert!(propose(&concept, &[("checks", "internet ping 1.1.1.1")]).plan().is_empty());
     }
@@ -399,7 +389,7 @@ mod tests {
 
     #[test]
     fn the_simulated_board_answers_its_own_services_and_its_uplinks_router() {
-        let board = Simulated::new();
+        let board = Board::recorded();
         let at = "2026-12-01T00:35:58Z";
         for line in [
             "wifi service hostapd@wlp3s0",

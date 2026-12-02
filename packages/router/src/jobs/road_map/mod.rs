@@ -607,7 +607,7 @@ mod tests {
 
     #[test]
     fn its_numbers_come_from_the_recorded_board() {
-        let on_board = crate::simulated::on_the_board(concept());
+        let on_board = crate::simulated::test_board::on_the_board(concept());
         assert!(matches!(on_board("roads"), Some(Reading::Count(n)) if n > 5));
         assert!(matches!(on_board("roads_out"), Some(Reading::Count(n)) if n >= 1));
         assert!(matches!(on_board("road_maps"), Some(Reading::Count(n)) if n >= 2), "main and local at least");

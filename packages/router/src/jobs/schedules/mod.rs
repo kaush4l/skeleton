@@ -747,7 +747,7 @@ mod tests {
 
     #[test]
     fn its_numbers_come_from_the_recorded_board() {
-        let on_board = crate::simulated::on_the_board(concept());
+        let on_board = crate::simulated::test_board::on_the_board(concept());
         assert_eq!(on_board("lines_armed"), Some(Reading::Count(0)));
         assert!(matches!(on_board("clock_for_schedules"), Some(Reading::State { .. })), "{:?}", on_board("clock_for_schedules"));
     }

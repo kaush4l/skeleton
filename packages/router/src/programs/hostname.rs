@@ -22,6 +22,11 @@ pub fn look() -> Look {
     Look::file(FILE)
 }
 
+/// What the board printed for this file, by the look that asks: the
+/// simulated machine answers with these (`simulated.rs` gathers every
+/// program's through [`super::RECORDINGS`]).
+pub const RECORDED: &[super::Recorded] = &[super::Recorded { asks: look, said: include_str!("../../fixtures/board/hostname.txt") }];
+
 /// The router's own names, lower case, from the file's text (none when it
 /// could not be read).
 pub fn router_names(text: Option<&str>) -> Vec<String> {

@@ -1045,21 +1045,24 @@ fn wildcard_step(names: usize, wanted: bool, recipe: &str, counting: bool, facts
 mod tests {
     use super::super::build::tests::Memory;
     use super::super::build::Files;
+    use super::super::concept as this_job;
     use super::*;
     use crate::concept::Concept;
     use crate::machine::Machine;
-    use crate::simulated::Simulated;
+    use crate::simulated::test_board::{adopted, Board};
+
     use wick_core::{Impact, Proposal};
 
     #[test]
     fn an_unreadable_blocklist_file_is_not_known_never_off_and_nothing_is_planned() {
+        let recorded = Board::recorded();
         let board = |way: &WayAbout, look: &Look| {
             if summary_asks(look).is_some() {
                 return Answer::Text("built exact unreadable Permission denied\nbuilt exact6 none\nbuilt wildcard none\nkept 0\n".into());
             }
-            Simulated::new().look(way, look)
+            recorded.look(way, look)
         };
-        let mut concept = super::super::concept();
+        let mut concept = this_job();
         concept.probe(&|_| true);
         concept.adopt(&mut { board });
         concept.look(&mut { board });
@@ -1091,20 +1094,26 @@ mod tests {
     /// The board as recorded, with these files on it: the summary look is
     /// what `wickd blocklist-summary` would say of them.
     fn board(files: &Memory) -> Concept {
-        board_over(files, &|way, look| Simulated::new().look(way, look))
+        board_over(files, &Board::recorded())
     }
 
-    fn board_over(files: &Memory, base: &dyn Fn(&WayAbout, &Look) -> Answer) -> Concept {
-        let answer = |way: &WayAbout, look: &Look| match look {
-            _ if summary_asks(look).is_some() => Answer::Text(build::summary(files, &summary_asks(look).unwrap_or_default())),
-            Look::File { path } => files.get(path).map_or_else(|| base(way, look), Answer::Text),
-            _ => base(way, look),
-        };
-        let mut concept = super::super::concept();
-        concept.probe(&|_| true);
-        concept.adopt(&mut { answer });
-        concept.look(&mut { answer });
+    /// The job on `base`, with these files on it: the summary look is what
+    /// `wickd blocklist-summary` would say of them as they are now.
+    fn board_over(files: &Memory, base: &Board) -> Concept {
+        let mut concept = this_job();
+        concept.probe(&|thing| base.has(thing));
+        concept.adopt(&mut |way, look| over(files, base, way, look));
+        board_over_into(&mut concept, files, base);
         concept
+    }
+
+    /// The answer of [`board_over`]: the files first, then `base`.
+    fn over(files: &Memory, base: &Board, way: &WayAbout, look: &Look) -> Answer {
+        match look {
+            _ if summary_asks(look).is_some() => Answer::Text(build::summary(files, &summary_asks(look).unwrap_or_default())),
+            Look::File { path } => files.get(path).map_or_else(|| base.look(way, look), Answer::Text),
+            _ => base.look(way, look),
+        }
     }
 
     /// Run a plan on the files, the way the root helper would: files written
@@ -1133,15 +1142,6 @@ mod tests {
         board(files)
     }
 
-    fn adopted() -> Concept {
-        let board = Simulated::new();
-        let mut concept = super::super::concept();
-        concept.probe(&|thing| board.has(thing));
-        concept.adopt(&mut |way, look| board.look(way, look));
-        concept.look(&mut |way, look| board.look(way, look));
-        concept
-    }
-
     fn propose(concept: &Concept, typed: &[(&str, &str)]) -> Proposal {
         let typed: Vec<(String, String)> = typed.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
         concept.propose(&typed)
@@ -1149,7 +1149,7 @@ mod tests {
 
     #[test]
     fn nothing_is_on_by_default() {
-        let concept = adopted();
+        let concept = adopted(this_job());
         assert!(concept.settings().contains("\"lists\": []"));
         assert!(concept.page().labels().join("\n").contains("off: no list is in use"));
         assert!(propose(&concept, &[]).plan().is_empty());
@@ -1157,7 +1157,7 @@ mod tests {
 
     #[test]
     fn choosing_a_list_first_fetches_it_with_fixed_options_at_low_impact() {
-        let proposal = propose(&adopted(), &[("list_stevenblack", "on")]);
+        let proposal = propose(&adopted(this_job()), &[("list_stevenblack", "on")]);
         assert!(proposal.is_ready(), "{:?}", proposal.problems());
         let step = &proposal.plan().steps[0];
         assert_eq!(
@@ -1167,7 +1167,7 @@ mod tests {
         assert_eq!(step.undo[0].shown(), "remove /var/lib/wick-blocklist/stevenblack.download");
         assert_eq!(proposal.plan().steps.len(), 1, "the list is used with the next Apply, once it was read and checked");
         assert_eq!(step.impact(), Impact::Low, "the fetch itself");
-        let small = propose(&adopted(), &[("list_oisd_small", "on")]);
+        let small = propose(&adopted(this_job()), &[("list_oisd_small", "on")]);
         assert!(small.is_ready() && small.impact() == Impact::Low, "a list that fits the default is low impact: {:?}", small.problems());
     }
 
@@ -1183,7 +1183,7 @@ mod tests {
         let added = propose(&concept, &[("own_lists", ADDRESS)]);
         assert_eq!(added.impact(), Impact::High, "the router fetches from a site someone named: the owner's word");
         assert!(concept.load(added.settings()).is_ok(), "{:?}", added.problems());
-        board_over_into(&mut concept, &files, &|way, look| resolved(way, look, SITE));
+        board_over_into(&mut concept, &files, &resolver(SITE));
         let fetch = propose(&concept, &[]);
         assert!(fetch.is_ready(), "{:?}", fetch.problems());
         let id = OwnList::parse(ADDRESS).map(|l| l.id()).unwrap_or_default();
@@ -1191,7 +1191,7 @@ mod tests {
         let curl = fetch.plan().steps[0].commands[0].shown();
         assert!(curl.starts_with("curl --disable --proto =https") && curl.ends_with(&format!("--output {download} {ADDRESS}")), "{curl}");
         files.0.borrow_mut().insert(download.clone(), "# mine\n0.0.0.0 ads.mine.example\nplain.mine.example\nlists.example.org\n".into());
-        board_over_into(&mut concept, &files, &|way, look| Simulated::new().look(way, look));
+        board_over_into(&mut concept, &files, &Board::recorded());
         assert!(concept.page().labels().join("\n").contains("3 names, 0 lines refused"), "the page shows your list's download");
         let use_it = propose(&concept, &[]);
         assert!(use_it.is_ready(), "{:?}", use_it.problems());
@@ -1206,15 +1206,17 @@ mod tests {
 
     /// The recorded board, whose resolver answers each name with these
     /// addresses (synthetic).
-    fn resolving(files: &Memory, answers: &'static [(&'static str, &'static str)]) -> Concept {
-        board_over(files, &|way, look| resolved(way, look, answers))
+    fn resolving(files: &Memory, answers: &[(&str, &str)]) -> Concept {
+        board_over(files, &resolver(answers))
     }
 
-    fn resolved(way: &WayAbout, look: &Look, answers: &[(&str, &str)]) -> Answer {
-        match answers.iter().find(|(name, _)| *look == crate::programs::resolvectl::query(name)) {
-            Some((name, address)) => Answer::Text(format!("{name}: {address}                      -- link: wlx020000000a90\n")),
-            None => Simulated::new().look(way, look),
-        }
+    fn resolver(answers: &[(&str, &str)]) -> Board {
+        answers.iter().fold(Board::recorded(), |board, (name, address)| {
+            board.answer(
+                crate::programs::resolvectl::query(name),
+                format!("{name}: {address}                      -- link: wlx020000000a90\n"),
+            )
+        })
     }
 
     /// Round-5 SEC-15: a list of your own is fetched only from the public
@@ -1235,7 +1237,7 @@ mod tests {
         assert!(first.is_ready() && first.plan().is_empty(), "the name is looked up before anything is fetched: {:?}", first.plan());
         let mut concept = resolving(&files, ANSWERS);
         assert!(concept.load(first.settings()).is_ok());
-        board_over_into(&mut concept, &files, &|way, look| resolved(way, look, ANSWERS));
+        board_over_into(&mut concept, &files, &resolver(ANSWERS));
         let fetch = propose(&concept, &[]);
         assert!(fetch.is_ready(), "{:?}", fetch.problems());
         let curl = fetch.plan().steps[0].commands[0].shown();
@@ -1245,7 +1247,7 @@ mod tests {
             let mut concept = resolving(&files, ANSWERS);
             let saved = propose(&concept, &[("own_lists", &address)]);
             assert!(concept.load(saved.settings()).is_ok(), "{:?}", saved.problems());
-            board_over_into(&mut concept, &files, &|way, look| resolved(way, look, ANSWERS));
+            board_over_into(&mut concept, &files, &resolver(ANSWERS));
             let refused = propose(&concept, &[]);
             let at_field = refused.problems().iter().any(|p| p.setting.as_deref() == Some("own_lists") && p.says.contains(name));
             assert!(at_field && !refused.is_ready(), "{name}: {:?}", refused.problems());
@@ -1263,7 +1265,7 @@ mod tests {
             let mut concept = resolving(&files, ANSWERS);
             let saved = propose(&concept, &[("own_lists", address)]);
             assert!(concept.load(saved.settings()).is_ok(), "{:?}", saved.problems());
-            board_over_into(&mut concept, &files, &|way, look| resolved(way, look, ANSWERS));
+            board_over_into(&mut concept, &files, &resolver(ANSWERS));
             concept
         };
         let modem = propose(&looked("https://modem.example.net/x"), &[]);
@@ -1289,7 +1291,7 @@ mod tests {
             "-https://lists.example.org/ads.txt",
             "file:///etc/shadow",
         ] {
-            let proposal = propose(&adopted(), &[("own_lists", bad)]);
+            let proposal = propose(&adopted(this_job()), &[("own_lists", bad)]);
             assert!(proposal.problems().iter().any(|p| p.setting.as_deref() == Some("own_lists")), "{bad}: {:?}", proposal.problems());
         }
         let long = format!("https://lists.example.org/{}", "a".repeat(300));
@@ -1302,12 +1304,13 @@ mod tests {
     fn no_list_text_is_in_a_look_or_a_plan() {
         let big: String = (0..100_000).map(|i| format!("0.0.0.0 n{i}.example.com\n")).collect();
         let files = files(&[(SB, &big)]);
+        let board = Board::recorded();
         let answer = |way: &WayAbout, look: &Look| match look {
             _ if summary_asks(look).is_some() => Answer::Text(build::summary(&files, &[])),
-            Look::File { path } => files.get(path).map_or_else(|| Simulated::new().look(way, look), Answer::Text),
-            _ => Simulated::new().look(way, look),
+            Look::File { path } => files.get(path).map_or_else(|| board.look(way, look), Answer::Text),
+            _ => board.look(way, look),
         };
-        let mut concept = super::super::concept();
+        let mut concept = this_job();
         concept.probe(&|_| true);
         concept.adopt(&mut { answer });
         let kept = concept.look(&mut { answer });
@@ -1415,7 +1418,7 @@ mod tests {
     fn a_wildcard_change_restarts_the_guest_network_too() {
         let files = Memory::with(&[(OISD_DL, OISD)]);
         files.0.borrow_mut().insert(dnsmasq::DROP_IN.to_string(), dnsmasq::drop_in());
-        let concept = board_over(&files, &dnsmasq::with_guest_network);
+        let concept = board_over(&files, &Board::recorded().with_guest_network());
         let proposal = propose(&concept, &[("list_oisd_small", "on")]);
         let step = &proposal.plan().steps[0];
         let restarts: Vec<String> = step.commands[2..].iter().map(Command::shown).collect();
@@ -1505,7 +1508,7 @@ mod tests {
     #[test]
     fn every_catalogue_lists_download_is_declared_word_for_word() {
         for list in CATALOGUE {
-            let proposal = propose(&adopted(), &[(list.key, "on")]);
+            let proposal = propose(&adopted(this_job()), &[(list.key, "on")]);
             assert!(proposal.is_ready(), "{}: {:?}", list.id, proposal.problems());
             let shown = proposal.plan().steps[0].commands[0].shown();
             assert!(shown.ends_with(&format!("--output {} {}", list.download, list.url)), "{shown}");
@@ -1534,7 +1537,7 @@ mod tests {
     #[test]
     fn with_the_defaults_every_offered_list_alone_is_fetched_and_then_used() {
         for list in CATALOGUE {
-            let fetch = propose(&adopted(), &[(list.key, "on")]);
+            let fetch = propose(&adopted(this_job()), &[(list.key, "on")]);
             assert!(fetch.is_ready(), "{}: {:?}", list.id, fetch.problems());
             let download = usual_download(list);
             let files = files(&[(list.download, &download)]);
@@ -1586,12 +1589,7 @@ mod tests {
         let names = ["ads.example.org".to_string(), "tracker.example".to_string()];
         let files = files(&[(WILDCARD_FILE, &build::wildcard_text(&names, true, "from recipe 0000000000000000"))]);
         let today = crate::programs::fixture("journalctl-dnsmasq-today.txt");
-        let base = move |way: &WayAbout, look: &Look| {
-            if look == &dnsmasq_log::today(20_000) {
-                return Answer::Text(today.clone());
-            }
-            Simulated::new().look(way, look)
-        };
+        let base = Board::recorded().answer(dnsmasq_log::today(20_000), today);
         let mut concept = board_over(&files, &base);
         let on = propose(&concept, &[("count_turned_away", "on"), ("top_names", if top { "on" } else { "off" })]);
         let loaded = concept.load(on.settings());
@@ -1601,13 +1599,8 @@ mod tests {
     }
 
     /// Look again at the board with these files.
-    fn board_over_into(concept: &mut Concept, files: &Memory, base: &dyn Fn(&WayAbout, &Look) -> Answer) {
-        let answer = |way: &WayAbout, look: &Look| match look {
-            _ if summary_asks(look).is_some() => Answer::Text(build::summary(files, &summary_asks(look).unwrap_or_default())),
-            Look::File { path } => files.get(path).map_or_else(|| base(way, look), Answer::Text),
-            _ => base(way, look),
-        };
-        concept.look(&mut { answer });
+    fn board_over_into(concept: &mut Concept, files: &Memory, base: &Board) {
+        concept.look(&mut |way, look| over(files, base, way, look));
     }
 
     #[test]
@@ -1631,13 +1624,14 @@ mod tests {
         apply(&proposal, &files);
         let written = files.get(WILDCARD_FILE).unwrap_or_default();
         assert!(written.contains("\nlog-queries\n"), "{written}");
-        let today = adopted().metrics().into_iter().find(|m| m.id == "turned_away_today").map(|m| m.reading.text()).unwrap_or_default();
+        let today =
+            adopted(this_job()).metrics().into_iter().find(|m| m.id == "turned_away_today").map(|m| m.reading.text()).unwrap_or_default();
         assert!(today.starts_with("not known: counting is off"), "the count is never a zero while off: {today}");
     }
 
     #[test]
     fn an_exempt_device_skips_the_blocklist_through_this_jobs_own_table() {
-        let proposal = propose(&adopted(), &[("exempt", "02:00:00:00:00:0d"), ("exempt_server", "9.9.9.9")]);
+        let proposal = propose(&adopted(this_job()), &[("exempt", "02:00:00:00:00:0d"), ("exempt_server", "9.9.9.9")]);
         assert!(proposal.is_ready(), "{:?}", proposal.problems());
         let steps = &proposal.plan().steps;
         let shown: Vec<String> = steps.iter().flat_map(|s| s.commands.iter().map(Command::shown)).collect();
@@ -1656,18 +1650,8 @@ mod tests {
     /// The recorded board with this job's table file as given (and the
     /// running rules saying the table is loaded from it).
     fn with_table_file(file: String) -> Concept {
-        let board = Simulated::new();
         let ruleset = serde_json::json!({ "nftables": [ { "table": { "family": "inet", "name": "wick_blocklist" } } ] }).to_string();
-        let answer = |way: &WayAbout, look: &Look| match look {
-            Look::File { path } if path == EXEMPT_TABLE.file => Answer::Text(file.clone()),
-            _ if look == &nft::ruleset() => Answer::Text(ruleset.clone()),
-            _ => board.look(way, look),
-        };
-        let mut concept = super::super::concept();
-        concept.probe(&|thing| board.has(thing));
-        concept.adopt(&mut { answer });
-        concept.look(&mut { answer });
-        concept
+        Board::recorded().file(EXEMPT_TABLE.file, file).answer(nft::ruleset(), ruleset).adopted(this_job())
     }
 
     /// Round-4 F-32: a pause sends every device's questions on to the
@@ -1676,7 +1660,7 @@ mod tests {
     #[test]
     fn a_pause_ends_by_itself_at_its_time_and_block_again_now_ends_it_sooner() {
         let now = stat::seconds_since_1970("2026-12-01T00:35:58Z").unwrap_or_default();
-        let paused = propose(&adopted(), &[("exempt_server", "9.9.9.9"), ("pause", "5")]);
+        let paused = propose(&adopted(this_job()), &[("exempt_server", "9.9.9.9"), ("pause", "5")]);
         assert!(paused.is_ready(), "{:?}", paused.problems());
         assert_eq!(paused.impact(), Impact::High, "an agent's pause waits for the owner");
         let shown: Vec<String> = paused.plan().steps.iter().flat_map(|s| s.commands.iter().map(Command::shown)).collect();
@@ -1707,7 +1691,7 @@ mod tests {
 
     #[test]
     fn a_pause_needs_a_server_to_send_the_questions_to() {
-        let proposal = propose(&adopted(), &[("pause", "30")]);
+        let proposal = propose(&adopted(this_job()), &[("pause", "30")]);
         assert!(proposal.problems().iter().any(|p| p.setting.as_deref() == Some("pause")), "{:?}", proposal.problems());
     }
 
@@ -1725,30 +1709,27 @@ mod tests {
         let file = shown.iter().find(|c| c.starts_with("write /etc/wick/nftables/wick_blocklist.nft")).cloned().unwrap_or_default();
         assert!(file.contains("meta nfproto ipv6 udp dport 53 fib daddr type local dnat ip6 to 2620:fe::fe"), "{file}");
         assert!(file.contains("meta nfproto ipv6 tcp dport 53 fib daddr type local dnat ip6 to 2620:fe::fe"), "{file}");
-        let four = propose(&adopted(), &[("exempt", "02:00:00:00:00:0d"), ("exempt_server", "9.9.9.9")]);
+        let four = propose(&adopted(this_job()), &[("exempt", "02:00:00:00:00:0d"), ("exempt_server", "9.9.9.9")]);
         let notices: Vec<&str> = four.plan().steps.iter().filter_map(|s| s.notice.as_deref()).collect();
         assert!(notices.iter().any(|n| n.contains("over IPv6 still get the lists")), "{notices:?}");
-        let bad = propose(&adopted(), &[("exempt", "02:00:00:00:00:0d"), ("exempt_server", "9.9.9.9"), ("exempt_server_ipv6", "fe80::1")]);
+        let bad = propose(
+            &adopted(this_job()),
+            &[("exempt", "02:00:00:00:00:0d"), ("exempt_server", "9.9.9.9"), ("exempt_server_ipv6", "fe80::1")],
+        );
         assert!(bad.problems().iter().any(|p| p.setting.as_deref() == Some("exempt_server_ipv6")), "{:?}", bad.problems());
     }
 
     /// The recorded board, with this address on the home bridge too (/64).
     fn home_ipv6(address: &str) -> Concept {
         let added = address.to_string();
-        let base = move |way: &WayAbout, look: &Look| {
-            let answer = Simulated::new().look(way, look);
-            match (look == &ip::addresses(), &answer) {
-                (true, Answer::Text(text)) => {
-                    let mut interfaces: serde_json::Value = serde_json::from_str(text).unwrap_or_default();
-                    for interface in interfaces.as_array_mut().into_iter().flatten().filter(|i| i["ifname"] == "br-wick") {
-                        let ours = serde_json::json!({ "family": "inet6", "local": added, "prefixlen": 64, "scope": "global" });
-                        interface["addr_info"].as_array_mut().into_iter().for_each(|a| a.push(ours.clone()));
-                    }
-                    Answer::Text(interfaces.to_string())
-                }
-                _ => answer,
+        let base = Board::recorded().changing(ip::addresses(), move |text| {
+            let mut interfaces: serde_json::Value = serde_json::from_str(text).unwrap_or_default();
+            for interface in interfaces.as_array_mut().into_iter().flatten().filter(|i| i["ifname"] == "br-wick") {
+                let ours = serde_json::json!({ "family": "inet6", "local": added, "prefixlen": 64, "scope": "global" });
+                interface["addr_info"].as_array_mut().into_iter().for_each(|a| a.push(ours.clone()));
             }
-        };
+            interfaces.to_string()
+        });
         board_over(&files(&[]), &base)
     }
 
@@ -1758,7 +1739,7 @@ mod tests {
     #[test]
     fn an_ipv6_exempt_server_needs_addresses_from_the_provider() {
         let typed = [("exempt", "02:00:00:00:00:0d"), ("exempt_server", "9.9.9.9"), ("exempt_server_ipv6", "2620:fe::fe")];
-        for concept in [adopted(), home_ipv6("fd4a:7f13:c290::1")] {
+        for concept in [adopted(this_job()), home_ipv6("fd4a:7f13:c290::1")] {
             let refused = propose(&concept, &typed);
             let at_field =
                 refused.problems().iter().any(|p| p.setting.as_deref() == Some("exempt_server_ipv6") && p.says.contains("private"));
@@ -1774,11 +1755,11 @@ mod tests {
     /// from its own address, and the device drops that answer.
     #[test]
     fn an_exempt_name_server_at_home_is_refused() {
-        let proposal = propose(&adopted(), &[("exempt", "02:00:00:00:00:0d"), ("exempt_server", "10.77.0.5")]);
+        let proposal = propose(&adopted(this_job()), &[("exempt", "02:00:00:00:00:0d"), ("exempt_server", "10.77.0.5")]);
         let at_field =
             proposal.problems().iter().any(|p| p.setting.as_deref() == Some("exempt_server") && p.says.contains("on a home network"));
         assert!(at_field && !proposal.is_ready(), "{:?}", proposal.problems());
-        let outside = propose(&adopted(), &[("exempt", "02:00:00:00:00:0d"), ("exempt_server", "10.78.0.5")]);
+        let outside = propose(&adopted(this_job()), &[("exempt", "02:00:00:00:00:0d"), ("exempt_server", "10.78.0.5")]);
         assert!(outside.is_ready(), "{:?}", outside.problems());
     }
 
@@ -1813,7 +1794,7 @@ mod tests {
         ]});
         let ruleset = nft::parse_ruleset(&json.to_string()).unwrap_or_default();
         assert_eq!(gatekeeper_shields(&ruleset), ["preset smb-stays-home", "address list spamhaus-drop"]);
-        let page = adopted().page().labels().join("\n");
+        let page = adopted(this_job()).page().labels().join("\n");
         assert!(page.contains("forced DNS off") && page.contains("none running"), "{page}");
         assert!(page.contains("DNS over HTTPS travels on door 443"), "the DoH limit is said plainly: {page}");
     }
@@ -1894,13 +1875,12 @@ mod tests {
         // and wickd receives only these lines (round-4 S-1).
         let said = build::summary(&Memory::with(&texts.iter().map(|(p, t)| (*p, t.as_str())).collect::<Vec<_>>()), &[]);
         let before = rss_kib();
-        let board = Simulated::new();
+        let board = Board::recorded().file(dnsmasq::DROP_IN, dnsmasq::drop_in());
         let answer = |way: &WayAbout, look: &Look| match look {
             _ if summary_asks(look).is_some() => Answer::Text(said.clone()),
-            Look::File { path } if path == dnsmasq::DROP_IN => Answer::Text(dnsmasq::drop_in()),
             _ => board.look(way, look),
         };
-        let mut concept = super::super::concept();
+        let mut concept = this_job();
         concept.probe(&|_| true);
         concept.adopt(&mut { answer });
         let typed: Vec<(String, String)> = ids

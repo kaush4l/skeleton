@@ -253,23 +253,15 @@ pub fn connections(addresses: &str, answers: &Answers) -> Option<Connections> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::concept as this_job;
     use super::*;
     use crate::concept::Concept;
     use crate::machine::Machine;
-    use crate::simulated::Simulated;
-
-    fn adopted() -> Concept {
-        let board = Simulated::new();
-        let mut concept = super::super::concept();
-        concept.probe(&|thing| board.has(thing));
-        concept.adopt(&mut |way, look| board.look(way, look));
-        concept.look(&mut |way, look| board.look(way, look));
-        concept
-    }
+    use crate::simulated::test_board::{adopted, Board};
 
     #[test]
     fn the_board_shows_ssh_answering_on_the_uplink_and_who_blocks_it() {
-        let text = adopted().page().labels().join("\n");
+        let text = adopted(this_job()).page().labels().join("\n");
         assert!(text.contains("reachable from the uplink"));
         assert!(text.contains("wlx020000000a90"));
         assert!(text.contains("the gatekeeper's work"));
@@ -277,7 +269,7 @@ mod tests {
 
     #[test]
     fn the_board_shows_where_the_admin_pages_may_answer() {
-        let text = adopted().page().labels().join("\n");
+        let text = adopted(this_job()).page().labels().join("\n");
         assert!(text.contains("the home network (br-wick)"));
         assert!(text.contains("Tailscale's private tunnel (tailscale0)"));
         assert!(text.contains("holds the road to the internet (the uplink)"));
@@ -287,16 +279,11 @@ mod tests {
     fn only_listen_and_home_interfaces_are_kept_from_wickd_json() {
         // Synthetic: a wickd.json with hashes in it, put on the simulated
         // board for this test.
-        let board = Simulated::new();
         let json = r#"{"listen":["10.77.0.1:8088"],"home_interfaces":["br-wick","br-guest"],"admin_password_hash":"$argon2id$v=19$m=19456,t=2,p=1$c2FsdA$aGFzaA"}"#;
-        let answer = |way: &WayAbout, look: &Look| match look {
-            Look::File { path } if path == WICKD_JSON => Answer::Text(json.into()),
-            _ => board.look(way, look),
-        };
-        let mut concept = super::super::concept();
+        let board = Board::recorded().file(WICKD_JSON, json);
+        let mut concept = this_job();
         concept.probe(&|thing| board.has(thing));
-        let mut answer = answer;
-        concept.look(&mut answer);
+        board.look_again(&mut concept);
         let text = concept.page().labels().join("\n");
         assert!(text.contains("br-wick, br-guest") && text.contains("10.77.0.1:8088"));
         assert!(!text.contains("argon2"), "a hash is never shown");
@@ -312,20 +299,10 @@ mod tests {
     /// machine; these say openssh-server is installed and an account
     /// `ubuntu` exists.
     fn with_ssh() -> Concept {
-        let board = Simulated::new();
-        let answer = |way: &WayAbout, look: &Look| match look {
-            Look::File { path } if path == sshd::MAIN_CONFIG => Answer::Text("Include /etc/ssh/sshd_config.d/*.conf\n".into()),
-            Look::File { path } if path == sshd::PASSWD => {
-                Answer::Text("root:x:0:0::/root:/bin/bash\nubuntu:x:1000:1000::/home/ubuntu:/bin/bash\n".into())
-            }
-            _ => board.look(way, look),
-        };
-        let mut concept = super::super::concept();
-        concept.probe(&|thing| board.has(thing));
-        let mut answer = answer;
-        concept.adopt(&mut answer);
-        concept.look(&mut answer);
-        concept
+        Board::recorded()
+            .file(sshd::MAIN_CONFIG, "Include /etc/ssh/sshd_config.d/*.conf\n")
+            .file(sshd::PASSWD, "root:x:0:0::/root:/bin/bash\nubuntu:x:1000:1000::/home/ubuntu:/bin/bash\n")
+            .adopted(this_job())
     }
 
     #[test]
@@ -391,14 +368,14 @@ mod tests {
 
     #[test]
     fn the_https_card_says_https_is_on() {
-        let text = adopted().page().labels().join("\n");
+        let text = adopted(this_job()).page().labels().join("\n");
         assert!(text.contains("Every listener that is not loopback speaks HTTPS only"), "{text}");
         assert!(!text.contains("Not built yet (architecture O8)"));
     }
 
     #[test]
     fn changing_the_parameter_runs_nothing() {
-        let proposal = adopted().propose(&[("most_listeners_shown".to_string(), "16".to_string())]);
+        let proposal = adopted(this_job()).propose(&[("most_listeners_shown".to_string(), "16".to_string())]);
         assert!(proposal.is_ready() && proposal.plan().is_empty());
     }
 }

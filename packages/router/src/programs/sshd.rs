@@ -79,6 +79,25 @@ pub fn passwd() -> Look {
     Look::file(PASSWD)
 }
 
+/// The board's files, for the simulated machine (`simulated.rs` gathers
+/// every program's through [`super::RECORDINGS`]).
+pub const RECORDED: &[super::Recorded] = &[
+    // Synthetic (round-4 LN-5): sshd listens on port 22 in the recorded
+    // `ss` answer, so openssh-server is installed; its main file was not
+    // recorded. Ubuntu 24.04's, cut to the include line wick relies on.
+    super::Recorded {
+        asks: main_config,
+        said: "# synthetic: Ubuntu 24.04's /etc/ssh/sshd_config, cut to the include line\nInclude /etc/ssh/sshd_config.d/*.conf\n",
+    },
+    // Synthetic: the accounts of an Ubuntu 24.04 install, cut to root and
+    // the first user (`ubuntu`, as its images name it), so the lab can plan
+    // SSH keys. Not the board's.
+    super::Recorded {
+        asks: passwd,
+        said: "# synthetic: an Ubuntu 24.04 account list, cut to root and the first user\nroot:x:0:0:root:/root:/bin/bash\nubuntu:x:1000:1000:Ubuntu:/home/ubuntu:/bin/bash\n",
+    },
+];
+
 pub fn test() -> Command {
     Command::program("sshd", &["-t"])
 }

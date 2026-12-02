@@ -247,20 +247,12 @@ fn devices(ruleset: &Ruleset, neighbours: &[ip::Neighbour]) -> Vec<DeviceUse> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::concept as this_job;
     use super::*;
     use crate::concept::Concept;
-    use crate::machine::Machine;
-    use crate::simulated::Simulated;
-    use wick_core::{Answer, Command, Impact, Proposal};
+    use crate::simulated::test_board::{adopted, Board};
 
-    fn adopted() -> Concept {
-        let board = Simulated::new();
-        let mut concept = super::super::concept();
-        concept.probe(&|thing| board.has(thing));
-        concept.adopt(&mut |way, look| board.look(way, look));
-        concept.look(&mut |way, look| board.look(way, look));
-        concept
-    }
+    use wick_core::{Command, Impact, Proposal};
 
     fn propose(concept: &Concept, typed: &[(&str, &str)]) -> Proposal {
         let typed: Vec<(String, String)> = typed.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
@@ -269,7 +261,7 @@ mod tests {
 
     #[test]
     fn the_board_adopts_this_way_counting_links_only() {
-        let concept = adopted();
+        let concept = adopted(this_job());
         assert_eq!(concept.way().map(|w| w.id), Some("nft-counters"));
         let settings = concept.settings();
         assert!(settings.contains("\"count_devices\": false") && settings.contains("\"br-wick\""), "{settings}");
@@ -277,7 +269,7 @@ mod tests {
 
     #[test]
     fn counting_devices_loads_four_counting_sets_and_one_chain() {
-        let proposal = propose(&adopted(), &[("count_devices", "on")]);
+        let proposal = propose(&adopted(this_job()), &[("count_devices", "on")]);
         assert!(proposal.is_ready(), "{:?}", proposal.problems());
         let text = proposal.plan().steps[0].commands[0].shown();
         assert!(text.contains("set sent4 {\n\t\ttype ipv4_addr; size 1024; flags dynamic;"));
@@ -293,7 +285,7 @@ mod tests {
     /// IPv4 addresses, few and lasting, are kept.
     #[test]
     fn a_silent_ipv6_address_is_forgotten_so_the_sets_never_fill_with_old_ones() {
-        let text = propose(&adopted(), &[("count_devices", "on")]).plan().steps[0].commands[0].shown();
+        let text = propose(&adopted(this_job()), &[("count_devices", "on")]).plan().steps[0].commands[0].shown();
         for name in ["sent6", "got6"] {
             assert!(
                 text.contains(&format!("set {name} {{\n\t\ttype ipv6_addr; size 1024; flags dynamic, timeout; timeout 24h;")),
@@ -301,7 +293,7 @@ mod tests {
             );
         }
         assert!(text.contains("set got4 {\n\t\ttype ipv4_addr; size 1024; flags dynamic;\n"), "{text}");
-        let sooner = propose(&adopted(), &[("count_devices", "on"), ("ipv6_forgotten_after_hours", "6")]);
+        let sooner = propose(&adopted(this_job()), &[("count_devices", "on"), ("ipv6_forgotten_after_hours", "6")]);
         assert!(sooner.plan().steps[0].commands[0].shown().contains("timeout 6h;"));
     }
 
@@ -317,15 +309,16 @@ mod tests {
 
     #[test]
     fn nothing_changed_means_nothing_to_run() {
-        assert!(propose(&adopted(), &[("count_devices", "off")]).plan().is_empty());
+        assert!(propose(&adopted(this_job()), &[("count_devices", "off")]).plan().is_empty());
     }
 
     #[test]
     fn counts_are_joined_by_hardware_address_and_shown() {
-        let file = propose(&adopted(), &[("count_devices", "on")]).plan().steps.iter().flat_map(|s| &s.commands).find_map(|c| match c {
-            Command::WriteFile { path, content, .. } if path == TABLE.file => Some(content.clone()),
-            _ => None,
-        });
+        let file =
+            propose(&adopted(this_job()), &[("count_devices", "on")]).plan().steps.iter().flat_map(|s| &s.commands).find_map(|c| match c {
+                Command::WriteFile { path, content, .. } if path == TABLE.file => Some(content.clone()),
+                _ => None,
+            });
         let file = file.unwrap_or_default();
         // Synthetic: the counting table as nft would list it after the
         // phone (10.77.0.203, and one IPv6 address of an unknown device)
@@ -342,20 +335,7 @@ mod tests {
             {{"set": {{"family": "inet", "table": "wick_usage", "name": "got4", "type": "ipv4_addr", "elem": [{{"elem": {{"val": "10.77.0.203", "counter": {{"packets": 4000, "bytes": 52000000}}}}}}]}}}},
             {{"set": {{"family": "inet", "table": "wick_usage", "name": "got6", "type": "ipv6_addr", "elem": [{{"elem": {{"val": "fd00::99", "counter": {{"packets": 3, "bytes": 300}}}}}}]}}}}{rules}]}}"#
         );
-        let board = Simulated::new();
-        let answer = |way: &WayAbout, look: &Look| {
-            if look == &nft::ruleset() {
-                Answer::Text(listing.clone())
-            } else if look == &Look::file(TABLE.file) {
-                Answer::Text(file.clone())
-            } else {
-                board.look(way, look)
-            }
-        };
-        let mut concept = super::super::concept();
-        concept.probe(&|thing| board.has(thing));
-        concept.adopt(&mut { answer });
-        concept.look(&mut { answer });
+        let concept = Board::recorded().answer(nft::ruleset(), listing).file(TABLE.file, file).adopted(this_job());
         assert!(concept.settings().contains("\"count_devices\": true"), "a loaded table is adopted as counting");
         let text = concept.page().labels().join("\n");
         assert!(text.contains("02:00:00:00:00:0d") && text.contains("52.0 MB") && text.contains("1.2 MB"), "{text}");
@@ -377,11 +357,11 @@ mod tests {
     /// the move is refused with what to do.
     #[test]
     fn the_connection_counters_hand_over_to_the_per_device_counters_with_count_each_device_on() {
-        let board = Simulated::new();
-        let mut concept = adopted();
+        let board = Board::recorded();
+        let mut concept = board.adopted(this_job());
         let kept = concept.settings().replace("\"way\": \"nft-counters\"", "\"way\": \"link-counters\"");
         assert!(concept.load(&kept).is_ok(), "{kept}");
-        concept.look(&mut |way, look| board.look(way, look));
+        board.look_again(&mut concept);
         assert_eq!(concept.way().map(|w| w.id), Some("link-counters"));
         let moved = propose(&concept, &[("way", "nft-counters"), ("count_devices", "on")]);
         assert!(moved.is_ready(), "{:?}", moved.problems());

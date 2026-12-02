@@ -196,6 +196,8 @@ pub fn inside_bridges(home: &str, others: &[OtherNetwork]) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::machine::Machine;
+    use crate::simulated::test_board::Board;
 
     /// The words a job's production code may not spell, because they are
     /// the inside networks' names this module owns.
@@ -265,11 +267,12 @@ mod tests {
     }
 
     /// The home network as the simulated board, read from the answers of
-    /// [`dnsmasq::with_guest_network`], with the other networks beside it.
+    /// `Board::with_guest_network`, with the other networks beside it.
     fn home_and_guest() -> (SharedHome, Vec<OtherNetwork>) {
+        let board = Board::recorded().with_guest_network();
         let mut answers = Answers::new();
         for look in dnsmasq::shared_home_looks(dnsmasq::DEFAULT_PROFILE).into_iter().chain([other_networks_look()]) {
-            answers.insert(look.clone(), dnsmasq::with_guest_network(&crate::jobs::name_lookup::upstream::WAY, &look));
+            answers.insert(look.clone(), board.look(&crate::jobs::name_lookup::upstream::WAY, &look));
         }
         let others = see_other_networks(&answers).unwrap_or_else(|why| panic!("{why}"));
         (dnsmasq::see_shared_home(&answers, dnsmasq::DEFAULT_PROFILE), others)

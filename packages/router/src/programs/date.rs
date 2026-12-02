@@ -45,6 +45,12 @@ pub fn local_time() -> Look {
     Look::command("date", &["+%u %H:%M"])
 }
 
+/// What the board printed for this read, by the look that asks: the
+/// simulated machine answers with these (`simulated.rs` gathers every
+/// program's through [`super::RECORDINGS`]).
+pub const RECORDED: &[super::Recorded] =
+    &[super::Recorded { asks: local_time, said: include_str!("../../fixtures/board/date-weekday-time.txt") }];
+
 /// Is this exactly `YYYY-MM-DDTHH:MM:SSZ`, nothing before or after?
 pub fn is_utc_time(text: &str) -> bool {
     let bytes = text.as_bytes();

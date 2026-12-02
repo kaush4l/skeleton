@@ -322,7 +322,7 @@ mod tests {
 
     #[test]
     fn its_numbers_come_from_the_recorded_board() {
-        let on_board = crate::simulated::on_the_board(concept());
+        let on_board = crate::simulated::test_board::on_the_board(concept());
         assert_eq!(on_board("tunnel_up"), Some(Reading::State { words: "up".into(), good: Some(true) }), "the board runs Tailscale");
         assert_eq!(on_board("tunnel_peers"), Some(Reading::Count(1)));
         assert_eq!(on_board("tunnel_addresses"), Some(Reading::Count(2)), "an IPv4 and an IPv6 address");

@@ -204,47 +204,37 @@ fn leaving_notice(seen: &Seen) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::super::concept as this_job;
     use super::*;
     use crate::concept::Concept;
-    use crate::machine::Machine;
+    use crate::simulated::test_board::Board;
+
     use crate::programs::{dnsmasq, nft, nmcli};
-    use crate::simulated::Simulated;
+
     use wick_core::{Impact, Proposal};
 
     /// The board's answers, with the pool's own dnsmasq running on
     /// `br-wick` when `pool`, wick's table sharing it when `table`, and the
     /// home profile in `method`.
-    fn board(pool: bool, table: bool, method: &'static str) -> impl FnMut(&WayAbout, &Look) -> Answer {
-        move |way, look| {
-            let board = Simulated::new();
-            if look == &dnsmasq::pool_unit_state("br-wick") {
-                return Answer::Text(if pool { "active\n" } else { "inactive\n" }.into());
-            }
-            if look == &Look::file(FORWARDING_NOW) {
-                return Answer::Text("1\n".into());
-            }
-            if look == &nft::ruleset() && table {
-                let recorded = crate::programs::fixture("nft-ruleset.json");
-                let ours = r#"{"table": {"family": "inet", "name": "wick_nat", "handle": 90}},
+    fn board(pool: bool, table: bool, method: &'static str) -> Board {
+        let ours = r#"{"table": {"family": "inet", "name": "wick_nat", "handle": 90}},
                     {"chain": {"family": "inet", "table": "wick_nat", "name": "srcnat", "handle": 1, "type": "nat", "hook": "postrouting", "prio": 100, "policy": "accept"}},
                     {"rule": {"family": "inet", "table": "wick_nat", "chain": "srcnat", "handle": 2, "comment": "home devices share the uplink's address", "expr": [{"match": {"op": "==", "left": {"meta": {"key": "iifname"}}, "right": "br-wick"}}, {"masquerade": null}]}},"#;
-                return Answer::Text(recorded.replacen('[', &format!("[{ours}"), 1));
-            }
-            if look == &nmcli::show(nmcli::HOME_FIELDS, nmcli::HOME_PROFILE) {
-                let recorded = crate::programs::fixture("nmcli-wick-lan-more.txt");
-                return Answer::Text(recorded.replace("ipv4.method:shared", &format!("ipv4.method:{method}")));
-            }
-            board.look(way, look)
+        let board = Board::recorded()
+            .answer(dnsmasq::pool_unit_state("br-wick"), if pool { "active\n" } else { "inactive\n" })
+            .file(FORWARDING_NOW, "1\n")
+            .changing(nmcli::show(nmcli::HOME_FIELDS, nmcli::HOME_PROFILE), move |text| {
+                text.replace("ipv4.method:shared", &format!("ipv4.method:{method}"))
+            });
+        if table {
+            board.listing_first(nft::ruleset(), ours)
+        } else {
+            board
         }
     }
 
     fn held(pool: bool, table: bool, method: &'static str) -> Concept {
-        let sim = Simulated::new();
-        let mut concept = super::super::concept();
-        concept.probe(&|thing| sim.has(thing));
-        concept.adopt(&mut board(pool, table, method));
-        concept.look(&mut board(pool, table, method));
-        concept
+        board(pool, table, method).adopted(this_job())
     }
 
     fn propose(concept: &Concept, typed: &[(&str, &str)]) -> Proposal {

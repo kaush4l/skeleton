@@ -53,13 +53,17 @@ use serde_json::{json, Value};
 use wick_core::{Answer, Command, Look, Thing, WayAbout};
 
 use crate::machine::{admit_command, admit_look, bytes_from_kib, Machine, ANSWER_LIMIT, SETTINGS_FOLDER};
-use crate::programs::{curl, nft, nmcli, stat, wickd};
+use crate::programs::{self, nft, nmcli, stat, wickd, Recorded};
 use crate::registry::{run_job_command_on, JobFiles};
 
 mod access_points;
 mod network_manager;
 mod outputs;
 mod roads;
+#[cfg(test)]
+mod showcase_tests;
+#[cfg(test)]
+pub mod test_board;
 
 use network_manager::NetworkManager;
 use outputs::Sealed;
@@ -73,152 +77,12 @@ pub const WHAT_IT_PRETENDS: &str = "The simulated machine remembers the files pl
 /// writes on the simulated machine was written at this time (`stat`).
 const LAB_CLOCK: &str = "2026-12-01T00:35:58Z";
 
-/// The recorded outputs, by the exact command that printed them.
-const RECORDED: &[(&[&str], &str)] = &[
-    (&["ip", "-j", "addr"], include_str!("../fixtures/board/ip-addr.json")),
-    (&["journalctl", "-k", "-o", "json", "--no-pager", "-n", "200"], include_str!("../fixtures/board/journalctl-kernel-drops.txt")),
-    (&["ip", "-j", "link"], include_str!("../fixtures/board/ip-link.json")),
-    (&["ip", "-j", "neigh"], include_str!("../fixtures/board/ip-neigh.json")),
-    (&["ip", "-j", "-4", "route", "show", "table", "all"], include_str!("../fixtures/board/ip4-route-all.json")),
-    (&["ip", "-j", "-6", "route", "show", "table", "all"], include_str!("../fixtures/board/ip6-route-all.json")),
-    (&["ip", "-j", "rule"], include_str!("../fixtures/board/ip-rule.json")),
-    (&["iw", "dev"], include_str!("../fixtures/board/iw-dev.txt")),
-    (&["iw", "dev", "wlp3s0", "info"], include_str!("../fixtures/board/iw-wlp3s0-info.txt")),
-    (&["iw", "dev", "wlp3s0", "station", "dump"], include_str!("../fixtures/board/iw-wlp3s0-station-dump.txt")),
-    (&["iw", "reg", "get"], include_str!("../fixtures/board/iw-reg.txt")),
-    (&["iw", "phy"], include_str!("../fixtures/board/iw-phy.txt")),
-    (&["iw", "dev", "wlp3s0", "scan", "dump"], include_str!("../fixtures/board/iw-wlp3s0-scan-dump.txt")),
-    (&["iw", "dev", "wlp3s0", "survey", "dump"], include_str!("../fixtures/board/iw-wlp3s0-survey-dump.txt")),
-    (
-        &["nmcli", "-t", "-f", "connection.interface-name,ipv4.method,ipv4.addresses", "connection", "show", "wick-lan"],
-        include_str!("../fixtures/board/nmcli-wick-lan.txt"),
-    ),
-    (&["nmcli", "--version"], include_str!("../fixtures/board/nmcli-version.txt")),
-    (&["nft", "-j", "list", "ruleset"], include_str!("../fixtures/board/nft-ruleset.json")),
-    (&["ss", "-H", "-t", "-u", "-a", "-n", "-p"], include_str!("../fixtures/board/ss-tuanp.txt")),
-    (&["ip", "-j", "-s", "link"], include_str!("../fixtures/board/ip-link-stats.json")),
-    (&["timedatectl", "show"], include_str!("../fixtures/board/timedatectl.txt")),
-    (&["resolvectl", "status"], include_str!("../fixtures/board/resolvectl.txt")),
-    (&["dnsmasq", "--version"], include_str!("../fixtures/board/dnsmasq-version.txt")),
-    (&["tc", "-j", "qdisc", "show"], include_str!("../fixtures/board/tc-qdisc.json")),
-    // The synthetic ones say so in their first line, or in
-    // fixtures/README.md when the format has no comments (JSON).
-    (&["nmcli", "-t", "-f", nmcli::LIST_FIELDS, "connection", "show"], include_str!("../fixtures/board/nmcli-connections-files.txt")),
-    (&["nmcli", "-t", "-f", nmcli::DEVICE_LIST_FIELDS, "device"], include_str!("../fixtures/board/nmcli-devices.txt")),
-    (
-        &["nmcli", "-t", "-f", nmcli::DEVICE_FIELDS, "device", "show", "wlx020000000a90"],
-        include_str!("../fixtures/board/nmcli-device-wlx020000000a90.txt"),
-    ),
-    (
-        &["nmcli", "-t", "-f", crate::jobs::uplink::PROFILE_FIELDS, "connection", "show", "guest-a9000"],
-        include_str!("../fixtures/board/nmcli-guest-a9000.txt"),
-    ),
-    (&["iw", "dev", "wlx020000000a90", "link"], include_str!("../fixtures/board/iw-a9000-link.txt")),
-    (
-        &["nmcli", "-t", "-f", nmcli::HOME_FIELDS, "connection", "show", "wick-lan"],
-        include_str!("../fixtures/board/nmcli-wick-lan-more.txt"),
-    ),
-    (
-        &["nmcli", "-t", "-f", nmcli::METRIC_FIELDS, "connection", "show", "guest-a9000"],
-        include_str!("../fixtures/board/nmcli-guest-a9000-metric.txt"),
-    ),
-    (&["od", "-A", "n", "-t", "x1", "-N", "32", "/dev/urandom"], include_str!("../fixtures/board/od-random.txt")),
-    (&["od", "-A", "n", "-t", "x1", "-N", "64", "/dev/urandom"], include_str!("../fixtures/board/od-random-64.txt")),
-    (&["hostapd_cli", "-v"], include_str!("../fixtures/board/hostapd-cli-v.txt")),
-    (&["tailscale", "status", "--json"], include_str!("../fixtures/board/tailscale-status.json")),
-    (&["tailscale", "debug", "prefs"], include_str!("../fixtures/board/tailscale-prefs.json")),
-    (&["ip", "-j", "-6", "rule"], include_str!("../fixtures/board/ip-6-rule.json")),
-    (
-        &[
-            "curl",
-            "--silent",
-            "--show-error",
-            "--output",
-            "/dev/null",
-            "--write-out",
-            curl::WRITE_OUT,
-            "--max-redirs",
-            "0",
-            "--proto",
-            "=http,https",
-            "--max-time",
-            "5",
-            "--interface",
-            "wlx020000000a90",
-            curl::DEFAULT_URL,
-        ],
-        include_str!("../fixtures/board/curl-generate-204.txt"),
-    ),
-    (&["apt", "list", "--upgradable"], include_str!("../fixtures/board/apt-list-upgradable.txt")),
-    (
-        &["systemctl", "show", "-p", "ActiveState", "--value", "unattended-upgrades.service"],
-        include_str!("../fixtures/board/systemctl-activestate-unattended-upgrades.txt"),
-    ),
-    (
-        &["systemctl", "show", "-p", "ActiveState", "--value", "wick-software-upgrade.service"],
-        include_str!("../fixtures/board/systemctl-activestate-inactive.txt"),
-    ),
-    (
-        &["systemctl", "show", "-p", "ActiveState", "--value", "wick-software-refresh.service"],
-        include_str!("../fixtures/board/systemctl-activestate-inactive.txt"),
-    ),
-    (&["stat", "--format=%Y", "/var/lib/apt/lists"], include_str!("../fixtures/board/stat-apt-lists.txt")),
-    (
-        &["dpkg-query", "--show", "--showformat=${db:Status-Abbrev}", "unattended-upgrades"],
-        include_str!("../fixtures/board/dpkg-query-unattended-upgrades.txt"),
-    ),
-    (&["timedatectl", "list-timezones"], include_str!("../fixtures/board/timedatectl-list-timezones.txt")),
-    (&["journalctl", "-o", "json", "--no-pager", "-n", "200"], include_str!("../fixtures/board/journalctl-json.txt")),
-    (&["date", "+%u %H:%M"], include_str!("../fixtures/board/date-weekday-time.txt")),
-    // Health checks ask one unit at a time; services.txt recorded the three
-    // units together (`systemctl is-active hostapd@wlp3s0 NetworkManager
-    // tailscaled`), each "active". One line each, from it.
-    (&["systemctl", "show", "-p", "ActiveState", "--value", "hostapd@wlp3s0.service"], "active\n"),
-    (&["systemctl", "show", "-p", "ActiveState", "--value", "NetworkManager.service"], "active\n"),
-    (&["systemctl", "show", "-p", "ActiveState", "--value", "tailscaled.service"], "active\n"),
-    // Synthetic: the address pool's own dnsmasq does not run on the board
-    // (NetworkManager's shared mode lends its addresses); systemd says
-    // "inactive" for a unit it does not run, installed or not.
-    (&["systemctl", "show", "-p", "ActiveState", "--value", "wick-dnsmasq@br-wick.service"], "inactive\n"),
-    // chrony is not installed on the board (board-tools.txt, 2026-12-01);
-    // systemd says "inactive" for a unit it does not know.
-    (&["systemctl", "show", "-p", "ActiveState", "--value", "chrony.service"], "inactive\n"),
-    (&["ping", "-n", "-c", "1", "-w", "4", "--", "192.168.8.1"], include_str!("../fixtures/board/ping-uplink-router.txt")),
-];
-
-/// Files the pretend board starts with.
-const STARTING_FILES: &[(&str, &str)] = &[
-    ("/etc/hostapd/wlp3s0.conf", include_str!("../fixtures/board/hostapd-wlp3s0.conf")),
-    ("/var/lib/NetworkManager/dnsmasq-br-wick.leases", include_str!("../fixtures/board/dnsmasq-br-wick.leases")),
-    ("/etc/hostname", include_str!("../fixtures/board/hostname.txt")),
-    ("/proc/sys/net/ipv4/conf/all/rp_filter", include_str!("../fixtures/board/proc-rp-filter-all.txt")),
-    ("/proc/sys/net/ipv4/fib_multipath_hash_policy", include_str!("../fixtures/board/proc-fib-multipath-hash-policy.txt")),
-    ("/etc/apt/apt.conf.d/20auto-upgrades", include_str!("../fixtures/board/apt-20auto-upgrades.txt")),
-    ("/etc/apt/sources.list.d/ubuntu.sources", include_str!("../fixtures/board/apt-ubuntu.sources")),
-    ("/proc/uptime", include_str!("../fixtures/board/proc-uptime.txt")),
-    ("/proc/loadavg", include_str!("../fixtures/board/proc-loadavg.txt")),
-    ("/proc/meminfo", include_str!("../fixtures/board/proc-meminfo.txt")),
-    ("/proc/net/nf_conntrack", include_str!("../fixtures/board/proc-net-nf-conntrack.txt")),
-    // Synthetic: the connection table's fill and limit, matching the list
-    // above (fixtures/README.md).
-    ("/proc/sys/net/netfilter/nf_conntrack_count", "4\n"),
-    ("/proc/sys/net/netfilter/nf_conntrack_max", "262144\n"),
-    // Synthetic: the kernel's default for skipping a road whose link is
-    // down (fixtures/README.md).
-    ("/proc/sys/net/ipv4/conf/all/ignore_routes_with_linkdown", "0\n"),
-    // Synthetic: rsyslog is installed on the board (recorded in
-    // board-tools.txt, 2026-12-01); its main file, cut to the line wick
-    // relies on.
-    ("/etc/rsyslog.conf", "# synthetic: Ubuntu 24.04's /etc/rsyslog.conf, cut to the include line\n$IncludeConfig /etc/rsyslog.d/*.conf\n"),
-    // Synthetic (round-4 LN-5): sshd listens on port 22 in the recorded
-    // `ss` answer, so openssh-server is installed; its main file was not
-    // recorded. Ubuntu 24.04's, cut to the include line wick relies on.
-    ("/etc/ssh/sshd_config", "# synthetic: Ubuntu 24.04's /etc/ssh/sshd_config, cut to the include line\nInclude /etc/ssh/sshd_config.d/*.conf\n"),
-    // Synthetic: the accounts of an Ubuntu 24.04 install, cut to root and
-    // the first user (`ubuntu`, as its images name it), so the lab can plan
-    // SSH keys. Not the board's.
-    ("/etc/passwd", "# synthetic: an Ubuntu 24.04 account list, cut to root and the first user\nroot:x:0:0:root:/root:/bin/bash\nubuntu:x:1000:1000:Ubuntu:/home/ubuntu:/bin/bash\n"),
-];
+/// Every recording of the board, from each program's own list
+/// (`programs::RECORDINGS`): a new reader brings its recording in its own
+/// file, and this one does not change (ARCH-4).
+fn recordings() -> impl Iterator<Item = &'static Recorded> {
+    programs::RECORDINGS.iter().flat_map(|list| list.iter())
+}
 
 /// The showcase's extra files: a fixed address for the printer (from the
 /// lease fixture, a documentation MAC address, RFC 7042), in the file the
@@ -288,7 +152,12 @@ impl Default for Simulated {
 
 impl Simulated {
     pub fn new() -> Simulated {
-        let files = STARTING_FILES.iter().map(|(path, text)| (path.to_string(), text.to_string())).collect();
+        let files = recordings()
+            .filter_map(|recorded| match (recorded.asks)() {
+                Look::File { path } => Some((path, recorded.said.to_string())),
+                _ => None,
+            })
+            .collect();
         Simulated {
             files: Mutex::new(files),
             tables: Mutex::new(BTreeMap::new()),
@@ -404,8 +273,10 @@ impl Simulated {
         }
     }
 
+    /// What the board printed for this command, as recorded.
     fn recorded(program: &str, args: &[String]) -> Option<&'static str> {
-        RECORDED.iter().find(|(argv, _)| argv[0] == program && argv[1..] == *args).map(|(_, text)| *text)
+        let asked = Look::Command { program: program.to_string(), args: args.to_vec() };
+        recordings().find(|recorded| (recorded.asks)() == asked).map(|recorded| recorded.said)
     }
 
     /// Where a path under `/etc/wick` is on the laptop, when wickd's
@@ -440,7 +311,7 @@ impl Simulated {
     /// `nft -j list ruleset`: the recorded rules, with the tables plans
     /// loaded since in place of any recorded table of the same name.
     fn ruleset(&self) -> String {
-        let recorded = include_str!("../fixtures/board/nft-ruleset.json");
+        let recorded = Simulated::recorded("nft", &["-j", "list", "ruleset"].map(String::from)).unwrap_or_default();
         let tables = lock(&self.tables);
         let network = lock(&self.network);
         let gone: Vec<String> = network.no_longer_shared(&|name| self.interface_of(name)).iter().map(|i| shared_table(i)).collect();
@@ -467,7 +338,8 @@ impl Simulated {
 
     /// A recorded NetworkManager profile, by name, from the recorded list.
     fn recorded_profile(name: &str) -> Option<nmcli::Profile> {
-        nmcli::parse_list(include_str!("../fixtures/board/nmcli-connections-files.txt")).into_iter().find(|p| p.name == name)
+        let list = Simulated::recorded("nmcli", &["-t", "-f", nmcli::LIST_FIELDS, "connection", "show"].map(String::from))?;
+        nmcli::parse_list(list).into_iter().find(|p| p.name == name)
     }
 
     /// The interface a recorded NetworkManager profile is active on.
@@ -865,27 +737,6 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-/// A job as wickd first meets it on the recorded board: its ways probed,
-/// the way that runs adopted (with the settings it runs with), then one
-/// look, as the job's page would make. For tests of what a job measures
-/// and shows from the board's own answers.
-#[cfg(test)]
-pub fn looked_at(mut concept: crate::concept::Concept) -> crate::concept::Concept {
-    let board = Simulated::new();
-    concept.probe(&|thing| board.has(thing));
-    concept.adopt(&mut |way, look| board.look(way, look));
-    concept.look(&mut |way, look| board.look(way, look));
-    concept
-}
-
-/// The numbers a job measures on the recorded board ([`looked_at`]), to
-/// ask by key: `let on_board = on_the_board(concept()); on_board("internet")`.
-#[cfg(test)]
-pub fn on_the_board(concept: crate::concept::Concept) -> impl Fn(&str) -> Option<wick_core::Reading> {
-    let metrics = looked_at(concept).metrics();
-    move |id| metrics.iter().find(|m| m.id == id).map(|m| m.reading.clone())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -996,230 +847,6 @@ mod tests {
         assert!(
             matches!(Simulated::new().look(&way, &crate::programs::iputils::ping(3, 5, "9.9.9.9")), Answer::Failed(_)),
             "the recorded board stays exact"
-        );
-    }
-
-    /// BB2-04: from outside, a door's field must lead to the check that
-    /// decides it. On the recorded board the home network is in
-    /// NetworkManager's shared mode, whose own table turns away every new
-    /// connection into it, so no door can open there (on the real board
-    /// too); the showcase's fixed address gets the door past "not a fixed
-    /// address" to that honest reason. The rule itself is drawn in
-    /// door_forwarding's own tests, on a board out of shared mode.
-    #[test]
-    fn on_the_showcase_a_door_to_the_printer_reaches_the_shared_mode_check() {
-        let board = Simulated::showcase();
-        let mut doors = crate::jobs::door_forwarding::concept();
-        doors.probe(&|thing| board.has(thing));
-        doors.adopt(&mut |way, look| board.look(way, look));
-        doors.look(&mut |way, look| board.look(way, look));
-        let proposal = doors.propose(&[("doors".to_string(), "printer tcp 9100 10.77.0.150".to_string())]);
-        let says: Vec<&str> = proposal.problems().iter().map(|p| p.says.as_str()).collect();
-        assert!(says.iter().all(|s| !s.contains("not a fixed address")), "{says:?}");
-        assert!(says.iter().any(|s| s.contains("shared mode")), "{says:?}");
-    }
-
-    /// A job on this board, as wickd holds it: its ways probed, what runs
-    /// adopted, one look.
-    fn held(board: &Simulated, concept: crate::concept::Concept) -> crate::concept::Concept {
-        let mut concept = concept;
-        concept.probe(&|thing| board.has(thing));
-        concept.adopt(&mut |way, look| board.look(way, look));
-        concept.look(&mut |way, look| board.look(way, look));
-        concept
-    }
-
-    /// Propose, apply on this board, keep: the concept then holds the new
-    /// settings and looks again, as wickd does after Keep.
-    fn kept(board: &Simulated, concept: crate::concept::Concept, typed: &[(&str, &str)]) -> crate::concept::Concept {
-        let mut concept = held(board, concept);
-        let typed: Vec<(String, String)> = typed.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
-        let proposal = concept.propose(&typed);
-        assert!(proposal.is_ready(), "{:?}", proposal.problems());
-        let way = proposal.way().copied().or(concept.way()).unwrap_or(TEST);
-        let (journal, pending) = (crate::journal::Journal::in_memory(), crate::applier::Pending::nowhere());
-        crate::applier::apply(board, &journal, &pending, "p-test", &way, proposal.plan()).unwrap_or_else(|f| panic!("{}", f.says));
-        assert!(concept.load(proposal.settings()).is_ok());
-        concept.look(&mut |way, look| board.look(way, look));
-        concept
-    }
-
-    fn page_words(concept: &crate::concept::Concept) -> String {
-        concept.page().labels().join(" | ")
-    }
-
-    /// UI-4 (a): a kept gatekeeper runs on the showcase, so its page does
-    /// not say the table was changed by hand, and wickd's guard check (the
-    /// one that lets high-impact plans apply) sees it running.
-    #[test]
-    fn a_kept_gatekeeper_runs_on_the_showcase_and_nobody_changed_it_by_hand() {
-        let board = Simulated::showcase();
-        let gatekeeper = kept(&board, crate::jobs::gatekeeper::concept(), &[("on", "on")]);
-        let words = page_words(&gatekeeper);
-        assert!(!words.contains("changed by hand") && !words.contains("not loaded"), "{words}");
-        let way = gatekeeper.way().unwrap_or(TEST);
-        let Answer::Text(text) = board.look(&way, &crate::programs::nft::ruleset()) else { panic!("no ruleset") };
-        let ruleset = crate::programs::nft::parse_ruleset(&text).unwrap_or_default();
-        assert!(crate::firewall::guards_inbound(&ruleset), "the guard's drop policies run");
-        assert!(ruleset.has_table("ip", "nm-shared-br-wick"), "the recorded tables stay");
-    }
-
-    /// UI-4 (b): once the address pool lends with its own dnsmasq and
-    /// address sharing shares with wick's table, the home network's two
-    /// steps are done and it may leave shared mode.
-    #[test]
-    fn on_the_showcase_the_home_networks_shared_mode_steps_can_be_done() {
-        let board = Simulated::showcase();
-        let pool = [("way", "dnsmasq"), ("first", "10.77.0.100"), ("last", "10.77.0.200"), ("lease_seconds", "7200")];
-        kept(&board, crate::jobs::address_pool::concept(), &pool);
-        let sharing =
-            kept(&board, crate::jobs::address_sharing::concept(), &[("way", "wick-table"), ("share", "on"), ("networks", "br-wick")]);
-        assert!(!page_words(&sharing).contains("changed by hand"), "{}", page_words(&sharing));
-        let home = held(&board, crate::jobs::home_network::concept());
-        let words = page_words(&home);
-        assert_eq!(words.matches("| done |").count(), 2, "steps 1 and 2 are done: {words}");
-        assert!(words.contains("Steps 1 and 2 run: it can be planned now"), "{words}");
-        let routed = home.propose(&[("way".to_string(), "nm-routed".to_string())]);
-        let says: Vec<&str> = routed.problems().iter().map(|p| p.says.as_str()).collect();
-        assert!(says.iter().all(|s| !s.contains("Step 1 first") && !s.contains("Step 2 first")), "{says:?}");
-    }
-
-    /// UI-4 (c): with wickd's settings folder given, `/etc/wick` is that
-    /// folder, so the backup job finds the job files there.
-    #[test]
-    fn with_a_settings_folder_backup_finds_the_job_files_and_makes_a_plan() {
-        let folder = std::env::temp_dir().join(format!("wick-simulated-settings-{}", std::process::id()));
-        let _ = std::fs::create_dir_all(&folder);
-        let _ = std::fs::write(folder.join("system.json"), "{}\n");
-        let board = Simulated::showcase().with_settings(&folder);
-        let backup = held(&board, crate::jobs::backup::concept());
-        let typed = [("task", "save"), ("name", "first"), ("passphrase", "a long enough passphrase for a test")];
-        let typed: Vec<(String, String)> = typed.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
-        let proposal = backup.propose(&typed);
-        let says: Vec<&str> = proposal.problems().iter().map(|p| p.says.as_str()).collect();
-        assert!(says.iter().all(|s| !s.contains("No job settings files")), "{says:?}");
-        let files = backup.metrics().into_iter().find(|m| m.id == "settings_files").map(|m| format!("{:?}", m.reading));
-        let _ = std::fs::remove_dir_all(&folder);
-        assert!(files.is_some_and(|f| f.contains('1')), "one job file found");
-    }
-
-    /// LN-6: `modinfo` was not recorded, so traffic shaping could not
-    /// tell whether the kernel has its queues; the showcase answers for
-    /// the modules a stock Ubuntu 24.04 kernel ships, and a plan is made.
-    #[test]
-    fn on_the_showcase_traffic_shaping_can_be_planned() {
-        let board = Simulated::showcase();
-        let shaping = held(&board, crate::jobs::traffic_shaping::concept());
-        let proposal = shaping.propose(&[("upload_kbit".to_string(), "20000".to_string())]);
-        assert!(proposal.is_ready() && !proposal.plan().is_empty(), "{:?}", proposal.problems());
-        assert!(!page_words(&shaping).contains("could not tell"), "{}", page_words(&shaping));
-    }
-
-    #[test]
-    fn on_the_showcase_diagnostics_shows_the_tools_answer() {
-        let board = Simulated::showcase();
-        let mut tools = crate::jobs::diagnostics::concept();
-        tools.probe(&|thing| board.has(thing));
-        tools.adopt(&mut |way, look| board.look(way, look));
-        let proposal = tools.propose(&[("tool".to_string(), "ping".to_string()), ("target".to_string(), "9.9.9.9".to_string())]);
-        assert!(proposal.is_ready(), "{:?}", proposal.problems());
-        assert!(tools.load(proposal.settings()).is_ok());
-        let answers = tools.look(&mut |way, look| board.look(way, look));
-        assert!(answers.iter().any(|(look, answer)| look.shown().starts_with("ping -n -c") && matches!(answer, Answer::Text(_))));
-        assert!(tools.page().labels().iter().any(|l| l.contains("9.9.9.9")));
-    }
-
-    /// UI-21, ad block: the fetch's download is remembered, so the second
-    /// plan builds the blocked names from it, and after Keep the page says
-    /// the shield is on.
-    #[test]
-    fn on_the_showcase_ad_block_fetches_then_blocks() {
-        let board = Simulated::showcase();
-        kept(&board, crate::jobs::blocklist::concept(), &[("list_stevenblack", "on")]);
-        let again = held(&board, crate::jobs::blocklist::concept());
-        assert!(!page_words(&again).contains("not fetched yet"), "{}", page_words(&again));
-        let shield = kept(&board, crate::jobs::blocklist::concept(), &[("list_stevenblack", "on")]);
-        let built = board.file(crate::jobs::blocklist::build::HOSTS_FILE).unwrap_or_default();
-        assert!(built.contains("ads.example.com"), "{built}");
-        let words = page_words(&shield);
-        assert!(words.contains("| on |") && !words.contains("not in use yet"), "{words}");
-    }
-
-    /// UI-21, backup: the sealed copy gpg writes is remembered, so the
-    /// list has it, and it opens with its passphrase only.
-    #[test]
-    fn on_the_showcase_a_backup_made_is_listed_and_opens() {
-        let folder = std::env::temp_dir().join(format!("wick-simulated-backup-{}", std::process::id()));
-        let _ = std::fs::create_dir_all(&folder);
-        let _ = std::fs::write(folder.join("system.json"), "{}\n");
-        let board = Simulated::showcase().with_settings(&folder);
-        let phrase = "a long enough passphrase for a test";
-        let typed = [("task", "save"), ("name", "first"), ("passphrase", phrase), ("passphrase_again", phrase)];
-        kept(&board, crate::jobs::backup::concept(), &typed);
-        let words = page_words(&held(&board, crate::jobs::backup::concept()));
-        let typed = [("task", "open"), ("name", "first"), ("passphrase", phrase), ("passphrase_again", phrase)];
-        kept(&board, crate::jobs::backup::concept(), &typed);
-        let opened = board.file(crate::jobs::backup::OPENED);
-        let _ = std::fs::remove_dir_all(&folder);
-        assert!(words.contains("(1 of at most 10)"), "{words}");
-        assert!(opened.is_some_and(|copy| copy.contains("wick-backup")), "the copy opens");
-    }
-
-    /// UI-21, a door: once the home network leaves NetworkManager's shared
-    /// mode (steps 1 to 3 kept), NetworkManager's table is gone and a door
-    /// to a fixed address is planned and kept.
-    #[test]
-    fn on_the_showcase_a_door_opens_after_the_three_shared_mode_steps() {
-        let board = Simulated::showcase();
-        let pool = [("way", "dnsmasq"), ("first", "10.77.0.100"), ("last", "10.77.0.200"), ("lease_seconds", "7200")];
-        kept(&board, crate::jobs::address_pool::concept(), &pool);
-        kept(&board, crate::jobs::address_sharing::concept(), &[("way", "wick-table"), ("share", "on"), ("networks", "br-wick")]);
-        kept(&board, crate::jobs::home_network::concept(), &[("way", "nm-routed")]);
-        let home = held(&board, crate::jobs::home_network::concept());
-        assert_eq!(home.way().map(|w| w.id), Some("nm-routed"), "{}", page_words(&home));
-        let doors = kept(&board, crate::jobs::door_forwarding::concept(), &[("doors", "game tcp 25565 10.77.0.150")]);
-        assert!(page_words(&doors).contains("game"), "{}", page_words(&doors));
-    }
-
-    /// UI-21, the guest network: the bridge a plan adds is there with its
-    /// address and NetworkManager's shared table, so the guest page has
-    /// every part and the guest Wi-Fi is planned and kept.
-    #[test]
-    fn on_the_showcase_the_guest_network_can_be_made_to_the_end() {
-        let board = Simulated::showcase();
-        kept(&board, crate::jobs::guest_network::concept(), &[("on", "on")]);
-        kept(&board, crate::jobs::home_network::concept(), &[("networks", "guest 10.78.0.1/24")]);
-        kept(&board, crate::jobs::gatekeeper::concept(), &[("on", "on"), ("guest", "br-guest")]);
-        let wifi = [("guest_on", "on"), ("guest_name", "wick-guest"), ("guest_password", "a long guest password")];
-        kept(&board, crate::jobs::wireless_network::concept(), &wifi);
-        let words = page_words(&held(&board, crate::jobs::guest_network::concept()));
-        assert_eq!(words.matches("| there |").count(), 5, "every part is there: {words}");
-        assert!(words.contains("10.78.0.1/24"), "{words}");
-    }
-
-    /// NET-24 on the showcase (the firewall lane's need): a road a kept
-    /// plan made is read back, so a network behind a home device is inside
-    /// for the jobs that read the roads, and a plan again has nothing to do.
-    #[test]
-    fn on_the_showcase_a_road_a_plan_made_is_read_back() {
-        let board = Simulated::showcase();
-        // With its connection named: the kernel always names one, and road
-        // map compares the whole road (a road without `out` is planned again
-        // on the board too; written down for the road map's owner).
-        let road = [("roads", "192.168.50.0/24 via 10.77.0.20 out br-wick")];
-        kept(&board, crate::jobs::road_map::concept(), &road);
-        let way = crate::jobs::road_map::concept().way().unwrap_or(TEST);
-        let Answer::Text(text) = board.look(&way, &crate::programs::ip::routes_v4()) else { panic!("no roads") };
-        let roads = crate::programs::ip::parse_routes(&text, false).unwrap_or_default();
-        let made = roads.iter().find(|r| r.dst == "192.168.50.0/24");
-        assert!(made.is_some_and(|r| r.dev.as_deref() == Some("br-wick") && r.protocol.as_deref() == Some("static")), "{text}");
-        let again = held(&board, crate::jobs::road_map::concept());
-        let typed: Vec<(String, String)> = road.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
-        let plan = again.propose(&typed);
-        assert!(
-            plan.plan().is_empty(),
-            "{:?}",
-            plan.plan().steps.iter().map(|s| s.commands.iter().map(Command::shown).collect::<Vec<_>>()).collect::<Vec<_>>()
         );
     }
 }

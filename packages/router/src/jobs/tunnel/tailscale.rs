@@ -473,20 +473,12 @@ fn safe(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::super::concept as this_job;
     use super::*;
     use crate::concept::Concept;
-    use crate::machine::Machine;
-    use crate::simulated::Simulated;
-    use wick_core::{Impact, Proposal};
+    use crate::simulated::test_board::{adopted, Board};
 
-    fn adopted() -> Concept {
-        let board = Simulated::new();
-        let mut concept = super::super::concept();
-        concept.probe(&|thing| board.has(thing));
-        concept.adopt(&mut |way, look| board.look(way, look));
-        concept.look(&mut |way, look| board.look(way, look));
-        concept
-    }
+    use wick_core::{Impact, Proposal};
 
     fn propose(concept: &Concept, typed: &[(&str, &str)]) -> Proposal {
         concept.propose(&typed.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect::<Vec<_>>())
@@ -498,7 +490,7 @@ mod tests {
 
     #[test]
     fn the_board_runs_tailscale_so_it_is_adopted() {
-        let concept = adopted();
+        let concept = adopted(this_job());
         assert_eq!(concept.way().map(|w| w.id), Some("tailscale"));
         let page = concept.page().labels().join("\n");
         for expected in ["running", "100.64.0.10", "wick-board.example.ts.net", "studio", "100.71.1.33", "offers an exit node", "online"] {
@@ -508,32 +500,23 @@ mod tests {
 
     #[test]
     fn offering_a_network_networkmanager_closes_to_new_connections_is_refused_and_says_why() {
-        let said = says(&propose(&adopted(), &[("ts_offer", "10.77.0.0/24")]));
+        let said = says(&propose(&adopted(this_job()), &[("ts_offer", "10.77.0.0/24")]));
         assert!(said.contains("table ip nm-shared-br-wick turns away every new connection into br-wick"), "{said}");
         assert!(said.contains("reach the router and no device on it"));
     }
 
     /// The board with the home network shared by wick's own table, so no
     /// NetworkManager table closes it (synthetic: an empty ruleset).
-    fn adopted_without_networkmanagers_table() -> Concept {
-        let answer = |way: &WayAbout, look: &Look| {
-            if look == &nft::ruleset() {
-                return Answer::Text(
-                    r#"{"nftables": [{"metainfo": {"version": "1.0.9", "release_name": "synthetic", "json_schema_version": 1}}]}"#.into(),
-                );
-            }
-            Simulated::new().look(way, look)
-        };
-        let mut concept = super::super::concept();
-        concept.probe(&|_| true);
-        concept.adopt(&mut { answer });
-        concept.look(&mut { answer });
-        concept
+    fn without_networkmanagers_table() -> Board {
+        Board::recorded().answer(
+            nft::ruleset(),
+            r#"{"nftables": [{"metainfo": {"version": "1.0.9", "release_name": "synthetic", "json_schema_version": 1}}]}"#,
+        )
     }
 
     #[test]
     fn offering_the_home_network_is_one_set_command_undone_with_what_was_read() {
-        let proposal = propose(&adopted_without_networkmanagers_table(), &[("ts_offer", "10.77.0.0/24")]);
+        let proposal = propose(&without_networkmanagers_table().adopted(this_job()), &[("ts_offer", "10.77.0.0/24")]);
         assert!(proposal.is_ready(), "{}", says(&proposal));
         let step = &proposal.plan().steps[0];
         assert_eq!(
@@ -549,8 +532,8 @@ mod tests {
 
     #[test]
     fn an_exit_node_needs_the_full_tunnel_switch_and_keeps_local_networks_reachable() {
-        assert!(says(&propose(&adopted(), &[("ts_exit_node", "studio")])).contains("Allow carrying all internet traffic"));
-        let proposal = propose(&adopted(), &[("ts_exit_node", "studio"), ("full_tunnel_allowed", "on")]);
+        assert!(says(&propose(&adopted(this_job()), &[("ts_exit_node", "studio")])).contains("Allow carrying all internet traffic"));
+        let proposal = propose(&adopted(this_job()), &[("ts_exit_node", "studio"), ("full_tunnel_allowed", "on")]);
         assert!(proposal.is_ready(), "{}", says(&proposal));
         let step = &proposal.plan().steps[0];
         assert!(step.commands[0].shown().starts_with("tailscale set --exit-node 100.71.1.33 --exit-node-allow-lan-access=true"));
@@ -559,9 +542,9 @@ mod tests {
 
     #[test]
     fn an_unknown_device_or_one_that_offers_no_exit_is_refused() {
-        assert!(says(&propose(&adopted(), &[("ts_exit_node", "nowhere"), ("full_tunnel_allowed", "on")]))
+        assert!(says(&propose(&adopted(this_job()), &[("ts_exit_node", "nowhere"), ("full_tunnel_allowed", "on")]))
             .contains("No Tailscale device is called nowhere"));
-        assert!(propose(&adopted(), &[("ts_exit_node", "studio; rm -rf /")])
+        assert!(propose(&adopted(this_job()), &[("ts_exit_node", "studio; rm -rf /")])
             .problems()
             .iter()
             .any(|p| p.says.contains("not a Tailscale device's name")));
@@ -569,32 +552,22 @@ mod tests {
 
     #[test]
     fn only_networks_this_router_is_on_may_be_offered_and_never_the_uplinks() {
-        assert!(says(&propose(&adopted(), &[("ts_offer", "192.168.8.0/22")])).contains("uplink's network"));
-        assert!(says(&propose(&adopted(), &[("ts_offer", "10.99.0.0/24")])).contains("not a network this router is on"));
-        assert!(says(&propose(&adopted(), &[("ts_offer", "0.0.0.0/0")])).contains("exit node"));
-        assert!(says(&propose(&adopted(), &[("ts_offer", "10.77.0.1/24")])).contains("bits set after the prefix"));
-        assert!(says(&propose(&adopted(), &[("ts_offer", "100.64.0.0/10")])).contains("RFC 6598"));
+        assert!(says(&propose(&adopted(this_job()), &[("ts_offer", "192.168.8.0/22")])).contains("uplink's network"));
+        assert!(says(&propose(&adopted(this_job()), &[("ts_offer", "10.99.0.0/24")])).contains("not a network this router is on"));
+        assert!(says(&propose(&adopted(this_job()), &[("ts_offer", "0.0.0.0/0")])).contains("exit node"));
+        assert!(says(&propose(&adopted(this_job()), &[("ts_offer", "10.77.0.1/24")])).contains("bits set after the prefix"));
+        assert!(says(&propose(&adopted(this_job()), &[("ts_offer", "100.64.0.0/10")])).contains("RFC 6598"));
     }
 
     #[test]
     fn nothing_changed_means_nothing_to_run() {
-        let proposal = propose(&adopted(), &[("ts_accept_routes", "off")]);
+        let proposal = propose(&adopted(this_job()), &[("ts_accept_routes", "off")]);
         assert!(proposal.is_ready() && proposal.plan().is_empty());
     }
 
     #[test]
     fn without_readable_preferences_nothing_is_planned() {
-        let board = |way: &WayAbout, look: &Look| {
-            if look == &ts::prefs() {
-                Answer::Failed("unknown command".into())
-            } else {
-                Simulated::new().look(way, look)
-            }
-        };
-        let mut concept = super::super::concept();
-        concept.probe(&|_| true);
-        concept.adopt(&mut { board });
-        concept.look(&mut { board });
+        let concept = Board::recorded().answer_with(ts::prefs(), Answer::Failed("unknown command".into())).adopted(this_job());
         assert!(says(&propose(&concept, &[("ts_accept_routes", "on")])).contains("could not be read"));
         assert!(concept.page().labels().join("\n").contains("a debug command"));
     }

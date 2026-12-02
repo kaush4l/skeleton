@@ -126,6 +126,7 @@ learners can look it up.
 | **suggested line** | prefill | A line another page writes into a job's form (Pause, Fixed address); nothing changes until the owner applies the plan (A58). |
 | **old name** | legacy label | The old product's name for a setting, shown beside the plain label in the DD-WRT and OpenWrt layouts. |
 | **showcase board** | simulated machine with synthetic extras | The recorded board plus a fixed address and answers to the diagnostics tools, for showing every page's paths from outside; what `--machine simulated` serves. |
+| **test board** | test double over the machine seam | A test's board (`simulated::test_board::Board`): the recorded board with a few answers and files said by name, and a job on it probed, adopted and looked at in one line (ARCH-4). |
 | **gatekeeper banner** | — | The line every page shows in apply mode while wick's gatekeeper is not running: other high-impact changes wait for it (A38). |
 | **left out at boot** | — | A job whose settings file `wickd apply-kept` cannot read or load: it alone is skipped, journaled, and the rest go on; if it is the guard, the first guard stays (A64, A102). |
 | **backup file** | configuration export and import | A kept copy downloaded from `/backups/<name>`, or brought back from a file on `/backups`, which only proposes the backup job's plan (A66). |

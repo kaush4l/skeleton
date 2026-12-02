@@ -96,6 +96,10 @@ pub const HOME_FIELDS: &str = "connection.id,connection.uuid,connection.interfac
 
 pub const READ_HOME: Allow = Allow::Program { program: "nmcli", args: &["-t", "-f", HOME_FIELDS, "connection", "show", "*"] };
 
+/// The uplink profile's fields the uplink job's ways read (`uplink::PROFILE_FIELDS`
+/// says why each). Never a secret: nmcli shows secrets only with `-s`.
+pub const UPLINK_FIELDS: &str = "connection.id,connection.uuid,connection.type,connection.interface-name,802-11-wireless.ssid,802-11-wireless-security.key-mgmt,ipv4.method,ipv4.addresses,ipv4.gateway,ipv4.dns";
+
 /// A profile's route cost (`-1`: NetworkManager's default for its kind).
 pub const METRIC_FIELDS: &str = "connection.id,connection.interface-name,ipv4.route-metric,ipv6.route-metric";
 
@@ -390,6 +394,23 @@ pub fn device_list() -> Look {
 pub fn device(interface: &str) -> Look {
     Look::command("nmcli", &["-t", "-f", DEVICE_FIELDS, "device", "show", interface])
 }
+
+/// What the board printed for these reads (the synthetic ones say so in their first line), by the look that asks: the
+/// simulated machine answers with these (`simulated.rs` gathers every
+/// program's through [`super::RECORDINGS`]).
+pub const RECORDED: &[super::Recorded] = &[
+    super::Recorded { asks: || profile("wick-lan"), said: include_str!("../../fixtures/board/nmcli-wick-lan.txt") },
+    super::Recorded { asks: version, said: include_str!("../../fixtures/board/nmcli-version.txt") },
+    super::Recorded { asks: list, said: include_str!("../../fixtures/board/nmcli-connections-files.txt") },
+    super::Recorded { asks: device_list, said: include_str!("../../fixtures/board/nmcli-devices.txt") },
+    super::Recorded { asks: || device("wlx020000000a90"), said: include_str!("../../fixtures/board/nmcli-device-wlx020000000a90.txt") },
+    super::Recorded { asks: || show(UPLINK_FIELDS, "guest-a9000"), said: include_str!("../../fixtures/board/nmcli-guest-a9000.txt") },
+    super::Recorded { asks: || show(HOME_FIELDS, "wick-lan"), said: include_str!("../../fixtures/board/nmcli-wick-lan-more.txt") },
+    super::Recorded {
+        asks: || show(METRIC_FIELDS, "guest-a9000"),
+        said: include_str!("../../fixtures/board/nmcli-guest-a9000-metric.txt"),
+    },
+];
 
 /// `nmcli connection up <profile>`, then `systemctl restart
 /// hostapd@<ap>.service` for every access point that was a port of its

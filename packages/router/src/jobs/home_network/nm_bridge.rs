@@ -768,20 +768,13 @@ fn member_kind(interface: &str, radios: &[iw::Radio], devices: &[nmcli::Device])
 
 #[cfg(test)]
 mod tests {
+    use super::super::concept as this_job;
     use super::*;
     use crate::concept::Concept;
     use crate::machine::Machine;
-    use crate::simulated::Simulated;
-    use wick_core::{Impact, Proposal};
+    use crate::simulated::test_board::{adopted, Board};
 
-    fn adopted() -> Concept {
-        let board = Simulated::new();
-        let mut concept = super::super::concept();
-        concept.probe(&|thing| board.has(thing));
-        concept.adopt(&mut |way, look| board.look(way, look));
-        concept.look(&mut |way, look| board.look(way, look));
-        concept
-    }
+    use wick_core::{Impact, Proposal};
 
     fn propose(concept: &Concept, typed: &[(&str, &str)]) -> Proposal {
         concept.propose(&typed.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect::<Vec<_>>())
@@ -789,31 +782,17 @@ mod tests {
 
     /// The board logged in over PPPoE (`dsl` on `ppp0`, on `end0`), with a
     /// spare uplink waiting on `enx020000000e70` in a table of its own.
-    fn on_a_login(way: &WayAbout, look: &Look) -> Answer {
-        let board = Simulated::new();
-        if look == &nmcli::list() {
-            let list = board.look(way, look);
-            let Answer::Text(text) = list else { return list };
-            return Answer::Text(format!(
-                "{text}dsl:00000000-0000-4000-8000-00000000000e:pppoe:ppp0:yes:/etc/NetworkManager/system-connections/dsl.nmconnection\n"
-            ));
-        }
-        if look == &nmcli::parent("dsl") {
-            return Answer::Text("connection.id:dsl\nconnection.type:pppoe\npppoe.parent:end0\n".into());
-        }
-        if look == &ip::routes_v4() {
-            return Answer::Text(r#"[{"dst":"default","dev":"ppp0","protocol":"static","metric":50,"flags":[]},{"dst":"default","dev":"enx020000000e70","table":"201","protocol":"static","flags":[]},{"dst":"10.77.0.0/24","dev":"br-wick","protocol":"kernel","scope":"link","flags":[]}]"#.into());
-        }
-        board.look(way, look)
+    fn on_a_login() -> Board {
+        let dsl = "dsl:00000000-0000-4000-8000-00000000000e:pppoe:ppp0:yes:/etc/NetworkManager/system-connections/dsl.nmconnection\n";
+        Board::recorded()
+            .changing(nmcli::list(), move |text| format!("{text}{dsl}"))
+            .answer(nmcli::parent("dsl"), "connection.id:dsl\nconnection.type:pppoe\npppoe.parent:end0\n")
+            .answer(ip::routes_v4(), r#"[{"dst":"default","dev":"ppp0","protocol":"static","metric":50,"flags":[]},{"dst":"default","dev":"enx020000000e70","table":"201","protocol":"static","flags":[]},{"dst":"10.77.0.0/24","dev":"br-wick","protocol":"kernel","scope":"link","flags":[]}]"#)
     }
 
     #[test]
     fn a_home_vlan_on_the_port_under_a_login_or_a_spare_uplink_is_refused() {
-        let board = Simulated::new();
-        let mut concept = super::super::concept();
-        concept.probe(&|thing| board.has(thing));
-        concept.adopt(&mut on_a_login);
-        concept.look(&mut on_a_login);
+        let concept = on_a_login().adopted(this_job());
         for port in ["end0", "enx020000000e70"] {
             let line = format!("20 {port} home");
             let says: Vec<String> = propose(&concept, &[("vlans", &line)]).problems().iter().map(|p| p.says.clone()).collect();
@@ -842,33 +821,18 @@ mod tests {
     }
 
     fn guest_board() -> Concept {
-        let board = Simulated::new();
-        let addresses = with_guest_addresses();
-        let answer = |way: &WayAbout, look: &Look| {
-            if look == &nmcli::list() {
-                Answer::Text(LIST.into())
-            } else if look == &nmcli::show(nmcli::HOME_FIELDS, "wick-net-guest") {
-                Answer::Text(GUEST.into())
-            } else if look == &nmcli::show(nmcli::VLAN_FIELDS, "wick-vlan-20") {
-                Answer::Text(VLAN.into())
-            } else if look == &ip::addresses() {
-                Answer::Text(addresses.clone())
-            } else if look == &dnsmasq::pool_unit_state("br-wick") {
-                Answer::Text("active\n".into())
-            } else {
-                board.look(way, look)
-            }
-        };
-        let mut concept = super::super::concept();
-        concept.probe(&|thing| board.has(thing));
-        concept.adopt(&mut { answer });
-        concept.look(&mut { answer });
-        concept
+        Board::recorded()
+            .answer(nmcli::list(), LIST)
+            .answer(nmcli::show(nmcli::HOME_FIELDS, "wick-net-guest"), GUEST)
+            .answer(nmcli::show(nmcli::VLAN_FIELDS, "wick-vlan-20"), VLAN)
+            .answer(ip::addresses(), with_guest_addresses())
+            .answer(dnsmasq::pool_unit_state("br-wick"), "active\n")
+            .adopted(this_job())
     }
 
     #[test]
     fn the_boards_home_network_is_adopted_as_it_runs() {
-        let concept = adopted();
+        let concept = adopted(this_job());
         let settings = concept.settings();
         assert!(settings.contains("\"address\": \"10.77.0.1/24\"") && settings.contains("\"spanning_tree\": true"), "{settings}");
         assert!(settings.contains("\"networks\": []") && settings.contains("\"vlans\": []"), "the board has no other network yet");
@@ -893,7 +857,7 @@ mod tests {
 
     #[test]
     fn moving_the_home_network_restarts_it_and_warns_of_the_lock_out() {
-        let proposal = propose(&adopted(), &[("address", "10.78.0.1/24")]);
+        let proposal = propose(&adopted(this_job()), &[("address", "10.78.0.1/24")]);
         assert!(proposal.is_ready(), "{:?}", proposal.problems());
         let step = &proposal.plan().steps[0];
         let shown: Vec<String> = step.commands.iter().map(Command::shown).collect();
@@ -922,18 +886,18 @@ mod tests {
     /// nobody is cut off; the notice says the network grows or shrinks.
     #[test]
     fn changing_only_the_size_says_the_network_grows_and_the_router_stays() {
-        let grows = propose(&adopted(), &[("address", "10.77.0.1/23")]);
+        let grows = propose(&adopted(this_job()), &[("address", "10.77.0.1/23")]);
         let notice = grows.plan().steps.first().and_then(|s| s.notice.clone()).unwrap_or_default();
         assert!(!notice.contains("moves from") && !notice.contains("cut off"), "{notice}");
         assert!(notice.contains("grows from 10.77.0.0/24 to 10.77.0.0/23") && notice.contains("stays at 10.77.0.1"), "{notice}");
-        let shrinks = propose(&adopted(), &[("address", "10.77.0.1/25")]);
+        let shrinks = propose(&adopted(this_job()), &[("address", "10.77.0.1/25")]);
         let notice = shrinks.plan().steps.first().and_then(|s| s.notice.clone()).unwrap_or_default();
         assert!(notice.contains("shrinks") && notice.contains("reconnect"), "{notice}");
     }
 
     #[test]
     fn turning_loop_protection_off_keeps_the_address() {
-        let proposal = propose(&adopted(), &[("spanning_tree", "off")]);
+        let proposal = propose(&adopted(this_job()), &[("spanning_tree", "off")]);
         assert!(proposal.is_ready(), "{:?}", proposal.problems());
         let step = &proposal.plan().steps[0];
         assert_eq!(step.commands[0].shown(), "nmcli connection modify wick-lan ipv4.addresses 10.77.0.1/24 bridge.stp no");
@@ -942,7 +906,7 @@ mod tests {
 
     #[test]
     fn nothing_changed_means_nothing_to_run() {
-        assert!(propose(&adopted(), &[("address", "10.77.0.1/24")]).plan().is_empty());
+        assert!(propose(&adopted(this_job()), &[("address", "10.77.0.1/24")]).plan().is_empty());
         let guest = guest_board();
         assert!(propose(&guest, &[("networks", "guest 10.78.0.1/24"), ("vlans", "20 end0 guest")]).plan().is_empty());
     }
@@ -950,7 +914,7 @@ mod tests {
     #[test]
     fn an_overlapping_or_public_address_plans_nothing() {
         for bad in ["192.168.9.1/24", "172.18.0.1/24", "8.8.8.1/24", "100.64.0.1/24"] {
-            let proposal = propose(&adopted(), &[("address", bad)]);
+            let proposal = propose(&adopted(this_job()), &[("address", bad)]);
             assert!(!proposal.is_ready() && proposal.plan().is_empty(), "{bad}");
         }
     }
@@ -962,29 +926,20 @@ mod tests {
     #[test]
     fn a_new_network_is_refused_while_ipv6_listens_at_the_home_address() {
         let with_ipv6 = |listening: bool| {
-            move |way: &WayAbout, look: &Look| {
-                if look == &Look::file(dnsmasq::IPV6_DROP_IN) {
-                    let listen = if listening { "listen-address=fd4a:7f13:c290::1\n" } else { "" };
-                    return Answer::Text(format!("# synthetic\nenable-ra\n{listen}"));
-                }
-                Simulated::new().look(way, look)
-            }
+            let listen = if listening { "listen-address=fd4a:7f13:c290::1\n" } else { "" };
+            Board::recorded().file(dnsmasq::IPV6_DROP_IN, format!("# synthetic\nenable-ra\n{listen}"))
         };
-        let board = Simulated::new();
-        let mut concept = super::super::concept();
-        concept.probe(&|thing| board.has(thing));
-        concept.adopt(&mut with_ipv6(true));
-        concept.look(&mut with_ipv6(true));
+        let mut concept = with_ipv6(true).adopted(this_job());
         let refused = propose(&concept, &[("networks", "guest 10.78.0.1/24")]);
         let says: Vec<&str> = refused.problems().iter().map(|p| p.says.as_str()).collect();
         assert!(says.iter().any(|s| s.contains("listen-address") && s.contains("Turn IPv6 off")), "{says:?}");
-        concept.look(&mut with_ipv6(false));
+        with_ipv6(false).look_again(&mut concept);
         assert!(propose(&concept, &[("networks", "guest 10.78.0.1/24")]).is_ready(), "IPv6 without listen-address lets it be added");
     }
 
     #[test]
     fn a_guest_network_on_the_board_is_one_new_shared_bridge_and_leaves_br_wick_alone() {
-        let proposal = propose(&adopted(), &[("networks", "guest 10.78.0.1/24")]);
+        let proposal = propose(&adopted(this_job()), &[("networks", "guest 10.78.0.1/24")]);
         assert!(proposal.is_ready(), "{:?}", proposal.problems());
         assert_eq!(
             shown(&proposal),
@@ -1003,7 +958,8 @@ mod tests {
 
     #[test]
     fn a_vlan_on_the_boards_cable_port_joins_a_new_network_after_the_network_is_made() {
-        let proposal = propose(&adopted(), &[("networks", "cameras 10.79.0.1/24"), ("vlans", "20 end0 cameras\n30 enx020000000e70 home")]);
+        let proposal =
+            propose(&adopted(this_job()), &[("networks", "cameras 10.79.0.1/24"), ("vlans", "20 end0 cameras\n30 enx020000000e70 home")]);
         assert!(proposal.is_ready(), "{:?}", proposal.problems());
         let steps = shown(&proposal);
         assert_eq!(steps.len(), 3);
@@ -1089,7 +1045,7 @@ mod tests {
             vec![("networks", ""), ("vlans", "")],
             vec![("address", "10.76.0.1/24")],
         ] {
-            for board in [adopted(), guest_board()] {
+            for board in [adopted(this_job()), guest_board()] {
                 let proposal = propose(&board, &typed);
                 let refused = wick_core::reach::refused_commands(&WAY, proposal.plan());
                 assert!(refused.is_empty(), "{typed:?}: {refused:?}");
@@ -1102,20 +1058,14 @@ mod tests {
         // The address pool keeps a fixed address on the simulated board (its
         // NetworkManager way writes the shared folder's file); the home
         // network then reads it through the one reader.
-        let board = Simulated::new();
-        let mut pool = crate::jobs::address_pool::concept();
-        pool.probe(&|thing| board.has(thing));
-        pool.adopt(&mut |way, look| board.look(way, look));
-        pool.look(&mut |way, look| board.look(way, look));
+        let board = Board::recorded();
+        let pool = board.adopted(crate::jobs::address_pool::concept());
         let fixed = pool.propose(&[("fixed".to_string(), "02:00:00:00:00:0e 10.77.0.50 console".to_string())]);
         let way = fixed.way().copied().unwrap_or(WAY);
         for command in fixed.plan().steps.iter().flat_map(|s| &s.commands) {
             assert!(board.run(&way, command).is_ok(), "{}", command.short());
         }
-        let mut home = super::super::concept();
-        home.probe(&|thing| board.has(thing));
-        home.adopt(&mut |way, look| board.look(way, look));
-        home.look(&mut |way, look| board.look(way, look));
+        let home = board.adopted(this_job());
         let proposal = home.propose(&[("address".to_string(), "10.78.0.1/24".to_string())]);
         assert!(
             proposal.problems().iter().any(|p| p.says.contains("fixed addresses outside 10.78.0.0/24: 10.77.0.50")),

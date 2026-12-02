@@ -308,20 +308,12 @@ fn remote_log_step(new: &Settings, seen: &Seen) -> Option<Step> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::concept as this_job;
     use super::*;
     use crate::concept::Concept;
-    use crate::machine::Machine;
-    use crate::simulated::Simulated;
-    use wick_core::{Impact, Proposal};
+    use crate::simulated::test_board::{adopted, Board};
 
-    fn adopted() -> Concept {
-        let board = Simulated::new();
-        let mut concept = super::super::concept();
-        concept.probe(&|thing| board.has(thing));
-        concept.adopt(&mut |way, look| board.look(way, look));
-        concept.look(&mut |way, look| board.look(way, look));
-        concept
-    }
+    use wick_core::{Impact, Proposal};
 
     fn propose(concept: &Concept, typed: &[(&str, &str)]) -> Proposal {
         let typed: Vec<(String, String)> = typed.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
@@ -334,7 +326,7 @@ mod tests {
 
     #[test]
     fn the_board_is_adopted_as_it_is_so_the_first_start_changes_nothing() {
-        let concept = adopted();
+        let concept = adopted(this_job());
         assert_eq!(concept.way().map(|w| w.id), Some("systemd"));
         let settings = concept.settings();
         assert!(settings.contains("\"hostname\": \"wick-board\"") && settings.contains("\"time_zone\": \"Etc/UTC\""));
@@ -344,7 +336,7 @@ mod tests {
 
     #[test]
     fn a_log_server_writes_one_forwarding_file_checks_it_and_restarts_rsyslog() {
-        let proposal = propose(&adopted(), &[("log_server", "192.168.1.20"), ("log_protocol", "tcp")]);
+        let proposal = propose(&adopted(this_job()), &[("log_server", "192.168.1.20"), ("log_protocol", "tcp")]);
         assert!(proposal.is_ready(), "{:?}", proposal.problems());
         let step = &proposal.plan().steps[0];
         let commands = shown(&step.commands);
@@ -358,13 +350,13 @@ mod tests {
 
     #[test]
     fn a_log_server_that_is_not_one_address_is_refused() {
-        let proposal = propose(&adopted(), &[("log_server", "192.0.2.1\" protocol=\"x")]);
+        let proposal = propose(&adopted(this_job()), &[("log_server", "192.0.2.1\" protocol=\"x")]);
         assert!(proposal.problems().iter().any(|p| p.setting.as_deref() == Some("log_server")), "{:?}", proposal.problems());
     }
 
     #[test]
     fn the_page_warns_that_the_boards_battery_clock_reads_1970() {
-        let text = adopted().page().labels().join("\n");
+        let text = adopted(this_job()).page().labels().join("\n");
         assert!(text.contains("no battery clock") && text.contains("Thu 1970-01-01 21:03:51 UTC"));
         assert!(text.contains("21 h 3 min") && text.contains("4.65, 4.36, 4.32"));
         assert!(text.contains("AP-STA-CONNECTED"), "the system log is shown");
@@ -372,7 +364,7 @@ mod tests {
 
     #[test]
     fn a_new_time_zone_is_one_high_impact_step_undone_with_the_zone_read_before() {
-        let proposal = propose(&adopted(), &[("time_zone", "Europe/Berlin")]);
+        let proposal = propose(&adopted(this_job()), &[("time_zone", "Europe/Berlin")]);
         assert!(proposal.is_ready(), "{:?}", proposal.problems());
         let step = &proposal.plan().steps[0];
         assert_eq!(shown(&step.commands), ["timedatectl set-timezone Europe/Berlin"]);
@@ -382,7 +374,7 @@ mod tests {
 
     #[test]
     fn a_new_name_is_one_low_impact_step_undone_with_the_name_read_before() {
-        let proposal = propose(&adopted(), &[("hostname", "Home-Router")]);
+        let proposal = propose(&adopted(this_job()), &[("hostname", "Home-Router")]);
         assert!(proposal.is_ready(), "{:?}", proposal.problems());
         let step = &proposal.plan().steps[0];
         assert_eq!(shown(&step.commands), ["hostnamectl set-hostname home-router"]);
@@ -392,7 +384,7 @@ mod tests {
 
     #[test]
     fn switching_time_sync_off_is_high_impact_and_undone_by_switching_it_on() {
-        let proposal = propose(&adopted(), &[("ntp", "off")]);
+        let proposal = propose(&adopted(this_job()), &[("ntp", "off")]);
         let step = &proposal.plan().steps[0];
         assert_eq!(
             (shown(&step.commands), shown(&step.undo)),
@@ -403,7 +395,7 @@ mod tests {
 
     #[test]
     fn a_restart_is_one_high_impact_step_with_no_undo_and_is_not_stored() {
-        let proposal = propose(&adopted(), &[("reboot", "on")]);
+        let proposal = propose(&adopted(this_job()), &[("reboot", "on")]);
         assert!(proposal.is_ready(), "{:?}", proposal.problems());
         let step = &proposal.plan().steps[0];
         assert_eq!(shown(&step.commands), ["systemctl reboot"]);
@@ -414,47 +406,42 @@ mod tests {
 
     #[test]
     fn a_restart_with_a_rename_in_the_same_plan_is_refused() {
-        let proposal = propose(&adopted(), &[("reboot", "on"), ("hostname", "home-router")]);
+        let proposal = propose(&adopted(this_job()), &[("reboot", "on"), ("hostname", "home-router")]);
         assert!(proposal.problems().iter().any(|p| p.says.contains("as a change of its own")));
     }
 
     #[test]
     fn a_reserved_or_badly_shaped_name_is_refused_before_any_plan() {
         for bad in ["wpad", "-x", "two words", "a.b", "1234"] {
-            let proposal = propose(&adopted(), &[("hostname", bad)]);
+            let proposal = propose(&adopted(this_job()), &[("hostname", bad)]);
             assert!(!proposal.is_ready(), "{bad}");
         }
     }
 
     #[test]
     fn the_page_lists_the_time_zone_names_it_accepts() {
-        let text = adopted().page().labels().join("\n");
+        let text = adopted(this_job()).page().labels().join("\n");
         assert!(text.contains("written Region/City. Regions: Africa, America"), "{text}");
     }
 
     #[test]
     fn a_hostile_time_zone_never_reaches_a_command() {
-        let proposal = propose(&adopted(), &[("time_zone", "Etc/UTC --adjust-system-clock")]);
+        let proposal = propose(&adopted(this_job()), &[("time_zone", "Etc/UTC --adjust-system-clock")]);
         assert!(proposal.problems().iter().any(|p| p.says.contains("not a time zone name")));
         assert!(proposal.plan().is_empty());
     }
 
     /// A board whose /etc/hostname holds a name undo could not put back and
     /// whose clock cannot be asked (written by hand: synthetic).
-    fn odd_board(way: &WayAbout, look: &Look) -> Answer {
-        match look {
-            Look::File { path } if path == HOSTNAME_FILE => Answer::Text("ubuntu.localdomain\n".into()),
-            _ if look == &timedatectl::show() => Answer::Failed("timedatectl: not found".into()),
-            _ => Simulated::new().look(way, look),
-        }
+    fn odd_board() -> Board {
+        Board::recorded()
+            .file(HOSTNAME_FILE, "ubuntu.localdomain\n")
+            .answer_with(timedatectl::show(), Answer::Failed("timedatectl: not found".into()))
     }
 
     #[test]
     fn what_undo_could_not_put_back_cannot_be_changed() {
-        let mut concept = super::super::concept();
-        concept.probe(&|_| true);
-        concept.adopt(&mut odd_board);
-        concept.look(&mut odd_board);
+        let concept = odd_board().adopted(this_job());
         let renamed = propose(&concept, &[("hostname", "router")]);
         assert!(renamed.problems().iter().any(|p| p.says.contains("not a plain host name")));
         let zoned = propose(&concept, &[("time_zone", "Europe/Berlin")]);
@@ -471,7 +458,7 @@ mod tests {
 
     #[test]
     fn the_log_count_asked_for_follows_the_parameter() {
-        let concept = adopted();
+        let concept = adopted(this_job());
         let proposal = propose(&concept, &[("log_lines_shown", "50")]);
         assert!(proposal.is_ready() && proposal.plan().is_empty());
         assert_eq!(proposal.impact(), Impact::High, "a parameter is an advanced setting");

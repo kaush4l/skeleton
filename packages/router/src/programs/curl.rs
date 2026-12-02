@@ -85,6 +85,14 @@ pub fn probe(interface: &str, url: &ProbeUrl, seconds: i64) -> Look {
     Look::command("curl", &args)
 }
 
+/// What the board printed for the internet check through the uplink, by the look that asks: the
+/// simulated machine answers with these (`simulated.rs` gathers every
+/// program's through [`super::RECORDINGS`]).
+pub const RECORDED: &[super::Recorded] = &[super::Recorded {
+    asks: || probe("wlx020000000a90", &ProbeUrl::default(), 5),
+    said: include_str!("../../fixtures/board/curl-generate-204.txt"),
+}];
+
 /// A check address: `http://` or `https://`, a host name or IPv4 address,
 /// an optional port, and a plain path. Nothing else (no user name, no query,
 /// no spaces), so it can only ever be one argument that names one page.

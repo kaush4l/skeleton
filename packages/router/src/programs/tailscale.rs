@@ -34,6 +34,14 @@ pub fn prefs() -> Look {
     Look::command("tailscale", &["debug", "prefs"])
 }
 
+/// What the board printed for these reads, by the look that asks: the
+/// simulated machine answers with these (`simulated.rs` gathers every
+/// program's through [`super::RECORDINGS`]).
+pub const RECORDED: &[super::Recorded] = &[
+    super::Recorded { asks: status, said: include_str!("../../fixtures/board/tailscale-status.json") },
+    super::Recorded { asks: prefs, said: include_str!("../../fixtures/board/tailscale-prefs.json") },
+];
+
 /// What `tailscale status --json` says.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
 pub struct Status {

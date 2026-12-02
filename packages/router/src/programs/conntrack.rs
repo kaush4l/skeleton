@@ -48,6 +48,15 @@ pub fn max() -> Look {
     Look::file(MAX_FILE)
 }
 
+/// What the board printed for these files (the fill and the limit are synthetic, matching the list: fixtures/README.md), by the look that asks: the
+/// simulated machine answers with these (`simulated.rs` gathers every
+/// program's through [`super::RECORDINGS`]).
+pub const RECORDED: &[super::Recorded] = &[
+    super::Recorded { asks: list, said: include_str!("../../fixtures/board/proc-net-nf-conntrack.txt") },
+    super::Recorded { asks: count, said: "4\n" },
+    super::Recorded { asks: max, said: "262144\n" },
+];
+
 /// One conversation, in the direction it was started.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Connection {

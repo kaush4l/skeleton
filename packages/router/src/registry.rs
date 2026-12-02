@@ -261,7 +261,7 @@ mod tests {
     fn every_jobs_numbers_are_named_twice_and_keyed_once() {
         for concept in built() {
             let id = concept.about().id;
-            let metrics = crate::simulated::looked_at(concept).metrics();
+            let metrics = crate::simulated::test_board::adopted(concept).metrics();
             let mut keys: Vec<&str> = metrics.iter().map(|m| m.id.as_str()).collect();
             let count = keys.len();
             keys.sort_unstable();

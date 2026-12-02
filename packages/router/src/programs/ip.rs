@@ -34,6 +34,20 @@ pub fn addresses() -> Look {
     Look::command("ip", &["-j", "addr"])
 }
 
+/// What the board printed for these reads, by the look that asks: the
+/// simulated machine answers with these (`simulated.rs` gathers every
+/// program's through [`super::RECORDINGS`]).
+pub const RECORDED: &[super::Recorded] = &[
+    super::Recorded { asks: addresses, said: include_str!("../../fixtures/board/ip-addr.json") },
+    super::Recorded { asks: links, said: include_str!("../../fixtures/board/ip-link.json") },
+    super::Recorded { asks: neighbours, said: include_str!("../../fixtures/board/ip-neigh.json") },
+    super::Recorded { asks: routes_v4, said: include_str!("../../fixtures/board/ip4-route-all.json") },
+    super::Recorded { asks: routes_v6, said: include_str!("../../fixtures/board/ip6-route-all.json") },
+    super::Recorded { asks: rules_v4, said: include_str!("../../fixtures/board/ip-rule.json") },
+    super::Recorded { asks: rules_v6, said: include_str!("../../fixtures/board/ip-6-rule.json") },
+    super::Recorded { asks: link_stats, said: include_str!("../../fixtures/board/ip-link-stats.json") },
+];
+
 pub fn routes_v4() -> Look {
     Look::command("ip", &["-j", "-4", "route", "show", "table", "all"])
 }

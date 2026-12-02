@@ -123,6 +123,10 @@ reader's test reads both).
 
 Two answers come from `simulated.rs` itself, not from a file here:
 
+Since ARCH-4 the short synthetic files and unit states below sit beside their reader, in that
+program's `RECORDED` list (`programs/conntrack.rs`, `proc.rs`, `rsyslog.rs`, `sshd.rs`,
+`systemctl.rs`); the clock and the folder listing are still the simulated machine's own.
+
 | Command | Answer |
 |---|---|
 | `date -u +%Y-%m-%dT%H:%M:%SZ` | `2026-12-01T00:35:58Z`, the board's clock in `timedatectl.txt` when the recordings were made (synthetic) |

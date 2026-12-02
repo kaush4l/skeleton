@@ -355,20 +355,13 @@ impl Way<RoadRules> for Iproute2Rules {
 
 #[cfg(test)]
 mod tests {
+    use super::super::concept as this_job;
     use super::*;
     use crate::concept::Concept;
     use crate::machine::Machine;
+    use crate::simulated::test_board::{adopted, Board};
     use crate::simulated::Simulated;
     use wick_core::{Impact, Proposal};
-
-    fn adopted() -> Concept {
-        let board = Simulated::new();
-        let mut concept = super::super::concept();
-        concept.probe(&|thing| board.has(thing));
-        concept.adopt(&mut |way, look| board.look(way, look));
-        concept.look(&mut |way, look| board.look(way, look));
-        concept
-    }
 
     fn propose(concept: &Concept, rules: &str) -> Proposal {
         concept.propose(&[("rules".to_string(), rules.to_string())])
@@ -380,7 +373,7 @@ mod tests {
 
     #[test]
     fn the_board_has_no_rules_of_wicks_own() {
-        let concept = adopted();
+        let concept = adopted(this_job());
         assert!(concept.settings().contains("\"rules\": []"));
         let page = concept.page().labels().join("\n");
         assert!(page.contains("Tailscale") && page.contains("5270") && page.contains("IPv6"));
@@ -388,7 +381,7 @@ mod tests {
 
     #[test]
     fn a_rule_with_a_kill_switch_adds_two_kernel_rules_each_undone_by_itself() {
-        let proposal = propose(&adopted(), "10010 from 10.77.0.50/32 use 100 else block");
+        let proposal = propose(&adopted(this_job()), "10010 from 10.77.0.50/32 use 100 else block");
         assert!(proposal.is_ready(), "{:?}", proposal.problems());
         let steps = &proposal.plan().steps;
         assert_eq!(steps.len(), 2);
@@ -400,7 +393,7 @@ mod tests {
 
     #[test]
     fn an_ipv6_rule_uses_ip_dash_6() {
-        let proposal = propose(&adopted(), "10020 from fd4a:7f13:c290::/64 mark 0x100/0xff00 use main");
+        let proposal = propose(&adopted(this_job()), "10020 from fd4a:7f13:c290::/64 mark 0x100/0xff00 use main");
         assert!(proposal.is_ready(), "{:?}", proposal.problems());
         assert_eq!(
             shown(&proposal.plan().steps[0].commands),
@@ -410,25 +403,14 @@ mod tests {
 
     #[test]
     fn rules_wick_does_not_own_are_never_removed() {
-        let proposal = propose(&adopted(), "");
+        let proposal = propose(&adopted(this_job()), "");
         assert!(proposal.is_ready() && proposal.plan().is_empty(), "Tailscale's and the kernel's rules are not wick's");
     }
 
     /// A board with wick's rules already in place (hand-written answer).
     fn with_rules() -> Concept {
         let rules = r#"[{"priority":0,"src":"all","table":"local"},{"priority":10010,"src":"10.77.0.50","table":"100"},{"priority":10011,"src":"10.77.0.50","action":"unreachable"},{"priority":32766,"src":"all","table":"main"}]"#;
-        let answer = move |way: &WayAbout, look: &Look| {
-            if look == &ip::rules_v4() {
-                Answer::Text(rules.into())
-            } else {
-                Simulated::new().look(way, look)
-            }
-        };
-        let mut concept = super::super::concept();
-        concept.probe(&|_| true);
-        concept.adopt(&mut { answer });
-        concept.look(&mut { answer });
-        concept
+        Board::recorded().answer(ip::rules_v4(), rules).adopted(this_job())
     }
 
     #[test]
@@ -449,11 +431,11 @@ mod tests {
 
     #[test]
     fn a_road_rule_by_mark_is_one_kernel_rule_with_wicks_mask() {
-        let proposal = propose(&adopted(), "10030 mark road 2 use 202 else block");
+        let proposal = propose(&adopted(this_job()), "10030 mark road 2 use 202 else block");
         assert!(proposal.is_ready(), "{:?}", proposal.problems());
         assert_eq!(shown(&proposal.plan().steps[0].commands), ["ip rule add priority 10030 fwmark 0x02000000/0x07000000 lookup 202"]);
         assert_eq!(shown(&proposal.plan().steps[1].commands), ["ip rule add priority 10031 fwmark 0x02000000/0x07000000 unreachable"]);
-        let page = adopted().page().labels().join("\n");
+        let page = adopted(this_job()).page().labels().join("\n");
         assert!(page.contains("The gatekeeper marks no road now."), "{page}");
     }
 
@@ -491,17 +473,9 @@ mod tests {
 
     #[test]
     fn with_the_rule_lists_unreadable_the_page_says_not_known_and_nothing_is_planned() {
-        let answer = |way: &WayAbout, look: &Look| {
-            if look == &ip::rules_v4() || look == &nft::ruleset() {
-                Answer::Failed("`ip -j rule` failed: Operation not permitted".into())
-            } else {
-                Simulated::new().look(way, look)
-            }
-        };
-        let mut concept = super::super::concept();
-        concept.probe(&|_| true);
-        concept.adopt(&mut { answer });
-        concept.look(&mut { answer });
+        let refused = Answer::Failed("`ip -j rule` failed: Operation not permitted".into());
+        let concept =
+            Board::recorded().answer_with(ip::rules_v4(), refused.clone()).answer_with(nft::ruleset(), refused).adopted(this_job());
         let proposal = propose(&concept, "10010 from 10.77.0.50/32 use 100");
         assert!(
             proposal.problems().iter().any(|p| p.says.contains("could not be read (ip -j rule, ip -j -6 rule)")),
@@ -515,17 +489,7 @@ mod tests {
     #[test]
     fn a_rule_in_wicks_range_with_unknown_selectors_is_refused_not_touched() {
         let rules = r#"[{"priority":10050,"src":"all","uidrange":"1000-1000","table":"100"}]"#;
-        let answer = move |way: &WayAbout, look: &Look| {
-            if look == &ip::rules_v4() {
-                Answer::Text(rules.into())
-            } else {
-                Simulated::new().look(way, look)
-            }
-        };
-        let mut concept = super::super::concept();
-        concept.probe(&|_| true);
-        concept.adopt(&mut { answer });
-        concept.look(&mut { answer });
+        let concept = Board::recorded().answer(ip::rules_v4(), rules).adopted(this_job());
         let proposal = propose(&concept, "10010 from 10.77.0.50/32 use 100");
         assert!(proposal.problems().iter().any(|p| p.says.contains("Rule 10050 sits in wick's range")));
     }

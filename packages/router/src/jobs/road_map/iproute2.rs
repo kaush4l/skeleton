@@ -215,19 +215,11 @@ fn command(verb: &str, road: &Road) -> Command {
 
 #[cfg(test)]
 mod tests {
+    use super::super::concept as this_job;
     use crate::concept::Concept;
-    use crate::machine::Machine;
-    use crate::simulated::Simulated;
-    use wick_core::Proposal;
+    use crate::simulated::test_board::adopted;
 
-    fn adopted() -> Concept {
-        let board = Simulated::new();
-        let mut concept = super::super::concept();
-        concept.probe(&|thing| board.has(thing));
-        concept.adopt(&mut |way, look| board.look(way, look));
-        concept.look(&mut |way, look| board.look(way, look));
-        concept
-    }
+    use wick_core::Proposal;
 
     fn propose(concept: &Concept, roads: &str) -> Proposal {
         concept.propose(&[("roads".to_string(), roads.to_string())])
@@ -235,12 +227,12 @@ mod tests {
 
     #[test]
     fn the_board_has_no_roads_of_the_owners_own() {
-        assert!(adopted().settings().contains("\"roads\": []"));
+        assert!(adopted(this_job()).settings().contains("\"roads\": []"));
     }
 
     #[test]
     fn a_new_road_is_replaced_in_and_deleted_on_undo() {
-        let proposal = propose(&adopted(), "10.20.0.0/24 via 10.77.0.5 out br-wick cost 10");
+        let proposal = propose(&adopted(this_job()), "10.20.0.0/24 via 10.77.0.5 out br-wick cost 10");
         assert!(proposal.is_ready(), "{:?}", proposal.problems());
         let step = &proposal.plan().steps[0];
         assert_eq!(step.commands[0].shown(), "ip route replace 10.20.0.0/24 via 10.77.0.5 dev br-wick metric 10 table main proto static");
@@ -251,7 +243,7 @@ mod tests {
     /// network reaches the internet; a road out through the uplink does not.
     #[test]
     fn a_road_behind_a_home_device_says_what_else_must_change_for_the_internet() {
-        let proposal = propose(&adopted(), "192.168.50.0/24 via 10.77.0.20\n203.0.113.0/24 via 192.168.8.5");
+        let proposal = propose(&adopted(this_job()), "192.168.50.0/24 via 10.77.0.20\n203.0.113.0/24 via 192.168.8.5");
         assert!(proposal.is_ready(), "{:?}", proposal.problems());
         let notices: Vec<String> = proposal.plan().steps.iter().map(|s| s.notice.clone().unwrap_or_default()).collect();
         assert!(notices[0].contains("192.168.50.0/24 is a network behind a device on br-wick"), "{notices:?}");
@@ -262,7 +254,7 @@ mod tests {
 
     #[test]
     fn an_ipv6_road_uses_ip_dash_6() {
-        let proposal = propose(&adopted(), "fd00:1::/64 out tailscale0");
+        let proposal = propose(&adopted(this_job()), "fd00:1::/64 out tailscale0");
         assert!(proposal.is_ready(), "{:?}", proposal.problems());
         assert!(proposal.plan().steps[0].commands[0].shown().starts_with("ip -6 route replace fd00:1::/64 dev tailscale0"));
     }
@@ -273,7 +265,7 @@ mod tests {
             ("roads".to_string(), "0.0.0.0/0 via 10.77.0.5 out br-wick cost 100".to_string()),
             ("may_change_internet_road".to_string(), "on".to_string()),
         ];
-        let proposal = adopted().propose(&typed);
+        let proposal = adopted(this_job()).propose(&typed);
         assert!(proposal.is_ready(), "{:?}", proposal.problems());
         let step = &proposal.plan().steps[0];
         assert_eq!(step.commands[0].shown(), "ip route replace 0.0.0.0/0 via 10.77.0.5 dev br-wick metric 100 table main proto static");
@@ -287,7 +279,7 @@ mod tests {
 
     #[test]
     fn a_road_with_a_problem_plans_nothing() {
-        let proposal = propose(&adopted(), "default via 10.77.0.5");
+        let proposal = propose(&adopted(this_job()), "default via 10.77.0.5");
         assert!(!proposal.is_ready());
         assert!(proposal.plan().is_empty());
     }

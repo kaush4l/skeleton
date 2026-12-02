@@ -992,7 +992,7 @@ mod tests {
     /// server's settings and restart the home network, high impact).
     #[test]
     fn a_form_sent_back_unchanged_before_wick_wrote_anything_plans_nothing() {
-        let concept = crate::simulated::looked_at(concept());
+        let concept = crate::simulated::test_board::adopted(concept());
         let typed: Vec<(String, String)> = concept.fields().into_iter().map(|f| (f.key, f.value)).collect();
         let proposal = concept.propose(&typed);
         assert!(proposal.problems().is_empty(), "{:?}", proposal.problems());
@@ -1001,7 +1001,7 @@ mod tests {
 
     #[test]
     fn before_the_first_plan_the_now_card_says_the_protection_starts_with_it() {
-        let words = crate::simulated::looked_at(concept()).page().labels().join(" | ");
+        let words = crate::simulated::test_board::adopted(concept()).page().labels().join(" | ");
         assert!(words.contains("not yet: on with the first plan"), "{words}");
         assert!(!words.contains("off (wick has written no settings yet)"), "{words}");
     }
@@ -1010,7 +1010,7 @@ mod tests {
     /// outside the local domain is refused.
     #[test]
     fn other_records_are_planned_into_the_drop_in_and_kept_at_home() {
-        let lookup = crate::simulated::looked_at(concept());
+        let lookup = crate::simulated::test_board::adopted(concept());
         let typed = |records: &str| {
             let pairs = [("local_names", "printer 10.77.0.50"), ("records", records)];
             lookup.propose(&pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect::<Vec<_>>())
@@ -1027,7 +1027,7 @@ mod tests {
 
     #[test]
     fn on_the_recorded_board_the_home_address_is_refused_as_a_server() {
-        let lookup = crate::simulated::looked_at(concept());
+        let lookup = crate::simulated::test_board::adopted(concept());
         let proposal = lookup.propose(&[("servers".to_string(), "10.77.0.1".to_string())]);
         assert!(says(proposal.problems()).contains("10.77.0.1 is the router's own address"), "{:?}", proposal.problems());
     }

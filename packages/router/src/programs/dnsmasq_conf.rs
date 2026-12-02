@@ -236,7 +236,7 @@ mod tests {
     use crate::jobs::blocklist::build::{self, tests::Memory, Files, Mode};
     use crate::machine::Machine;
     use crate::programs::dnsmasq;
-    use crate::simulated::Simulated;
+    use crate::simulated::test_board::Board;
     use wick_core::{Answer, Command, Look, Proposal, WayAbout};
 
     fn home() -> Network {
@@ -305,10 +305,17 @@ mod tests {
             .collect()
     }
 
-    fn concept_on(mut concept: Concept, answer: &mut dyn FnMut(&WayAbout, &Look) -> Answer) -> Concept {
-        concept.probe(&|_| true);
-        concept.adopt(&mut *answer);
-        concept.look(&mut *answer);
+    /// The job on this board, whose blocklist summary is what `wickd
+    /// blocklist-summary` says of [`downloads`] (the blocklist reads its
+    /// downloads only through the summary, round-4 S-1).
+    fn concept_on(mut concept: Concept, board: &Board) -> Concept {
+        let mut answer = |way: &WayAbout, look: &Look| match look {
+            _ if crate::jobs::blocklist::dnsmasq_hosts::summary_asks(look).is_some() => Answer::Text(build::summary(&downloads(), &[])),
+            _ => board.look(way, look),
+        };
+        concept.probe(&|thing| board.has(thing));
+        concept.adopt(&mut answer);
+        concept.look(&mut answer);
         concept
     }
 
@@ -321,16 +328,12 @@ mod tests {
 
     const SHARED: &str = "/etc/NetworkManager/dnsmasq-shared.d/";
 
-    /// The board as recorded, or with a guest network beside the home one;
-    /// with two lists downloaded for the blocklist (synthetic): OISD's
-    /// wildcard list and StevenBlack's hosts list.
-    fn board(with_guest: bool) -> impl FnMut(&WayAbout, &Look) -> Answer + Clone {
-        move |way: &WayAbout, look: &Look| match look {
-            // The blocklist reads its downloads only through the summary
-            // (round-4 S-1).
-            _ if crate::jobs::blocklist::dnsmasq_hosts::summary_asks(look).is_some() => Answer::Text(build::summary(&downloads(), &[])),
-            _ if with_guest => dnsmasq::with_guest_network(way, look),
-            _ => Simulated::new().look(way, look),
+    /// The board as recorded, or with a guest network beside the home one.
+    fn board(with_guest: bool) -> Board {
+        if with_guest {
+            Board::recorded().with_guest_network()
+        } else {
+            Board::recorded()
         }
     }
 
@@ -367,14 +370,14 @@ mod tests {
     /// Every file name lookup, the blocklist and access rules write into
     /// the shared folder, with their switches on, and wick's own drop-in.
     fn files_of_every_job(with_guest: bool) -> Vec<(String, String)> {
-        let mut answer = board(with_guest);
-        let names = concept_on(crate::jobs::name_lookup::concept(), &mut answer);
+        let board = board(with_guest);
+        let names = concept_on(crate::jobs::name_lookup::concept(), &board);
         let names = propose(
             &names,
             &[("servers", "9.9.9.9 dns.quad9.net"), ("dnssec", "on"), ("forced_dns", "on"), ("domain_servers", "corp.example 10.8.0.53")],
         );
-        let blocklist = propose(&concept_on(crate::jobs::blocklist::concept(), &mut answer), &[("list_oisd_small", "on")]);
-        let access = concept_on(crate::jobs::access_rules::concept(), &mut answer);
+        let blocklist = propose(&concept_on(crate::jobs::blocklist::concept(), &board), &[("list_oisd_small", "on")]);
+        let access = concept_on(crate::jobs::access_rules::concept(), &board);
         let access = propose(&access, &[("sites", "homework 02:00:00:00:00:0d video.example")]);
         let mut files = vec![(dnsmasq::DROP_IN.to_string(), dnsmasq::drop_in())];
         for proposal in [&names, &access] {
@@ -390,8 +393,8 @@ mod tests {
 
     /// The file IPv6 at home writes on the recorded board, turned on.
     fn ipv6_file() -> (String, String) {
-        let mut answer = board(false);
-        let ipv6 = propose(&concept_on(crate::jobs::ipv6::concept(), &mut answer), &[("enabled", "on"), ("dhcpv6", "stateless")]);
+        let board = board(false);
+        let ipv6 = propose(&concept_on(crate::jobs::ipv6::concept(), &board), &[("enabled", "on"), ("dhcpv6", "stateless")]);
         written(&ipv6, SHARED).pop().unwrap_or_else(|| panic!("IPv6 writes its drop-in"))
     }
 
@@ -424,8 +427,8 @@ mod tests {
     /// `log-queries` switch) is one dnsmasq takes.
     #[test]
     fn the_blocklists_counting_drop_in_is_one_dnsmasq_takes() {
-        let mut answer = board(false);
-        let blocklist = concept_on(crate::jobs::blocklist::concept(), &mut answer);
+        let board = board(false);
+        let blocklist = concept_on(crate::jobs::blocklist::concept(), &board);
         let counting = propose(&blocklist, &[("list_oisd_small", "on"), ("count_turned_away", "on")]);
         let files = built(&counting, SHARED);
         assert!(files.iter().any(|(_, text)| text.lines().any(|l| l == "log-queries")), "{files:?}");
@@ -435,9 +438,9 @@ mod tests {
     /// Every hosts file the jobs write reads back into the same entries.
     #[test]
     fn every_hosts_file_reads_back_line_for_line() {
-        let mut answer = board(false);
-        let names = propose(&concept_on(crate::jobs::name_lookup::concept(), &mut answer), &[("local_names", "printer 10.77.0.50")]);
-        let blocklist = concept_on(crate::jobs::blocklist::concept(), &mut answer);
+        let board = board(false);
+        let names = propose(&concept_on(crate::jobs::name_lookup::concept(), &board), &[("local_names", "printer 10.77.0.50")]);
+        let blocklist = concept_on(crate::jobs::blocklist::concept(), &board);
         let blocklist = propose(&blocklist, &[("list_stevenblack", "on")]);
         for (path, text) in written(&names, dnsmasq::HOSTS_DIR).into_iter().chain(built(&blocklist, dnsmasq::HOSTS_DIR)) {
             let lines = text.lines().filter(|l| !l.trim().is_empty() && !l.starts_with('#')).count();

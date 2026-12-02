@@ -229,20 +229,13 @@ fn body(s: &Settings, uplinks: &[String]) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::super::concept as this_job;
     use super::*;
     use crate::concept::Concept;
     use crate::machine::Machine;
+    use crate::simulated::test_board::adopted;
     use crate::simulated::Simulated;
     use wick_core::{Command, Impact, Proposal};
-
-    fn adopted() -> Concept {
-        let board = Simulated::new();
-        let mut concept = super::super::concept();
-        concept.probe(&|thing| board.has(thing));
-        concept.adopt(&mut |way, look| board.look(way, look));
-        concept.look(&mut |way, look| board.look(way, look));
-        concept
-    }
 
     fn propose(concept: &Concept, typed: &[(&str, &str)]) -> Proposal {
         let typed: Vec<(String, String)> = typed.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
@@ -259,7 +252,7 @@ mod tests {
 
     #[test]
     fn the_board_has_no_guest_network_yet_and_starts_off() {
-        let concept = adopted();
+        let concept = adopted(this_job());
         assert!(concept.settings().contains("\"on\": false"));
         let text = concept.page().labels().join("\n");
         assert!(text.contains("needs a second network") && text.contains("needs a second Wi-Fi name"));
@@ -267,7 +260,7 @@ mod tests {
 
     #[test]
     fn the_wall_goes_up_before_the_guest_network_exists_and_is_high_impact() {
-        let proposal = propose(&adopted(), &[("on", "on")]);
+        let proposal = propose(&adopted(this_job()), &[("on", "on")]);
         assert!(proposal.is_ready(), "{:?}", proposal.problems());
         let text = file_of(&proposal);
         for expected in [
@@ -292,19 +285,19 @@ mod tests {
 
     #[test]
     fn another_guest_range_moves_the_spoofing_check() {
-        let text = file_of(&propose(&adopted(), &[("on", "on"), ("address", "192.168.50.1/24")]));
+        let text = file_of(&propose(&adopted(this_job()), &[("on", "on"), ("address", "192.168.50.1/24")]));
         assert!(text.contains("ip saddr != 192.168.50.0/24 drop"));
     }
 
     #[test]
     fn nothing_changed_means_nothing_to_run() {
-        assert!(propose(&adopted(), &[("on", "off")]).plan().is_empty());
+        assert!(propose(&adopted(this_job()), &[("on", "off")]).plan().is_empty());
     }
 
     #[test]
     fn the_plan_runs_through_the_simulated_board() {
         let sim = Simulated::new();
-        for command in propose(&adopted(), &[("on", "on")]).plan().steps.iter().flat_map(|s| &s.commands) {
+        for command in propose(&adopted(this_job()), &[("on", "on")]).plan().steps.iter().flat_map(|s| &s.commands) {
             assert!(sim.run(&WAY, command).is_ok(), "{}", command.short());
         }
     }

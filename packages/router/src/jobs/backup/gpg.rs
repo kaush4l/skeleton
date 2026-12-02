@@ -344,6 +344,7 @@ fn open_sealed_step(sealed: &str, own: &Own) -> Step {
 
 #[cfg(test)]
 mod tests {
+
     use super::super::tests::{board_with_settings, forms, kept_wifi, looked, propose, WICKD};
     use super::*;
     use crate::machine::Machine;

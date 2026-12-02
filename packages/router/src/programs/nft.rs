@@ -66,6 +66,14 @@ pub fn ruleset() -> Look {
     Look::command("nft", &["-j", "list", "ruleset"])
 }
 
+/// What the board printed for these reads, by the look that asks: the
+/// simulated machine answers with these (`simulated.rs` gathers every
+/// program's through [`super::RECORDINGS`]).
+pub const RECORDED: &[super::Recorded] = &[
+    super::Recorded { asks: ruleset, said: include_str!("../../fixtures/board/nft-ruleset.json") },
+    super::Recorded { asks: || drop_log(200), said: include_str!("../../fixtures/board/journalctl-kernel-drops.txt") },
+];
+
 /// The folder every wick table's file lives in, one `<table>.nft` each.
 pub const FOLDER: &str = "/etc/wick/nftables";
 

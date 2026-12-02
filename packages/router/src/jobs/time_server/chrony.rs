@@ -177,15 +177,18 @@ mod tests {
     use super::*;
     use crate::concept::Concept;
     use crate::machine::Machine;
+    use crate::simulated::test_board::Board;
     use crate::simulated::Simulated;
 
     /// Synthetic: chrony installed (the board has none), answering that it
     /// has the time; everything else from the recorded board.
     fn with_chrony(file: Option<&str>) -> Concept {
-        let board = Simulated::new();
-        let file = file.map(str::to_string);
-        let mut answer = move |way: &WayAbout, look: &Look| match look {
-            Look::File { path } if path == DROP_IN => file.clone().map_or(Answer::NoSuchFile, Answer::Text),
+        let board = match file {
+            Some(text) => Board::recorded().file(DROP_IN, text),
+            None => Board::recorded(),
+        };
+        // Any chronyc question answers with one source (synthetic).
+        let chronyc = |way: &WayAbout, look: &Look| match look {
             Look::Command { program, .. } if program == "chronyc" => Answer::Text(
                 "C0000201,192.0.2.1,3,1764549358.123,-0.000012,-0.000002,0.000034,-12.345,0.001,0.012,0.012345,0.000456,64.3,Normal\n"
                     .into(),
@@ -194,8 +197,8 @@ mod tests {
         };
         let mut concept = super::super::concept();
         concept.probe(&|_| true);
-        concept.adopt(&mut answer);
-        concept.look(&mut answer);
+        concept.adopt(&mut { chronyc });
+        concept.look(&mut { chronyc });
         concept
     }
 

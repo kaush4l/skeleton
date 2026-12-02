@@ -36,6 +36,12 @@ pub fn ping(count: i64, seconds: i64, target: &str) -> Look {
     Look::command("ping", &["-n", "-c", &count.to_string(), "-w", &seconds.to_string(), "--", target])
 }
 
+/// What the board printed for this read, by the look that asks: the
+/// simulated machine answers with these (`simulated.rs` gathers every
+/// program's through [`super::RECORDINGS`]).
+pub const RECORDED: &[super::Recorded] =
+    &[super::Recorded { asks: || ping(1, 4, "192.168.8.1"), said: include_str!("../../fixtures/board/ping-uplink-router.txt") }];
+
 /// `ping -n -c 1 -w <seconds> [-I <interface>] -- <address>`: one echo
 /// request, leaving through `via` when given.
 pub fn ping_through(address: &str, seconds: u64, via: Option<&str>) -> Look {

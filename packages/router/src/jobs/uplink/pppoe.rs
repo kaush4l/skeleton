@@ -610,9 +610,11 @@ fn profile_file(profile: &str, uuid: Option<&str>, interface: &str, own: &Own) -
 
 #[cfg(test)]
 mod tests {
+    use super::super::concept as this_job;
     use super::*;
     use crate::concept::Concept;
     use crate::machine::Machine;
+    use crate::simulated::test_board::Board;
     use crate::simulated::Simulated;
     use wick_core::{Impact, Proposal};
 
@@ -628,34 +630,25 @@ mod tests {
 
     /// A router logged in over PPPoE on `end0` (hand-written answers; the
     /// board has no DSL line): profile `dsl` on `ppp0` holds the road out.
-    fn dsl(way: &WayAbout, look: &Look) -> Answer {
-        match look {
-            _ if look == &nmcli::list() => Answer::Text(format!(
-                "# synthetic\ndsl:00000000-0000-4000-8000-00000000000e:pppoe:ppp0:yes:{DSL_FILE}\nwick-lan:00000000-0000-4000-8000-000000000001:bridge:br-wick:yes:/etc/NetworkManager/system-connections/wick-lan.nmconnection\n"
-            )),
-            _ if look == &nmcli::show(PROFILE_FIELDS, "dsl") => Answer::Text(
-                "# synthetic\nconnection.id:dsl\nconnection.uuid:00000000-0000-4000-8000-00000000000e\nconnection.type:pppoe\nconnection.interface-name:ppp0\nipv4.method:auto\nipv4.addresses:\nipv4.gateway:\nipv4.dns:\n".into(),
-            ),
-            _ if look == &nmcli::show(PPPOE_FIELDS, "dsl") => {
-                Answer::Text("# synthetic\npppoe.parent:end0\npppoe.username:home123@isp.example\nppp.mtu:0\n".into())
-            }
-            _ if look == &nmcli::device("ppp0") => Answer::Text(
-                "# synthetic\nGENERAL.STATE:100 (connected)\nGENERAL.CONNECTION:dsl\nIP4.ADDRESS[1]:203.0.113.45/32\nIP4.GATEWAY:203.0.113.1\nIP4.DNS[1]:203.0.113.53\n".into(),
-            ),
-            _ if look == &ip::routes_v4() => {
-                Answer::Text(r#"[{"dst":"default","dev":"ppp0","protocol":"static","metric":50,"flags":[]},{"dst":"10.77.0.0/24","dev":"br-wick","protocol":"kernel","scope":"link","flags":[]}]"#.into())
-            }
-            _ => Simulated::new().look(way, look),
-        }
-    }
-
-    fn adopted() -> Concept {
-        let sim = Simulated::new();
-        let mut concept = super::super::concept();
-        concept.probe(&|thing| sim.has(thing));
-        concept.adopt(&mut dsl);
-        concept.look(&mut dsl);
-        concept
+    fn dsl() -> Board {
+        Board::recorded()
+            .answer(
+                nmcli::list(),
+                format!("# synthetic\ndsl:00000000-0000-4000-8000-00000000000e:pppoe:ppp0:yes:{DSL_FILE}\nwick-lan:00000000-0000-4000-8000-000000000001:bridge:br-wick:yes:/etc/NetworkManager/system-connections/wick-lan.nmconnection\n"),
+            )
+            .answer(
+                nmcli::show(PROFILE_FIELDS, "dsl"),
+                "# synthetic\nconnection.id:dsl\nconnection.uuid:00000000-0000-4000-8000-00000000000e\nconnection.type:pppoe\nconnection.interface-name:ppp0\nipv4.method:auto\nipv4.addresses:\nipv4.gateway:\nipv4.dns:\n",
+            )
+            .answer(nmcli::show(PPPOE_FIELDS, "dsl"), "# synthetic\npppoe.parent:end0\npppoe.username:home123@isp.example\nppp.mtu:0\n")
+            .answer(
+                nmcli::device("ppp0"),
+                "# synthetic\nGENERAL.STATE:100 (connected)\nGENERAL.CONNECTION:dsl\nIP4.ADDRESS[1]:203.0.113.45/32\nIP4.GATEWAY:203.0.113.1\nIP4.DNS[1]:203.0.113.53\n",
+            )
+            .answer(
+                ip::routes_v4(),
+                r#"[{"dst":"default","dev":"ppp0","protocol":"static","metric":50,"flags":[]},{"dst":"10.77.0.0/24","dev":"br-wick","protocol":"kernel","scope":"link","flags":[]}]"#,
+            )
     }
 
     fn propose(concept: &Concept, typed: &[(&str, &str)]) -> Proposal {
@@ -668,7 +661,7 @@ mod tests {
 
     #[test]
     fn a_running_pppoe_login_is_adopted_without_its_password() {
-        let concept = adopted();
+        let concept = dsl().adopted(this_job());
         assert_eq!(concept.way().map(|w| w.id), Some("pppoe"));
         let settings = concept.settings();
         for expected in ["\"profile\": \"dsl\"", "\"port\": \"end0\"", "\"user\": \"home123@isp.example\"", "\"password\": \"\""] {
@@ -683,16 +676,19 @@ mod tests {
 
     #[test]
     fn changing_the_adopted_login_asks_for_its_password_once() {
-        let proposal = propose(&adopted(), &[("mtu", "1480")]);
+        let proposal = propose(&dsl().adopted(this_job()), &[("mtu", "1480")]);
         assert!(says(&proposal).contains("type the login password once"), "{}", says(&proposal));
-        assert!(propose(&adopted(), &[("check_internet", "on")]).plan().is_empty(), "nothing to rewrite, no password asked");
+        assert!(
+            propose(&dsl().adopted(this_job()), &[("check_internet", "on")]).plan().is_empty(),
+            "nothing to rewrite, no password asked"
+        );
     }
 
     /// K-37: with a login password saved, sending the field empty keeps it:
     /// the form shows no change for it, and the rewritten profile hides it.
     #[test]
     fn an_empty_login_password_keeps_the_saved_one() {
-        let mut concept = adopted();
+        let mut concept = dsl().adopted(this_job());
         let saved = concept.settings().replace("\"password\": \"\"", "\"password\": \"kept-line-secret\"");
         concept.load(&saved).unwrap_or_else(|why| panic!("{why}"));
         let smaller = propose(&concept, &[("pppoe_password", ""), ("mtu", "1480")]);
@@ -710,7 +706,7 @@ mod tests {
     #[test]
     fn logging_in_writes_the_whole_profile_owner_only_and_never_shows_the_password() {
         let secret = "s3cretZq;pa\\wqrd";
-        let proposal = propose(&adopted(), &[("pppoe_password", secret)]);
+        let proposal = propose(&dsl().adopted(this_job()), &[("pppoe_password", secret)]);
         assert!(proposal.is_ready(), "{:?}", proposal.problems());
         let step = &proposal.plan().steps[0];
         let shown: Vec<String> = step.commands.iter().map(Command::shown).collect();
@@ -730,14 +726,14 @@ mod tests {
             ["nmcli connection reload", "nmcli --wait 15 connection up dsl"]
         );
         assert!(step.commands[0].holds_a_secret(), "written owner-only");
-        let everything = format!("{shown:?} {:?} {:?}", proposal.plan(), adopted().page().labels());
+        let everything = format!("{shown:?} {:?} {:?}", proposal.plan(), dsl().adopted(this_job()).page().labels());
         assert!(!everything.contains("s3cretZq") && !everything.contains("wqrd"), "the password is never shown");
         assert_eq!(proposal.impact(), Impact::High);
     }
 
     #[test]
     fn a_provider_vlan_puts_the_login_on_the_tagged_interface() {
-        let proposal = propose(&adopted(), &[("pppoe_password", "line-pass"), ("vlan_id", "7")]);
+        let proposal = propose(&dsl().adopted(this_job()), &[("pppoe_password", "line-pass"), ("vlan_id", "7")]);
         assert!(proposal.is_ready(), "{:?}", proposal.problems());
         let step = &proposal.plan().steps[0];
         let shown: Vec<String> = step.commands.iter().map(Command::shown).collect();
@@ -751,9 +747,9 @@ mod tests {
 
     #[test]
     fn a_fixed_address_and_a_packet_larger_than_pppoe_carries_are_refused() {
-        let fixed = propose(&adopted(), &[("addressing", "fixed")]);
+        let fixed = propose(&dsl().adopted(this_job()), &[("addressing", "fixed")]);
         assert!(says(&fixed).contains("PPPoE line gets its address from the provider"), "{}", says(&fixed));
-        assert!(!propose(&adopted(), &[("mtu", "1500")]).is_ready(), "RFC 2516 section 7: at most 1492");
+        assert!(!propose(&dsl().adopted(this_job()), &[("mtu", "1500")]).is_ready(), "RFC 2516 section 7: at most 1492");
     }
 
     #[test]
@@ -773,7 +769,7 @@ mod tests {
     #[test]
     fn the_plan_runs_through_the_simulated_board() {
         let sim = Simulated::new();
-        let proposal = propose(&adopted(), &[("pppoe_password", "line-pass")]);
+        let proposal = propose(&dsl().adopted(this_job()), &[("pppoe_password", "line-pass")]);
         for command in proposal.plan().steps.iter().flat_map(|s| &s.commands) {
             assert!(sim.run(&WAY, command).is_ok(), "{}", command.short());
         }
