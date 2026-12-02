@@ -464,7 +464,9 @@ the page and the plan then say how long the radio waits. It needs the
 hostapd way (NetworkManager's hotspot cannot do it), the radio's rules
 (`iw phy`), and a radio whose survey counts busy time per channel (`iw
 dev <radio> survey dump`), which is what the choice compares; otherwise
-it is refused, saying which is missing. Picking a number, or "Plan the
+it is refused, saying which is missing. Changing the band in the same plan
+is fine: the kept number, only a fallback, becomes the new band's first
+channel every country allows (1 or 36). Picking a number, or "Plan the
 move" on Best channel, ends it. Expert note: hostapd's automatic channel
 selection (ACS), `channel=acs_survey` with `acs_exclude_dfs=1`; hostapd
 surveys `acs_num_scans` times (5 unless set) and works out the 40 or 80
