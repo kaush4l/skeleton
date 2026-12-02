@@ -341,7 +341,7 @@ pub const ANSWERS_HELD_MOST: Parameter = Parameter {
     label: "Most answers waiting to be taken",
     help: "While answers that their clients have not taken yet hold more than this, a new request for a page, the API or MCP is answered 503 (try again in a moment) before its page is made, so clients that never read cannot fill wickd's memory.",
     unit: "MiB",
-    default: 32,
+    default: 16,
     min: 4,
     max: 512,
 };

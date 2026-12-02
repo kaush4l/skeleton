@@ -77,3 +77,40 @@ binary. cargo-deny and cargo-audit: NOT CHECKED (not installed here).
 Board binary (`aarch64-unknown-linux-musl`, release): **8,584,160 bytes** after, of 12,000,000.
 Before: not built by this lane at `d13cf98`; the difference from part 1's 8,406,824 carries every
 lane merged since.
+
+# Step A2 (after step A merged at `21f0ca8`)
+
+| id | state | the test's name | commit | what changed, in one line |
+|---|---|---|---|---|
+| the state lane's need 6 | fixed | `pages::tests::the_route_table_names_the_state_views_pages` | af9c0d6 | the table of routes at the top of `pages.rs` has `GET /state`, `GET /state/{table}`; the test reads every route `state/page.rs` adds |
+| the bits lane's need | fixed | `lifecycle::tests::a_refused_plan_never_says_a_kept_secret_goes_to_none` | ad48fea, 38001cd, b2560ce | `setting_changes` adds the secrets' rows only for a ready plan; a refused plan no longer says "(hidden) → (none)" |
+| A199 (the flow lane's P-2, UI-26) | not built | - | - | needs core (below) |
+
+How each was seen failing: the route test said "the route table names GET /state"; the secret test
+(Wi-Fi password kept, then a form with the password left empty and channel 999) found
+`[Changed { label: "Password", before: "(hidden)", after: "(none)" }]`. A ready plan that changes
+the password still says "(hidden) → changed (hidden)" (UI-9's test). The mend is the one place in
+`lifecycle.rs` the coordinator gave; the file stays at its 1,500 lines.
+
+## A199: what it needs
+
+The "Is it you?" card is drawn in `pages.rs` (`confirm_page`), but nothing it can reach says why a
+plan is high: core sets each step's impact from the way's declared `Change` (`Proposal::from_way`)
+and keeps only the `Impact`, not the declared `does`; matching a command to its declaration
+(`Allow::allows_program`, `allows_file`) is `pub(crate)` in core. Needed, in core
+(`core/src/plan.rs`, `declare.rs`; the lifecycle lane's or the architect's call):
+
+1. `Step` keeps the `does` of the high declared change it was rated by (`pub(crate) reason:
+   Option<&'static str>`, set beside `impact` in `from_way`), with `pub fn reason(&self)`; and
+   `Proposal::high_reasons(&self) -> Vec<&'static str>`, each reason once, in step order.
+2. Then `pages.rs` `confirm_page` (this lane, a few lines): "The change to {title} is high impact:
+   it {reasons joined}. Type your password to apply it.", and the general sentence only when the
+   list is empty; `core/src/screen.rs` `approval_banner` and the plan page's waiting card (the
+   look's files) the same.
+
+## The gate (step A2)
+
+`scripts/check.sh` exits 0 on `b2560ce` with `dev/firmware` `21f0ca8` merged: **2,247 tests
+passed, none failed**, the soak (8 clients, 0 broken, p99 43 ms), the board binary
+**8,682,200 bytes** of 12,000,000. cargo-deny and cargo-audit: NOT CHECKED (not installed).
+Lines in other lanes' files this step: `server/src/lifecycle.rs`, the one place given (and its test).

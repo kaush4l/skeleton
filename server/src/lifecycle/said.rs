@@ -253,6 +253,20 @@ impl Said {
         }
     }
 
+    /// The answer kept for one question and when it was read, when it is
+    /// fresh enough for `asking` (a page's terms); never asks the machine.
+    /// For the state view's list, which counts a machine table's rows from
+    /// a kept answer and shows none of its text.
+    pub fn kept(&self, look: &Look, asking: Asking) -> Option<(Arc<Answer>, Duration)> {
+        let kept = lock(&self.kept);
+        let heard = kept.answers.get(look)?;
+        let fresh = match asking.fresh {
+            Fresh::Within(age) => asking.now.saturating_sub(heard.when) < age,
+            Fresh::Round(round) => heard.round == round,
+        };
+        fresh.then(|| (Arc::clone(&heard.answer), heard.when))
+    }
+
     /// The bytes of answers kept now, for the state view's count of its
     /// table beside [`ANSWERS_KEPT_MOST`].
     pub fn bytes(&self) -> usize {
@@ -702,5 +716,17 @@ mod tests {
         assert_eq!(asked.load(Ordering::SeqCst), before, "the picture asked the machine nothing the page's look had not");
         assert_eq!(draw_picture(&life, "not-a-picture", secs(101), &machine()), None);
         let _ = std::fs::remove_dir_all(folder);
+    }
+    /// The state view's list: a kept answer is handed back while it is
+    /// fresh, and nothing is ever asked of the machine for it.
+    #[test]
+    fn a_kept_answer_is_handed_back_without_asking() {
+        let (machine, said) = (Files::default(), Said::new(1000));
+        assert!(said.kept(&file(1), said.asking(secs(1), Fresh::Within(secs(2)))).is_none(), "nothing kept yet");
+        let _ = said.ask(&machine, &reader(), &file(1), "one", said.asking(secs(1), Fresh::Within(secs(2))));
+        let found = said.kept(&file(1), said.asking(secs(2), Fresh::Within(secs(2))));
+        assert!(found.is_some_and(|(answer, when)| when == secs(1) && matches!(answer.as_ref(), Answer::Text(t) if t.len() == 100)));
+        assert!(said.kept(&file(1), said.asking(secs(5), Fresh::Within(secs(2)))).is_none(), "too old for a page");
+        assert_eq!(machine.asked.load(Ordering::SeqCst), 1, "only the look asked");
     }
 }

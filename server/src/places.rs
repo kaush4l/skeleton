@@ -395,9 +395,11 @@ pub fn routes(config: &mut actix_web::web::ServiceConfig) {
 async fn lifecycle_page(req: actix_web::HttpRequest, wick: actix_web::web::Data<crate::wick::Wick>) -> actix_web::HttpResponse {
     let shared = wick.clone();
     let body = actix_web::web::block(move || {
+        let state = crate::state::page::by_stage(&shared);
         let life = shared.life();
         let parameters: Vec<_> = crate::config::PARAMETERS.iter().map(|p| (*p, shared.parameter(p))).collect();
-        wick_core::screen::lifecycle_screen(&all(&life), life.stage(), &parameters)
+        let screen = wick_core::screen::lifecycle_screen(&all(&life), life.stage(), &parameters);
+        wick_core::Node::column(vec![screen, state])
     })
     .await;
     match body {
