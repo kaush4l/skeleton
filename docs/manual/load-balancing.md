@@ -243,9 +243,10 @@ it is not 1 already), `sysctl -w net.ipv4.conf.all.ignore_routes_with_linkdown=1
 Undo: `ip route del default proto static metric 50` (or the shared road put
 back as it was), then the linkdown setting and the hash setting as they were.
 Sharing is refused while either setting cannot be read, since undo could not
-put it back. The page shows each shared uplink whose link is down (from
-NetworkManager: "unavailable", or a Wi-Fi uplink "disconnected"), and whether
-new flows skip it.
+put it back. The page shows each shared uplink whose link is down, by the
+kernel's word: the `linkdown` flag on that next hop in `ip -j route` (each
+next hop has its own `flags` list), not NetworkManager's device state, which
+can lag behind. It also says whether new flows skip it.
 
 Sharing off, one step: `ip route del default proto static metric 50`; undo
 puts the road back exactly as it was read.
@@ -291,7 +292,9 @@ once.
 
 ## Sources
 
-- ip-route(8) (multipath `nexthop ... weight`): https://man7.org/linux/man-pages/man8/ip-route.8.html
+- ip-route(8) (multipath `nexthop ... weight`, NHFLAGS `onlink`): https://man7.org/linux/man-pages/man8/ip-route.8.html
+- A next hop's `flags` in `ip -j route` (`linkdown`, `dead`, `onlink`…): iproute2's
+  `ip/iproute.c`, `print_rta_multipath` calling `print_rt_flags` for each next hop
 - Kernel IP sysctls (`fib_multipath_hash_policy`, `ignore_routes_with_linkdown`, `rp_filter`): https://docs.kernel.org/networking/ip-sysctl.html
   (`Documentation/networking/ip-sysctl.rst`); how the next hops are weighed:
   `fib_rebalance` and `fib_select_multipath` in the kernel's

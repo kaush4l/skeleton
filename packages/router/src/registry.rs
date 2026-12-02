@@ -332,26 +332,75 @@ mod tests {
                     continue;
                 }
                 let text = std::fs::read_to_string(&file).unwrap_or_default();
-                let code = text.split("#[cfg(test)]").next().unwrap_or_default();
-                for line in code.lines().map(str::trim).filter(|l| !l.starts_with("//")) {
-                    for path in ["crate::jobs::", "super::super::"] {
-                        for rest in line.split(path).skip(1) {
-                            let other: String = rest.chars().take_while(|c| c.is_ascii_lowercase() || *c == '_').collect();
-                            if !other.is_empty() && other != job {
-                                found.push(format!("{job}/{name} reaches {other}: {line}"));
-                            }
-                        }
-                    }
-                    if line.contains("crate::registry::") && !reaches_the_registry.iter().any(|(j, _)| *j == job) {
-                        found.push(format!("{job}/{name} reaches the registry: {line}"));
-                    }
-                }
+                let may_reach_the_registry = reaches_the_registry.iter().any(|(j, _)| *j == job);
+                found.extend(reaches_of(&job, &name, &text, may_reach_the_registry));
             }
         }
         assert!(
             found.is_empty(),
             "a job imports another job; name the shared thing in programs/ or a shared module:\n{}",
             found.join("\n")
+        );
+    }
+
+    /// The lines of a job's file outside its tests and comments, to the
+    /// end of the file (K-84): each item behind `#[cfg(test)]` is left out,
+    /// a `mod x;` as one line and an inline module to its closing brace, and
+    /// the lines after it are read again. Braces are counted plainly, so a
+    /// lone brace in a test's string could end the module early: that reads
+    /// test lines as code and fails loudly, never hides code.
+    fn production_code(text: &str) -> Vec<&str> {
+        let mut kept = Vec::new();
+        let mut depth = 0usize;
+        let mut in_test = false;
+        for line in text.lines().map(str::trim).filter(|l| !l.starts_with("//")) {
+            if line.starts_with("#[cfg(test)]") {
+                in_test = true;
+            }
+            if !in_test {
+                kept.push(line);
+                continue;
+            }
+            depth += line.matches('{').count();
+            depth = depth.saturating_sub(line.matches('}').count());
+            let item_ended = depth == 0 && (line.ends_with('}') || line.ends_with(';'));
+            in_test = !item_ended;
+        }
+        kept
+    }
+
+    /// Each line of one job's file that reaches into another job, or into
+    /// the registry when the job may not: `job/file reaches other: line`.
+    fn reaches_of(job: &str, name: &str, text: &str, may_reach_the_registry: bool) -> Vec<String> {
+        let mut found = Vec::new();
+        for line in production_code(text) {
+            for path in ["crate::jobs::", "super::super::"] {
+                for rest in line.split(path).skip(1) {
+                    let other: String = rest.chars().take_while(|c| c.is_ascii_lowercase() || *c == '_').collect();
+                    if !other.is_empty() && other != job {
+                        found.push(format!("{job}/{name} reaches {other}: {line}"));
+                    }
+                }
+            }
+            if line.contains("crate::registry::") && !may_reach_the_registry {
+                found.push(format!("{job}/{name} reaches the registry: {line}"));
+            }
+        }
+        found
+    }
+
+    /// K-84: a test module above the code (inline, or `mod x;`) hides none
+    /// of the code below it, and the test module's own lines are not read.
+    #[test]
+    fn an_import_below_a_test_module_is_seen() {
+        let text = "use super::Settings;\n#[cfg(test)]\nmod handover_tests;\n#[cfg(test)]\nmod tests {\n    use crate::jobs::tunnel::Seen;\n    fn f() { if a { b(); } }\n}\n\nuse crate::jobs::uplink::Settings;\nuse crate::registry::AREAS;\n";
+        let found = reaches_of("address_pool", "mod.rs", text, false);
+        assert_eq!(
+            found,
+            vec![
+                "address_pool/mod.rs reaches uplink: use crate::jobs::uplink::Settings;".to_string(),
+                "address_pool/mod.rs reaches the registry: use crate::registry::AREAS;".to_string(),
+            ]
         );
     }
 

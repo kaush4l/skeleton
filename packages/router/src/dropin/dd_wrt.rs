@@ -625,7 +625,15 @@ fn wireless_network(r: &mut Reader) {
         }
     }
     match r.text(&name("channel")).map(|c| (c, channel_of(c))) {
-        Some(("0", _)) => r.leave(name("channel"), "DD-WRT picked the channel itself. wick has no automatic channel: pick one on the Wireless network page (its survey shows the quietest)."),
+        // 0: the radio chooses its channel itself each time it starts
+        // (DD-WRT's mac80211.c, read for the fact only; see the source list
+        // in docs/dropin/dd-wrt.md, D3). wick's "chosen at start" is the same
+        // choice, without radar channels.
+        Some(("0", _)) if radio.band != Some(Band::Six) => {
+            r.set("wireless-network", "channel", crate::jobs::wireless_network::CHANNEL_AUTO, &[&name("channel")]);
+        }
+        // A 6 GHz radio's channel was left out with its band, above.
+        Some(("0", _)) => {}
         Some((_, Some((band, channel)))) if band != Band::Six => {
             r.set("wireless-network", "channel", channel.to_string(), &[&name("channel")]);
         }
@@ -1508,7 +1516,16 @@ size: 32775 bytes (-7 left)
         let wep = import(&Nvram::from_pairs(&[("wlan0_ssid", "Old"), ("wlan0_security_mode", "wep"), ("wlan0_channel", "0")]));
         assert_eq!(value(&wep, "wireless-network", "security"), None);
         assert!(wep.left_out.iter().any(|l| l.why.contains("WEP")));
-        assert!(wep.left_out.iter().any(|l| l.key == "wlan0_channel" && l.why.contains("picked the channel itself")));
+        assert!(!wep.left_out.iter().any(|l| l.key == "wlan0_channel"), "{:?}", wep.left_out);
+    }
+
+    /// DD-WRT's `<radio>_channel` at 0 has the radio choose its channel
+    /// when it starts: the wireless network job's "chosen at start".
+    #[test]
+    fn a_channel_dd_wrt_chose_at_start_comes_across_as_chosen_at_start() {
+        let auto = import(&Nvram::from_pairs(&[("wlan0_ssid", "Home"), ("wlan0_net_mode", "mixed"), ("wlan0_channel", "0")]));
+        assert_eq!(value(&auto, "wireless-network", "channel").as_deref(), Some(crate::jobs::wireless_network::CHANNEL_AUTO));
+        assert!(!auto.left_out.iter().any(|l| l.key == "wlan0_channel"), "{:?}", auto.left_out);
     }
 
     #[test]

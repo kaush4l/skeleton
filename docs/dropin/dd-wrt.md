@@ -506,7 +506,7 @@ Name formats are [published] at the sources given unless marked [inferred].
 | `dns_redirect`, `dnssec` | name-lookup › forced_dns, dnssec | [N3, N1] |
 | `wlanN_*` (newer mac80211), `athN_*` (older), `wlN_*` (Broadcom) | wireless-network | the first family present; of its radios that are on and in AP mode, the 5 GHz one, else the first; the others are left out as one line each [N3, K7, N1] |
 | `…_ssid` | name | at most 32 bytes |
-| `…_channel` | band, channel | MHz on mac80211 (`5180` → 36), a number on Broadcom; `0` (automatic) is left out: wick has no automatic channel [N3, N1] |
+| `…_channel` | band, channel | MHz on mac80211 (`5180` → 36), a number on Broadcom; `0` (the radio chooses at start) → `auto`, the Wireless network page's "chosen at start", which never takes a radar channel [N3, N1, D3] |
 | `…_channelbw` (mac80211), `…_nbw` (Broadcom) | width | `20`, `40`/`2040` → 40 [N3]; `80` [inferred]; others left out |
 | `…_akm`, `…_security_mode`, `…_psk`/`_psk2`/`_psk3`/`_sae` | security | `psk2 psk3` → WPA2/WPA3; `psk3`/`sae` → WPA3 [inferred]; `psk2` → WPA2; WPA1 alone → WPA2 with a note; `wpa`/`wpa2`/`wpa3` → Enterprise; open or WEP → left out; a word wick does not know, with a pass phrase → WPA2 with that pass phrase and a note (the name and its password move together) [N1, N3] |
 | `…_wpa_psk` | password (secret) | 8–63 plain characters; a raw 64-digit key is left out [N1] |
@@ -649,7 +649,11 @@ firewall's source match), read on the `mirror/dd-wrt` copy on GitHub, 2026-12-01
 only, nothing copied · D2 the same tree's `services/networking/wifi/mac80211.c` and `madwifi.c`
 (every radio's country from `wlan0_regdomain`, default `UNITED_STATES`) and
 `libutils/libwireless/country.c` (the name-to-letters lookup), same day, for the facts only;
-the table wick uses is made from the time zone database's `iso3166.tab` (public domain) · N5 https://forum.dd-wrt.com/phpBB2/viewtopic.php?t=164161,
+the table wick uses is made from the time zone database's `iso3166.tab` (public domain) · D3
+the same tree's `services/networking/wifi/mac80211.c` (`setupHostAP_generic_ath9k`: a radio's
+`<prefix>_channel` read with 0 when unset, and 0 has DD-WRT choose a channel itself as the radio
+starts, through `mac80211autochannel`), read on the `mirror/dd-wrt` copy on GitHub, 2026-12-01,
+for the fact only, nothing copied · N5 https://forum.dd-wrt.com/phpBB2/viewtopic.php?t=164161,
 https://forum.dd-wrt.com/phpBB2/viewtopic.php?p=1097456 · N6
 https://forum.dd-wrt.com/phpBB2/viewtopic.php?t=325657 · B1
 https://forum.dd-wrt.com/phpBB2/viewtopic.php?p=894018 · B2

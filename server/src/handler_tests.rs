@@ -1118,3 +1118,51 @@ fn a_session_cookie_from_another_address_is_told_to_log_in_again_and_journaled_o
     });
     let _ = std::fs::remove_dir_all(folder);
 }
+
+/// K-37, the jobs' side: a secret field whose help says "Leave empty to
+/// keep" keeps the secret it has when it is sent empty beside another
+/// change: "What changes" has no row for it (the server's own rows, as
+/// `setting_changes` makes them, form and secrets both), the secret is still
+/// in the settings, and its value is on no line the owner sees.
+#[test]
+fn a_secret_left_empty_keeps_the_one_it_has_and_shows_no_change() {
+    type Typed = &'static [(&'static str, &'static str)];
+    let enterprise: Typed =
+        &[("security", "enterprise"), ("radius_server", "192.168.1.10"), ("radius_secret", "kept-K37-radius-secret-0123")];
+    let hosting: Typed = &[("provider", "duckdns"), ("public_name", "myhome.duckdns.org"), ("token", "kept-K37-0123-4567-89ef-0123abcdef")];
+    // (job, what makes the secret kept, the secret's field, another change).
+    // The guest password and the PPPoE password are checked in their ways'
+    // tests: the simulated board has no guest bridge and no PPPoE login.
+    let cases: [(&str, Typed, &str, (&str, &str)); 4] = [
+        ("wireless-network", &[("password", "kept-K37-home-pass")], "password", ("name", "wick-other")),
+        ("wireless-network", enterprise, "radius_secret", ("radius_server", "192.168.1.11")),
+        ("uplink", &[("wifi_password", "kept-K37-uplink-pass")], "wifi_password", ("check_internet", "on")),
+        ("hosting", hosting, "token", ("public_name", "other.duckdns.org")),
+    ];
+    let typed = |pairs: &[(&str, &str)]| pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect::<Vec<_>>();
+    for (job, first, key, other) in cases {
+        let (wick, folder) = wick(&format!("empty-keeps-{job}-{key}"));
+        let mut life = wick.life.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let kept = first.iter().find(|(k, _)| *k == key).map(|(_, v)| *v).unwrap_or_default();
+        let made = life.propose(job, &typed(first), Actor::Owner, Duration::ZERO).unwrap_or_else(|why| panic!("{job}: {why}"));
+        let problems = life.plan(&made).map(|p| format!("{:?}", p.proposal.problems())).unwrap_or_default();
+        life.apply(&made, Actor::Owner, Duration::ZERO).unwrap_or_else(|why| panic!("{job} {key}: {why} {problems}"));
+        // A change that needs no keep-or-undo is kept as it is applied.
+        if let Err(why) = life.keep(Actor::Owner, Duration::ZERO) {
+            assert!(why.contains("no change waiting"), "{job}: {why}");
+        }
+        let plan =
+            life.propose(job, &typed(&[(key, ""), other]), Actor::Owner, Duration::ZERO).unwrap_or_else(|why| panic!("{job}: {why}"));
+        let ready = life.plan(&plan).map(|p| p.proposal.problems().to_vec()).unwrap_or_default();
+        assert!(ready.is_empty(), "{job} {key}: {ready:?}");
+        let rows = life.setting_changes(&plan);
+        let field = life.concept(job).and_then(|c| c.fields().into_iter().find(|f| f.key == key)).unwrap_or_else(|| panic!("{key}"));
+        assert!(!rows.is_empty() && rows.iter().all(|r| r.label != field.label), "{job} {key}: {rows:?}");
+        let proposed = life.plan(&plan).map(|p| p.proposal.settings().to_string()).unwrap_or_default();
+        assert!(proposed.contains(kept), "{job} {key}: the secret is kept");
+        let shown = format!("{rows:?} {:?}", life.plan_screen(&plan, Duration::ZERO).map(|page| page.labels().join("\n")));
+        assert!(!shown.contains(kept), "{job} {key}: the kept secret is shown: {shown}");
+        drop(life);
+        let _ = std::fs::remove_dir_all(folder);
+    }
+}

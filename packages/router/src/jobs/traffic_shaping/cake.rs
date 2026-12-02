@@ -244,7 +244,7 @@ pub const PTM_OVERHEAD: u32 = 30;
 /// queue replaced on a line whose type changed keeps no old minimum.
 pub const ETHERNET_SMALLEST: u32 = 84;
 
-fn cake_overhead(shape: &Shape) -> u32 {
+pub(super) fn cake_overhead(shape: &Shape) -> u32 {
     match (shape.overhead, shape.link) {
         (0, LinkLayer::Ethernet) => ETHERNET_OVERHEAD,
         (0, LinkLayer::Atm) => ATM_OVERHEAD,
@@ -254,7 +254,7 @@ fn cake_overhead(shape: &Shape) -> u32 {
 }
 
 /// CAKE's `mpu`: the smallest packet the line carries.
-fn smallest_packet(link: LinkLayer) -> u32 {
+pub(super) fn smallest_packet(link: LinkLayer) -> u32 {
     match link {
         LinkLayer::Ethernet => ETHERNET_SMALLEST,
         LinkLayer::Atm | LinkLayer::Ptm => 0,

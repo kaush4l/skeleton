@@ -120,6 +120,20 @@ pub struct Nexthop {
     /// How large a share of new flows it gets (1 to 256).
     #[serde(default)]
     pub weight: Option<u32>,
+    /// The kernel's flags on this next router alone, as `ip -j route`
+    /// prints them in each next hop's own `flags` list (iproute2's
+    /// `print_rta_multipath` calls `print_rt_flags` per next hop):
+    /// `linkdown` (its link has no carrier), `dead`, `onlink` (ip-route(8),
+    /// NHFLAGS) and the rest of that function's words.
+    #[serde(default)]
+    pub flags: Vec<String>,
+}
+
+impl Nexthop {
+    /// The kernel says this next router's link is down (no carrier).
+    pub fn link_down(&self) -> bool {
+        self.flags.iter().any(|f| f == "linkdown")
+    }
 }
 
 impl Route {
