@@ -456,7 +456,7 @@ pub fn suggested_name(d: &Device) -> String {
 
 /// The concept: this job with its ways.
 pub fn concept() -> crate::concept::Concept {
-    crate::concept::Concept::new(Devices).way(neighbours::Neighbours).build()
+    crate::concept::Concept::new(Devices).way(neighbours::Neighbours::new()).build()
 }
 
 #[cfg(test)]
