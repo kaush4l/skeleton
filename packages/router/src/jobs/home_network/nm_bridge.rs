@@ -44,7 +44,13 @@
 //!    ipv4.addresses <address>`, then the same restarts for its bridge;
 //! 5. add a network: `nmcli connection add type bridge ...`, `nmcli
 //!    connection up wick-net-<name>`;
-//! 6. add a VLAN port: `nmcli connection add type vlan ...`.
+//! 6. add a VLAN port: `nmcli connection add type vlan ...`;
+//! 7. wired out, a cable port taken out of the home bridge or joined to it:
+//!    `nmcli connection delete wick-wired-<port>`, or `nmcli connection add
+//!    type ethernet con-name wick-wired-<port> ifname <port>
+//!    connection.master br-wick connection.slave-type bridge
+//!    connection.autoconnect-priority 10` (NetworkManager joins the port when
+//!    a cable is there; the priority wins over its own "Wired connection N").
 //!
 //! Undo puts back what was read: the old fields, a deleted profile made
 //! again from its fields as read, a new profile deleted. Every step is high
@@ -64,7 +70,9 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use wick_core::{Allow, Answer, Answers, Change, Command, Look, Need, Plan, Problem, Step, Thing, Way, WayAbout};
 
-use super::{CablePort, HomeNetwork, HomeNetworkName, Joins, Member, Network, NetworkSeen, Seen, Settings, Vlan, VlanId, VlanSeen};
+use super::{
+    CablePort, HomeNetwork, HomeNetworkName, Joins, Member, Network, NetworkSeen, Seen, Settings, Vlan, VlanId, VlanSeen, WiredSeen,
+};
 use crate::address_plan::{self, Prefix};
 use crate::net::IfName;
 use crate::networks;
@@ -83,6 +91,7 @@ pub const READS: &[Allow] = &[
     nmcli::READ_HOME,
     nmcli::READ_LIST,
     nmcli::READ_VLAN,
+    nmcli::READ_WIRED,
     nmcli::READ_PARENT,
     nmcli::READ_DEVICE_LIST,
     ip::READ_ADDRESSES,
@@ -93,6 +102,7 @@ pub const READS: &[Allow] = &[
     dnsmasq::READ_OWN_FIXED_ADDRESSES,
     dnsmasq::READ_POOL_UNIT,
     dnsmasq::READ_IPV6_DROP_IN,
+    dnsmasq::READ_TAILSCALE_DROP_IN,
     nft::READ_RULESET,
 ];
 
@@ -111,6 +121,8 @@ pub const CHANGES: &[Change] = &[
     nmcli::REMOVE_NETWORK,
     nmcli::ADD_VLAN,
     nmcli::REMOVE_VLAN,
+    nmcli::ADD_WIRED,
+    nmcli::REMOVE_WIRED,
 ];
 
 pub const WAY: WayAbout = WayAbout {
@@ -160,6 +172,9 @@ pub struct Facts {
     /// The IPv6 job's file in the shared folder holds `listen-address=`
     /// (`None`: it could not be read).
     pub ipv6_listens: Option<bool>,
+    /// The blocklist's file in the shared folder makes dnsmasq answer on
+    /// Tailscale (`None`: it could not be read).
+    pub tailscale_listens: Option<bool>,
 }
 
 /// A bridge profile's fields as read and checked, so undo puts them back
@@ -245,9 +260,11 @@ impl Way<HomeNetwork> for NmBridge {
         looks.extend(bridges.iter().filter(|b| crate::net::is_interface_name(b)).map(|b| dnsmasq::pool_unit_state(b)));
         looks.extend(networks::network_profiles(&facts.list).iter().map(|p| nmcli::show(nmcli::HOME_FIELDS, &p.name)));
         looks.extend(nmcli::vlan_profiles(&facts.list).iter().map(|p| nmcli::show(nmcli::VLAN_FIELDS, &p.name)));
+        looks.extend(nmcli::wired_profiles(&facts.list).iter().map(|p| nmcli::show(nmcli::WIRED_FIELDS, &p.name)));
         looks.extend(uplink_profiles(&facts.list).iter().map(|p| nmcli::parent(&p.name)));
         looks.push(nft::ruleset());
         looks.push(Look::file(dnsmasq::IPV6_DROP_IN));
+        looks.push(Look::file(dnsmasq::TAILSCALE_DROP_IN));
         looks
     }
 
@@ -286,6 +303,7 @@ impl Way<HomeNetwork> for NmBridge {
         let ports = |bridge: &str| Ports { members: members(bridge), access_points: iw::access_points_in(bridge, &interfaces, &radios) };
         see_networks(&mut seen, &mut facts, answers, &ports);
         see_vlans(&mut seen, &facts, answers);
+        see_wired(&mut seen, &facts, answers);
         seen.cable_ports = cable_ports(&devices, &interfaces);
         seen.claims = address_plan::seen_claims(&interfaces, &named_networks(&seen));
         let bridges = bridges(&seen, &facts);
@@ -296,6 +314,7 @@ impl Way<HomeNetwork> for NmBridge {
         facts.pool_units =
             bridges.into_iter().filter(|b| systemctl::running(answers.get(&dnsmasq::pool_unit_state(b))) == Some(true)).collect();
         facts.ipv6_listens = dnsmasq::ipv6_listens(answers.get(&Look::file(dnsmasq::IPV6_DROP_IN)));
+        facts.tailscale_listens = dnsmasq::answers_on_tailscale(answers.get(&Look::file(dnsmasq::TAILSCALE_DROP_IN)));
         seen.own_pool_runs = seen.bridge.as_ref().map(|b| facts.pool_runs_on(b));
         seen.shared_elsewhere = match (answers.get(&nft::ruleset()), seen.address) {
             (Some(Answer::Text(text)), Some(address)) => {
@@ -333,6 +352,12 @@ impl Way<HomeNetwork> for NmBridge {
             spanning_tree: seen.spanning_tree.unwrap_or(false),
             networks,
             vlans,
+            wired_ports: seen
+                .wired
+                .iter()
+                .filter(|w| seen.bridge.as_deref() == Some(w.bridge.as_str()))
+                .filter_map(|w| IfName::parse(&w.port).ok())
+                .collect(),
             tuning: Default::default(),
         };
         (settings, Own { profile: DEFAULT_PROFILE.to_string() })
@@ -420,6 +445,17 @@ pub(super) fn bridge_problems(new: &Settings, own: &Own, seen: &Seen, facts: &Fa
         )),
         _ => {}
     }
+    match (adds_a_network, facts.tailscale_listens) {
+        (true, Some(true)) => problems.push(Problem::about(
+            "networks",
+            "The blocklist answers names on Tailscale (interface=tailscale0 in wick-tailscale.conf), and every network NetworkManager shares reads that file: a new network's dnsmasq would try the same address and stop. Turn \"Ad block everywhere through Tailscale\" off on the blocklist page first, then add the network.",
+        )),
+        (true, None) => problems.push(Problem::about(
+            "networks",
+            format!("{} could not be read, so whether a new network's dnsmasq could start is not known.", dnsmasq::TAILSCALE_DROP_IN),
+        )),
+        _ => {}
+    }
     for network in &seen.networks {
         let wanted = new.networks.iter().find(|n| n.name.as_str() == network.name);
         let touched = wanted.is_none_or(|w| Some(w.address) != network.address);
@@ -444,6 +480,7 @@ pub(super) fn steps_for(new: &Settings, own: &Own, seen: &Seen, facts: &Facts) -
     let Some(main_bridge) = seen.bridge.clone() else { return Vec::new() };
     let mut steps = Vec::new();
     steps.extend(vlans_going(new, seen, &main_bridge).into_iter().map(remove_vlan_step));
+    steps.extend(wired_going(new, seen).into_iter().map(remove_wired_step));
     for network in seen.networks.iter().filter(|n| !new.networks.iter().any(|w| w.name.as_str() == n.name)) {
         steps.extend(remove_network_step(network, facts));
     }
@@ -456,6 +493,7 @@ pub(super) fn steps_for(new: &Settings, own: &Own, seen: &Seen, facts: &Facts) -
         }
     }
     steps.extend(vlans_coming(new, seen, &main_bridge).into_iter().map(|v| add_vlan_step(v, &main_bridge)));
+    steps.extend(wired_coming(new, seen, &main_bridge).into_iter().map(|p| add_wired_step(p, &main_bridge)));
     steps
 }
 
@@ -602,6 +640,24 @@ fn see_vlans(seen: &mut Seen, facts: &Facts, answers: &Answers) {
     }
 }
 
+/// Each `wick-wired-*` profile: its cable port and bridge.
+fn see_wired(seen: &mut Seen, facts: &Facts, answers: &Answers) {
+    for profile in nmcli::wired_profiles(&facts.list) {
+        let Some(Answer::Text(text)) = answers.get(&nmcli::show(nmcli::WIRED_FIELDS, &profile.name)) else {
+            seen.notes.push(format!("The wired-out profile {} could not be read.", profile.name));
+            continue;
+        };
+        let fields = nmcli::parse_fields(text);
+        let get = |key: &str| fields.get(key).cloned().unwrap_or_default();
+        seen.wired.push(WiredSeen {
+            port: get("connection.interface-name"),
+            profile: profile.name.clone(),
+            bridge: get("connection.master"),
+            active: profile.active,
+        });
+    }
+}
+
 /// The restarts a rebuilt bridge needs: bring its profile up, restart
 /// hostapd for each access point in it (hostapd puts the radio back into
 /// the bridge), and the address pool's own dnsmasq if it runs there (its
@@ -718,6 +774,35 @@ fn add_vlan_step(vlan: &Vlan, main: &str) -> Step {
         .notice(format!(
             "Frames tagged {} on {} join {bridge} as soon as a cable is there; untagged frames on {} are not changed. The switch must tag the same number.",
             vlan.id, vlan.port, vlan.port
+        ))
+}
+
+/// The wired-out ports to take away: gone from the settings.
+fn wired_going<'a>(new: &Settings, seen: &'a Seen) -> Vec<&'a WiredSeen> {
+    seen.wired
+        .iter()
+        .filter(|w| !new.wired_ports.iter().any(|p| p.as_str() == w.port) || Some(w.bridge.as_str()) != seen.bridge.as_deref())
+        .collect()
+}
+
+/// The wired-out ports to make: new in the settings.
+fn wired_coming<'a>(new: &'a Settings, seen: &Seen, main: &str) -> Vec<&'a IfName> {
+    new.wired_ports.iter().filter(|p| !seen.wired.iter().any(|w| w.port == p.as_str() && w.bridge == main)).collect()
+}
+
+fn remove_wired_step(wired: &WiredSeen) -> Step {
+    Step::new(format!("Take {} out of the home network (wired out)", wired.port))
+        .run(nmcli::delete(&wired.profile))
+        .undo(nmcli::add_wired(&wired.port, &wired.bridge))
+        .notice(format!("Whatever is plugged into {} loses its home network ({}).", wired.port, wired.bridge))
+}
+
+fn add_wired_step(port: &IfName, main: &str) -> Step {
+    Step::new(format!("Wired out: join {port} to {main}"))
+        .run(nmcli::add_wired(port.as_str(), main))
+        .undo(nmcli::delete(&nmcli::wired_profile(port.as_str())))
+        .notice(format!(
+            "A computer, switch or Wi-Fi access point plugged into {port} joins {main} as soon as a cable is there: it gets a home address and the blocklist's names over the cable. Nothing on the home network drops."
         ))
 }
 
@@ -1038,12 +1123,82 @@ mod tests {
         );
     }
 
+    /// Wired out on the recorded board: both cable ports have no cable yet;
+    /// joining end0 is one step that adds a bridge-port profile (nothing is
+    /// restarted, nobody drops), and undo deletes it.
+    #[test]
+    fn wired_out_on_the_boards_cable_port_is_one_new_bridge_port_profile() {
+        let proposal = propose(&adopted(this_job()), &[("wired_ports", "end0")]);
+        assert!(proposal.is_ready(), "{:?}", proposal.problems());
+        assert_eq!(
+            shown(&proposal),
+            [[
+                "nmcli connection add type ethernet con-name wick-wired-end0 ifname end0 connection.master br-wick connection.slave-type bridge connection.autoconnect-priority 10"
+            ]]
+        );
+        let step = &proposal.plan().steps[0];
+        assert_eq!(step.undo[0].shown(), "nmcli connection delete wick-wired-end0");
+        assert!(step.notice.as_deref().is_some_and(|n| n.contains("Nothing on the home network drops")), "{:?}", step.notice);
+        assert!(wick_core::reach::refused_commands(&WAY, proposal.plan()).is_empty());
+        let both = propose(&adopted(this_job()), &[("wired_ports", "end0\nenx020000000e70")]);
+        assert_eq!(both.plan().steps.len(), 2, "{:?}", both.problems());
+    }
+
+    #[test]
+    fn wired_out_refuses_the_uplink_a_radio_a_port_twice_and_a_port_under_a_vlan() {
+        let says = |concept: &Concept, typed: &[(&str, &str)]| -> String {
+            propose(concept, typed).problems().iter().map(|p| p.says.clone()).collect::<Vec<_>>().join(" | ")
+        };
+        let board = adopted(this_job());
+        assert!(says(&board, &[("wired_ports", "wlx020000000a90")]).contains("carries the uplink"));
+        assert!(says(&board, &[("wired_ports", "wlp3s0")]).contains("not a cable port"));
+        assert!(says(&board, &[("wired_ports", "end0\nend0")]).contains("listed twice"));
+        assert!(says(&board, &[("wired_ports", "end0"), ("vlans", "20 end0 home")]).contains("carries a VLAN port"));
+        let login = on_a_login().adopted(this_job());
+        assert!(says(&login, &[("wired_ports", "end0")]).contains("carries the uplink"), "the port under a PPPoE login");
+    }
+
+    // Synthetic: the board after this way joined end0 (no cable yet).
+    const WIRED_LIST: &str = "wick-lan:00000000-0000-4000-8000-000000000001:bridge:br-wick:yes:/etc/NetworkManager/system-connections/wick-lan.nmconnection\nwick-wired-end0:00000000-0000-4000-8000-000000000031:802-3-ethernet::no:/etc/NetworkManager/system-connections/wick-wired-end0.nmconnection\n";
+    const WIRED: &str =
+        "connection.id:wick-wired-end0\nconnection.interface-name:end0\nconnection.master:br-wick\nconnection.slave-type:bridge\n";
+
+    #[test]
+    fn a_wired_out_port_is_adopted_shown_and_taken_out_with_an_undo() {
+        let concept = Board::recorded()
+            .answer(nmcli::list(), WIRED_LIST)
+            .answer(nmcli::show(nmcli::WIRED_FIELDS, "wick-wired-end0"), WIRED)
+            .adopted(this_job());
+        assert!(concept.settings().contains("\"wired_ports\": [\n      \"end0\"\n    ]"), "{}", concept.settings());
+        let page = concept.page().labels().join("\n");
+        assert!(page.contains(super::super::WIRED_LABEL) && page.contains("wired out (home network)"), "{page}");
+        assert!(propose(&concept, &[("wired_ports", "end0")]).plan().is_empty());
+        let out = propose(&concept, &[("wired_ports", "")]);
+        assert_eq!(shown(&out), [["nmcli connection delete wick-wired-end0"]]);
+        assert_eq!(
+            out.plan().steps[0].undo[0].shown(),
+            "nmcli connection add type ethernet con-name wick-wired-end0 ifname end0 connection.master br-wick connection.slave-type bridge connection.autoconnect-priority 10"
+        );
+    }
+
+    /// The blocklist's Tailscale file is read by every shared dnsmasq: a
+    /// new network is refused while it is there (as with IPv6's).
+    #[test]
+    fn a_new_network_is_refused_while_the_blocklist_answers_on_tailscale() {
+        let concept = Board::recorded().file(dnsmasq::TAILSCALE_DROP_IN, dnsmasq::tailscale_drop_in()).adopted(this_job());
+        let says: Vec<String> =
+            propose(&concept, &[("networks", "guest 10.78.0.1/24")]).problems().iter().map(|p| p.says.clone()).collect();
+        assert!(says.iter().any(|s| s.contains("tailscale0") && s.contains("blocklist page")), "{says:?}");
+        assert!(propose(&concept, &[("wired_ports", "end0")]).is_ready(), "wired out is fine beside it");
+    }
+
     #[test]
     fn every_plan_uses_only_what_the_way_declared() {
         for typed in [
             vec![("networks", "guest 10.78.0.1/24"), ("vlans", "20 end0 guest")],
             vec![("networks", ""), ("vlans", "")],
             vec![("address", "10.76.0.1/24")],
+            vec![("wired_ports", "enx020000000e70")],
         ] {
             for board in [adopted(this_job()), guest_board()] {
                 let proposal = propose(&board, &typed);

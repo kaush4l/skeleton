@@ -423,6 +423,37 @@ cat --no-pager -n <lines>`; answers from the blocklist's hosts file and
 
 Default: off.
 
+### Ad block everywhere through Tailscale
+
+On: the router's name server also answers on its Tailscale address (the
+board's `100.x` address on `tailscale0`), never on the uplink. Then, in the
+Tailscale admin console, **DNS**, **Nameservers**, **Add nameserver**,
+**Custom**, enter that address (the page shows it) and turn on **Override
+local DNS**. Every phone and laptop on your tailnet then gets the blocklist
+on any network: at work, on mobile data, in a café. Only their name
+questions come to the router; the rest of their traffic goes its own way
+(no exit node, nothing routed through the board). Turning it on or off
+restarts the home network (every device drops for a few seconds).
+
+Refused while another network (a guest network) is shared: each shared
+network's dnsmasq reads the same folder, and the second one would try the
+same address and stop. Refused while Tailscale has no tailnet address on the
+router (log it in first, Tunnel page), and while the address pool's own
+dnsmasq answers the home's names. Expert note: the drop-in
+`/etc/NetworkManager/dnsmasq-shared.d/wick-tailscale.conf` holds
+`interface=tailscale0` and `no-dhcp-interface=tailscale0`. NetworkManager
+runs dnsmasq with `--bind-interfaces --except-interface=lo
+--listen-address=10.77.0.1`, so dnsmasq binds only the addresses it is given
+(10.77.0.1, and those on `tailscale0`), never the wildcard address and never
+the uplink (`wlx…`). Only tailnet devices reach `tailscale0`
+(100.64.0.0/10, fd7a:115c:a1e0::/48), so only they are answered.
+`interface=` rather than `listen-address=<100.x>`: a listen address not yet
+on the machine at boot (Tailscale still starting) would stop dnsmasq, and
+the home network's addresses with it; an interface not there yet is only a
+warning, and names on Tailscale then wait for the next restart.
+
+Default: off.
+
 ### Show the names turned away most
 
 On (with counting on): the Shield card lists the ten names turned away most

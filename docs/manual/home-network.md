@@ -30,6 +30,33 @@ street (VLAN 20, say), so one cable carries several streets and keeps them
 apart. A switch that understands labels (a "managed" switch) hands the
 messages labelled 20 only to the ports of street 20.
 
+## Best setup
+
+For the fastest home with ads blocked everywhere:
+
+- **Wired out for the main computer or a mesh.** Plug the main computer, or
+  a Wi-Fi access point or mesh set to access point (bridge) mode, into a
+  cable port of the router and add that port under "Wired out" below. It
+  gets a home address and the blocklist over the cable, at full speed.
+- **Tailscale DNS for phones away from home.** Turn on "Ad block everywhere
+  through Tailscale" on the Blocklist page and set the router's Tailscale
+  address as your tailnet's name server: phones and laptops get the
+  blocklist on any network, and only their name questions travel to the
+  router.
+- **The router's own hotspot only for guests.** Its Wi-Fi is the slow
+  path (below); keep it for visitors.
+
+**Why two Wi-Fi hops on one router halve the speed.** On the board both Wi-Fi
+radios work in the same 5 GHz band: the uplink (the router's own link to the
+internet's Wi-Fi) is on channel 40, 40 MHz wide, and the home hotspot is on
+channel 149, 80 MHz wide. A phone on the hotspot sends every packet over the
+air twice: phone to router on channel 149, then router to the internet's
+access point on channel 40. The uplink's 40 MHz channel is the narrower
+pipe, every packet waits its turn on both, and both radios share one small
+board and its antennas, so throughput falls to about half and every round
+trip waits for two airtime slots, so ping rises. A cable from the router to
+a computer or an access point takes one of those hops off the air.
+
 ## How it really works
 
 - **Bridge.** A Linux bridge is a software switch (a learning bridge, IEEE
@@ -285,6 +312,28 @@ once. The network must be in the list above. Expert note: 802.1Q VLAN
 interfaces (`vlan<id>`), each a port of its network's bridge; at most the
 parameter "Most VLAN ports".
 
+### Wired out: plug a computer or a Wi-Fi access point in here
+
+One cable port per line, like `end0` (the board's built-in port) or its USB
+port (`enx…`, a gigabit RTL8153). Whatever is plugged in there joins the home
+network as if it were on the home Wi-Fi: it gets a home address from the
+address pool and the blocklist's names, over a cable. A computer gets the
+full speed of the cable. A Wi-Fi access point or mesh (set to **access point**
+or **bridge** mode, not router mode) gives Wi-Fi in more rooms, and its
+devices reach the router over the cable instead of a second Wi-Fi hop on
+the board. A plain switch there gives more cable ports.
+
+The port must be a cable port of this router, not the uplink's (no road to
+the internet, PPPoE login or provider VLAN on it), listed once, with no VLAN
+port of this page on it, and in no other bridge. Nothing drops when it is
+added: NetworkManager joins the port when a cable is plugged in. Default:
+empty (no cable port is joined). Expert note: a NetworkManager Ethernet
+profile `wick-wired-<port>` per port, a plain port of the main bridge
+(`connection.master br-wick`, `connection.slave-type bridge`), with
+`connection.autoconnect-priority 10` so it wins over NetworkManager's own
+"Wired connection N" DHCP-client profiles. DHCP and DNS come from the
+bridge's dnsmasq at 10.77.0.1, exactly as for the home Wi-Fi.
+
 ### Way
 
 Which way runs the home networks: NetworkManager's shared mode, or a plain
@@ -361,6 +410,18 @@ window ends. When only the size changes (`10.77.0.1/24` to `10.77.0.1/23`),
 the router stays where it is and this page keeps answering: the plan says the
 network grows, or, when it shrinks, that a device outside the smaller network
 must reconnect.
+
+### Wired out, on the board
+
+Joining `end0` is one step:
+
+```
+nmcli connection add type ethernet con-name wick-wired-end0 ifname end0 connection.master br-wick connection.slave-type bridge connection.autoconnect-priority 10
+```
+
+Undo is `nmcli connection delete wick-wired-end0`; taking a port out again
+is that delete, with the add as its undo. High impact (the plan says so),
+but nobody on the home network drops: nothing is restarted.
 
 ## Safety notes
 

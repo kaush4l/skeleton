@@ -152,6 +152,33 @@ pub fn vlan_interface(id: u16) -> String {
     format!("{VLAN_INTERFACE_PREFIX}{id}")
 }
 
+/// **Wired out** (the home network job): a plain cable port joined to the
+/// main home bridge is one NetworkManager Ethernet profile,
+/// `wick-wired-<port>`, a port of that bridge (`connection.master`), with an
+/// autoconnect priority above NetworkManager's own "Wired connection N"
+/// profiles, so a cable plugged in later joins the bridge instead of asking
+/// for an address of its own.
+pub const WIRED_PROFILE_PREFIX: &str = "wick-wired-";
+/// The autoconnect priority of a wired-out profile (NetworkManager's own
+/// "Wired connection N" profiles have 0, or -999 when made in memory).
+pub const WIRED_PRIORITY: &str = "10";
+
+/// The profile of the wired-out port `port`: `wick-wired-end0`.
+pub fn wired_profile(port: &str) -> String {
+    format!("{WIRED_PROFILE_PREFIX}{port}")
+}
+
+/// The wired-out ports' profiles in the profile list.
+pub fn wired_profiles(list: &[Profile]) -> Vec<&Profile> {
+    list.iter().filter(|p| (p.kind == "802-3-ethernet" || p.kind == "ethernet") && p.name.starts_with(WIRED_PROFILE_PREFIX)).collect()
+}
+
+/// A wired-out profile's fields: its cable port and the bridge it is a
+/// port of.
+pub const WIRED_FIELDS: &str = "connection.id,connection.interface-name,connection.master,connection.slave-type";
+
+pub const READ_WIRED: Allow = Allow::Program { program: "nmcli", args: &["-t", "-f", WIRED_FIELDS, "connection", "show", "*"] };
+
 /// The VLAN ports' profiles in the profile list: VLANs named
 /// `wick-vlan-<id>`.
 pub fn vlan_profiles(list: &[Profile]) -> Vec<&Profile> {
@@ -276,6 +303,36 @@ pub const ADD_VLAN: Change = Change::high(
     "joins the devices behind one VLAN id on a cable port to a home network",
 );
 
+/// Joining a plain cable port to a home bridge (wired out).
+pub const ADD_WIRED: Change = Change::high(
+    Allow::Program {
+        program: "nmcli",
+        args: &[
+            "connection",
+            "add",
+            "type",
+            "ethernet",
+            "con-name",
+            "wick-wired-*",
+            "ifname",
+            "*",
+            "connection.master",
+            "br-*",
+            "connection.slave-type",
+            "bridge",
+            "connection.autoconnect-priority",
+            WIRED_PRIORITY,
+        ],
+    },
+    "joins a cable port to the home network: whatever is plugged in there gets a home address and the blocklist's names",
+);
+
+/// Taking a wired-out port away again.
+pub const REMOVE_WIRED: Change = Change::high(
+    Allow::Program { program: "nmcli", args: &["connection", "delete", "wick-wired-*"] },
+    "takes a cable port out of the home network: what is plugged in there loses its network",
+);
+
 /// Removing a VLAN port.
 pub const REMOVE_VLAN: Change = Change::high(
     Allow::Program { program: "nmcli", args: &["connection", "delete", "wick-vlan-*"] },
@@ -313,10 +370,33 @@ pub fn change_network(name: &str, address: &str) -> Command {
     Command::program_with("nmcli", args.to_vec())
 }
 
-/// `nmcli connection delete <profile>` (a `wick-net-*` or `wick-vlan-*`
-/// profile; the declarations allow no other).
+/// `nmcli connection delete <profile>` (a `wick-net-*`, `wick-vlan-*` or
+/// `wick-wired-*` profile; the declarations allow no other).
 pub fn delete(profile: &str) -> Command {
     Command::program_with("nmcli", vec!["connection".into(), "delete".into(), profile.to_string()])
+}
+
+/// `nmcli connection add type ethernet ...`: the cable port `port`, a
+/// plain port of `bridge`.
+pub fn add_wired(port: &str, bridge: &str) -> Command {
+    let profile = wired_profile(port);
+    let args = [
+        "connection",
+        "add",
+        "type",
+        "ethernet",
+        "con-name",
+        &profile,
+        "ifname",
+        port,
+        "connection.master",
+        bridge,
+        "connection.slave-type",
+        "bridge",
+        "connection.autoconnect-priority",
+        WIRED_PRIORITY,
+    ];
+    Command::program_with("nmcli", args.map(String::from).to_vec())
 }
 
 /// `nmcli connection add type vlan ...`: VLAN `id` on `port`, a port of
@@ -748,7 +828,7 @@ mod tests {
             title: "test",
             trade_off: "",
             reads: &[],
-            changes: &[ADD_NETWORK, CHANGE_NETWORK, REMOVE_NETWORK, ADD_VLAN, REMOVE_VLAN],
+            changes: &[ADD_NETWORK, CHANGE_NETWORK, REMOVE_NETWORK, ADD_VLAN, REMOVE_VLAN, ADD_WIRED, REMOVE_WIRED],
             needs: &[],
             source: "",
         };
@@ -758,12 +838,18 @@ mod tests {
             delete("wick-net-guest"),
             add_vlan(20, "end0", "br-guest"),
             delete("wick-vlan-20"),
+            add_wired("end0", "br-wick"),
+            delete("wick-wired-end0"),
         ];
         let plan = wick_core::Plan::new(vec![commands.iter().fold(wick_core::Step::new("test"), |s, c| s.run(c.clone()))]);
         assert!(refused_commands(&WAY, &plan).is_empty(), "{:?}", refused_commands(&WAY, &plan));
         assert_eq!(
             commands[3].shown(),
             "nmcli connection add type vlan con-name wick-vlan-20 ifname vlan20 vlan.parent end0 vlan.id 20 connection.master br-guest connection.slave-type bridge"
+        );
+        assert_eq!(
+            commands[5].shown(),
+            "nmcli connection add type ethernet con-name wick-wired-end0 ifname end0 connection.master br-wick connection.slave-type bridge connection.autoconnect-priority 10"
         );
         let main = wick_core::Plan::new(vec![wick_core::Step::new("x").run(delete("wick-lan")).run(delete("guest-a9000"))]);
         assert_eq!(refused_commands(&WAY, &main).len(), 2, "the main home network and the uplink can never be deleted");

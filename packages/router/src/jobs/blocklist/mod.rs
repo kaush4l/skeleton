@@ -240,6 +240,11 @@ pub struct Settings {
     /// into the system journal (privacy: the owner's choice, off at first).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub count_turned_away: bool,
+    /// Ad block everywhere through Tailscale: the home network's dnsmasq
+    /// also answers names on the board's Tailscale address, so the tailnet
+    /// can name the board as its name server.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub answer_on_tailscale: bool,
     /// Also show the names turned away most (never which device asked).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub top_names: bool,
@@ -461,6 +466,11 @@ pub struct Seen {
     pub gatekeeper_shields: Vec<String>,
     /// The exemption table is loaded.
     pub exemptions_running: bool,
+    /// The home network's dnsmasq answers on Tailscale (its drop-in is
+    /// there); `None`: it could not be read.
+    pub on_tailscale: Option<bool>,
+    /// The board's own tailnet address on `tailscale0` (100.64.0.0/10).
+    pub tailscale_address: Option<Ipv4Addr>,
     /// When the pause in the exemption table's file ends (seconds since
     /// 1970), if it holds one.
     pub paused_until: Option<u64>,
@@ -589,22 +599,9 @@ impl Job for Blocklist {
                 FieldKind::Text { max_len: 39 },
                 s.exempt_server_ipv6.map(|a| a.to_string()).unwrap_or_default(),
             ),
-            Field::new(
-                "count_turned_away",
-                "Count what is turned away",
-                "dnsmasq log-queries, read back with journalctl -t dnsmasq --since today",
-                "On: dnsmasq writes every name question every device asks into the router's system journal, and this page counts the ones the blocklist turned away today. That diary says who asked for what: anyone who can read the journal (root, the adm group) can see it until the journal rotates. Turning it on or off restarts the home network.",
-                FieldKind::Toggle,
-                if s.count_turned_away { "on" } else { "off" },
-            ),
-            Field::new(
-                "top_names",
-                "Show the names turned away most",
-                "top sinkholed names today (from the same diary; no client addresses kept)",
-                "On (with counting on): the page lists the ten names turned away most today. Never which device asked.",
-                FieldKind::Toggle,
-                if s.top_names { "on" } else { "off" },
-            ),
+            count_field(s),
+            tailscale_field(s),
+            top_names_field(s),
             Field::new(
                 "pause",
                 "Pause blocking",
@@ -687,7 +684,11 @@ impl Job for Blocklist {
             },
             None => {}
         }
-        for (key, slot) in [("count_turned_away", &mut s.count_turned_away), ("top_names", &mut s.top_names)] {
+        for (key, slot) in [
+            ("count_turned_away", &mut s.count_turned_away),
+            ("top_names", &mut s.top_names),
+            ("answer_on_tailscale", &mut s.answer_on_tailscale),
+        ] {
             if let Some(value) = changes.get(key) {
                 *slot = value == "on";
             }
@@ -1028,6 +1029,39 @@ pub fn metrics(s: &Settings, seen: &Seen) -> Vec<Metric> {
     out
 }
 
+fn count_field(s: &Settings) -> Field {
+    Field::new(
+        "count_turned_away",
+        "Count what is turned away",
+        "dnsmasq log-queries, read back with journalctl -t dnsmasq --since today",
+        "On: dnsmasq writes every name question every device asks into the router's system journal, and this page counts the ones the blocklist turned away today. That diary says who asked for what: anyone who can read the journal (root, the adm group) can see it until the journal rotates. Turning it on or off restarts the home network.",
+        FieldKind::Toggle,
+        if s.count_turned_away { "on" } else { "off" },
+    )
+}
+
+fn tailscale_field(s: &Settings) -> Field {
+    Field::new(
+        "answer_on_tailscale",
+        "Ad block everywhere through Tailscale",
+        "dnsmasq also answers on tailscale0 (interface=tailscale0, tailnet addresses 100.64.0.0/10 only); set the board as the tailnet's DNS server",
+        "On: the router's name server also answers on its Tailscale address, never on the uplink. Then, in the Tailscale admin console (DNS), add that address as a name server and turn on Override local DNS: every phone and laptop on your tailnet gets the blocklist on any network. Only name questions reach the router; their other traffic does not. Turning it on or off restarts the home network. Only while the home network is the only one.",
+        FieldKind::Toggle,
+        if s.answer_on_tailscale { "on" } else { "off" },
+    )
+}
+
+fn top_names_field(s: &Settings) -> Field {
+    Field::new(
+        "top_names",
+        "Show the names turned away most",
+        "top sinkholed names today (from the same diary; no client addresses kept)",
+        "On (with counting on): the page lists the ten names turned away most today. Never which device asked.",
+        FieldKind::Toggle,
+        if s.top_names { "on" } else { "off" },
+    )
+}
+
 fn draw_page(s: &Settings, seen: &Seen) -> Node<Action> {
     let blocking = match (seen.files_read, seen.blocking) {
         (false, _) => Node::badge("not known: the blocklist's files could not be read", Status::Neutral),
@@ -1118,7 +1152,30 @@ fn draw_page(s: &Settings, seen: &Seen) -> Node<Action> {
         "ip-sets",
         "Blocking whole addresses instead of names (banIP's IP lists, Spamhaus DROP) is the gatekeeper's work: its known address lists, its own address lists and its lists to turn away (Gatekeeper, Address lists). This page blocks names only; a device that uses an address directly is not stopped here.",
     )]);
-    Node::column(vec![shield_card(s, seen), Node::card(now), Node::card(lists), exempt_card(s, seen), not_here])
+    Node::column(vec![shield_card(s, seen), Node::card(now), tailscale_card(s, seen), Node::card(lists), exempt_card(s, seen), not_here])
+}
+
+/// Ad block everywhere through Tailscale: whether the name server answers
+/// there, at which address, and the owner's one step in Tailscale's admin.
+fn tailscale_card(s: &Settings, seen: &Seen) -> Node<Action> {
+    let mut card = vec![Node::anchor("tailscale"), Node::heading("Ad block everywhere through Tailscale")];
+    let (badge, status) = match (seen.on_tailscale, s.answer_on_tailscale) {
+        (Some(true), _) => ("answers on Tailscale", Status::Ok),
+        (Some(false), true) => ("on after Apply", Status::Warning),
+        (Some(false), false) => ("off", Status::Neutral),
+        (None, _) => ("not known", Status::Neutral),
+    };
+    let address = seen.tailscale_address.map_or("not seen: Tailscale is not up on the router".to_string(), |a| a.to_string());
+    card.push(Node::row(vec![Node::badge(badge, status), Node::body(format!("The router's Tailscale address: {address}."))]));
+    card.push(Node::body(
+        "Phones and laptops on your tailnet can ask the router for names from anywhere, so ads are blocked on any network. Only name questions come to the router; the rest of their traffic goes its own way. Hotspot and Wi-Fi at home are not needed for this.",
+    ));
+    if let Some(address) = seen.tailscale_address {
+        card.push(Node::muted(format!(
+            "Your step, once it answers: Tailscale admin console, DNS, Nameservers, Add nameserver, Custom: {address}; then turn on Override local DNS."
+        )));
+    }
+    Node::card(card)
 }
 
 /// Whether names are blocked now, as a badge, its colour and a sentence.

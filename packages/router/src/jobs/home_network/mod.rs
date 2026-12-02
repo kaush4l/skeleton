@@ -16,8 +16,15 @@
 //! **VLAN**: the router and the switch put a small tag with a number on
 //! every frame of that street, so one cable carries several streets apart.
 //!
+//! **Wired out**: the board's cable ports (`end0`, and a USB one such as
+//! `enx…`) can join the main home network as plain ports: a computer, a
+//! switch, or a Wi-Fi access point (a mesh) plugged in there gets a home
+//! address and the blocklist's names over a cable, with no Wi-Fi hop on
+//! the board. Each is a NetworkManager Ethernet profile `wick-wired-<port>`
+//! in `br-wick` (setting `wired_ports`).
+//!
 //! This file is the **job**: settings (the main network's address and
-//! spanning tree; the other networks; the VLAN ports), the form, the checks
+//! spanning tree; the other networks; the VLAN ports; the wired-out ports), the form, the checks
 //! and the page. Two ways do it, over the same NetworkManager profiles
 //! (`wick-lan` with bridge `br-wick`, `wick-net-<name>` with `br-<name>` for
 //! each other network, VLAN profiles `wick-vlan-<id>`):
@@ -319,6 +326,10 @@ pub struct Settings {
     /// The VLAN ports.
     #[serde(default)]
     pub vlans: Vec<Vlan>,
+    /// Wired out: cable ports joined to the main home network as plain
+    /// ports (`end0`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub wired_ports: Vec<IfName>,
     #[serde(default)]
     pub tuning: Tuning,
 }
@@ -371,6 +382,17 @@ pub struct VlanSeen {
     pub active: bool,
 }
 
+/// A wired-out port, as it runs now.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WiredSeen {
+    /// The cable port (`connection.interface-name`).
+    pub port: String,
+    pub profile: String,
+    /// The bridge it is a port of (`connection.master`).
+    pub bridge: String,
+    pub active: bool,
+}
+
 /// A cable (Ethernet) port of the router.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CablePort {
@@ -397,6 +419,8 @@ pub struct Seen {
     pub networks: Vec<NetworkSeen>,
     /// The VLAN ports wick made.
     pub vlans: Vec<VlanSeen>,
+    /// The wired-out ports wick made.
+    pub wired: Vec<WiredSeen>,
     /// The router's cable ports.
     pub cable_ports: Vec<CablePort>,
     /// The interface the road to the internet leaves by.
@@ -476,6 +500,15 @@ impl Job for HomeNetwork {
                 lines(s.vlans.iter().map(Vlan::line).collect()),
             )
             .rows(&["VLAN number", "cable port", "network"]),
+            Field::new(
+                "wired_ports",
+                WIRED_LABEL,
+                "plain Ethernet ports of the main LAN bridge (NetworkManager bridge-slave profiles, DHCP and DNS from the home network)",
+                "One cable port per line, like end0. Whatever is plugged in there joins the home network: it gets a home address and the blocklist's names over a cable, with no Wi-Fi hop on the router. Best for the main computer, or for a Wi-Fi access point or mesh (set it to access point or bridge mode, not router mode).",
+                FieldKind::Lines { example: "end0".into(), max_lines: 4 },
+                lines(s.wired_ports.iter().map(|p| p.as_str().to_string()).collect()),
+            )
+            .rows(&["cable port"]),
         ];
         fields.extend(s.tuning.fields(ABOUT.parameters));
         fields
@@ -499,6 +532,11 @@ impl Job for HomeNetwork {
         }
         match changes.lines("vlans", parse_vlan) {
             Some(Ok(list)) => s.vlans = list,
+            Some(Err(bad)) => problems.extend(bad),
+            None => {}
+        }
+        match changes.lines("wired_ports", |line| IfName::parse(line.trim())) {
+            Some(Ok(list)) => s.wired_ports = list,
             Some(Err(bad)) => problems.extend(bad),
             None => {}
         }
@@ -592,6 +630,7 @@ fn check(s: &Settings, seen: &Seen) -> Vec<Problem> {
     let mut problems = check_main(s, main, seen);
     problems.extend(check_networks(s, main, seen));
     problems.extend(check_vlans(s, seen));
+    problems.extend(check_wired(s, seen));
     problems.extend(stranded(s, main, seen));
     problems
 }
@@ -721,6 +760,42 @@ fn check_vlans(s: &Settings, seen: &Seen) -> Vec<Problem> {
     problems
 }
 
+/// The plain words for wired out, on the form and the page.
+pub const WIRED_LABEL: &str = "Wired out: plug a computer or a Wi-Fi access point in here";
+
+/// Wired-out ports: cable ports of this router, not the uplink, each once,
+/// with no VLAN of this page on them and in no other bridge.
+fn check_wired(s: &Settings, seen: &Seen) -> Vec<Problem> {
+    let problem = |says: String| Problem::about("wired_ports", says);
+    let mut problems = Vec::new();
+    let main_bridge = seen.bridge.clone().unwrap_or_else(|| networks::MAIN.bridge.to_string());
+    for (index, port) in s.wired_ports.iter().enumerate() {
+        let port = port.as_str();
+        if s.wired_ports[..index].iter().any(|p| p.as_str() == port) {
+            problems.push(problem(format!("{port} is listed twice.")));
+            continue;
+        }
+        if seen.uplink.as_deref() == Some(port) || seen.uplink_ports.iter().any(|u| u == port) {
+            problems.push(problem(format!("{port} carries the uplink (the road to the internet leaves by it): joining it to the home network would put the home on the provider's wire. Choose another cable port.")));
+            continue;
+        }
+        let Some(cable) = seen.cable_ports.iter().find(|c| c.interface == port) else {
+            let ports: Vec<&str> = seen.cable_ports.iter().map(|c| c.interface.as_str()).collect();
+            let known = if ports.is_empty() { "none could be read".to_string() } else { ports.join(", ") };
+            problems.push(problem(format!("{port} is not a cable port of this router (cable ports: {known}).")));
+            continue;
+        };
+        if s.vlans.iter().any(|v| v.port.as_str() == port) {
+            problems.push(problem(format!("{port} carries a VLAN port of this page; a plain port of the bridge takes all its frames first, so the VLAN would see none. Use the other cable port, or remove the VLAN.")));
+        }
+        let ours = seen.wired.iter().any(|w| w.port == port);
+        if let Some(bridge) = cable.bridge.as_deref().filter(|b| *b != main_bridge && !ours) {
+            problems.push(problem(format!("{port} is already a port of {bridge}; take it out there first.")));
+        }
+    }
+    problems
+}
+
 /// Can VLAN `vlan` ride on its port? Only a cable port of this router that
 /// is not the uplink and not already a plain port of a bridge (a bridge
 /// takes every frame of its ports first, so the VLAN would see none).
@@ -825,8 +900,46 @@ fn members_card(seen: &Seen) -> Node<Action> {
     } else {
         members.push(members_table(&seen.members));
     }
-    members.push(Node::muted("A cable port joins a network here as a VLAN port (below); joining a plain cable port is not written yet."));
+    members.push(Node::muted("A cable port joins the home network as a wired-out port (below), or another network as a VLAN port."));
     Node::card(members)
+}
+
+/// Wired out: which cable ports are joined to the home network, and what
+/// is plugged in.
+fn wired_card(s: &Settings, seen: &Seen) -> Node<Action> {
+    let mut card = vec![Node::anchor("wired"), Node::heading(WIRED_LABEL)];
+    card.push(Node::body(
+        "A cable is the fastest way into the home network: no Wi-Fi hop on the router. A computer plugged in here gets a home address and the blocklist's names. For Wi-Fi in more rooms, plug in a Wi-Fi access point or mesh set to access point (bridge) mode: its devices then reach the router over the cable, not over a second Wi-Fi hop.",
+    ));
+    if seen.cable_ports.is_empty() {
+        card.push(Node::muted("No cable ports could be read."));
+    } else {
+        let rows = seen
+            .cable_ports
+            .iter()
+            .map(|c| {
+                let joined = seen.wired.iter().any(|w| w.port == c.interface) || seen.bridge.is_some() && c.bridge == seen.bridge;
+                let wanted = s.wired_ports.iter().any(|p| p.as_str() == c.interface);
+                let uplink = seen.uplink.as_deref() == Some(c.interface.as_str()) || seen.uplink_ports.contains(&c.interface);
+                let role = match (joined, wanted, uplink) {
+                    (_, _, true) => "the uplink",
+                    (true, _, _) => "wired out (home network)",
+                    (false, true, _) => "wired out after Apply",
+                    _ => "not used",
+                };
+                let plugged = if c.state == "unavailable" { "no cable".to_string() } else { c.state.clone() };
+                vec![Node::code(c.interface.clone()), Node::body(role), Node::body(plugged)]
+            })
+            .collect();
+        let columns = vec![
+            ColumnName::new("cable port", "Ethernet device"),
+            ColumnName::new("used as", "role"),
+            ColumnName::new("cable", "NetworkManager state"),
+        ];
+        card.push(Node::Table { columns, rows });
+    }
+    card.push(Node::muted("Add a port under the setting of the same name, then Check, Apply and Keep. Nothing drops: the port joins the bridge when a cable is plugged in."));
+    Node::card(card)
 }
 
 fn networks_card(s: &Settings, seen: &Seen) -> Node<Action> {
@@ -996,6 +1109,7 @@ fn page(s: &Settings, seen: &Seen) -> Node<Action> {
     Node::column(vec![
         now_card(s, seen),
         leaving_card(seen),
+        wired_card(s, seen),
         members_card(seen),
         networks_card(s, seen),
         vlans_card(seen),
@@ -1012,7 +1126,7 @@ fn page(s: &Settings, seen: &Seen) -> Node<Action> {
             ),
             (
                 "ports",
-                "Joining a plain (untagged) cable port into a network: not written yet. A cable port joins a network as a VLAN port above.",
+                "Joining a plain (untagged) cable port into another network than the home one: not written yet. A cable port joins another network as a VLAN port above, and the home network as a wired-out port.",
             ),
         ]),
     ])
