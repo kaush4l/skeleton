@@ -149,11 +149,13 @@ pub struct Pen<'a> {
     plain_controls: bool,
     /// Drawing inside a table cell: a number keeps its unit on its line.
     in_cell: bool,
+    /// The skin draws on and off as a pair of choices (K-13, `Skin::toggle_as_pair`).
+    toggle_pair: bool,
 }
 
 impl<'a> Pen<'a> {
     pub fn new(csrf: &'a str) -> Pen<'a> {
-        Pen { csrf, ids: BTreeSet::new(), plain_controls: false, in_cell: false }
+        Pen { csrf, ids: BTreeSet::new(), plain_controls: false, in_cell: false, toggle_pair: false }
     }
 
     /// An id not yet written on this page: `wanted` itself, or `wanted-2`,
@@ -539,7 +541,7 @@ fn field(f: &Field, pen: &mut Pen, out: &mut String) {
     let as_segments = !pen.plain_controls && segmented(f);
     // A group of rows or of segments has no single input to label: its
     // name names the group (`aria-labelledby`).
-    let named = as_rows || as_segments;
+    let named = as_rows || as_segments || (pen.toggle_pair && f.kind == FieldKind::Toggle);
     let kind = match f.kind {
         FieldKind::Toggle => " is-toggle",
         _ if as_segments => " is-choice",
@@ -596,13 +598,7 @@ fn field(f: &Field, pen: &mut Pen, out: &mut String) {
             }
             out.push_str("</select>");
         }
-        FieldKind::Toggle => {
-            let checked = if f.value == "on" { " checked" } else { "" };
-            let switch = if pen.plain_controls { "" } else { " class=\"switch\" role=\"switch\"" };
-            out.push_str(&format!(
-                "<input type=\"hidden\" name=\"{name}\" value=\"off\"><input type=\"checkbox\"{switch} id=\"{id}\" name=\"{name}\" value=\"on\"{checked}{extra}>"
-            ));
-        }
+        FieldKind::Toggle => toggle(f, &id, &name, &extra, pen, out),
         FieldKind::Lines { max_lines, .. } if as_rows => {
             rows::draw(f, &id, &described, *max_lines, out);
             out.push_str(&format!(
@@ -644,6 +640,28 @@ const LONGEST_SEGMENT: usize = 16;
 /// Is this choice short enough to show every option at once, as segments?
 /// Only when one option is chosen now: a drop-down list always sends an
 /// answer, and a row of segments must too.
+/// An on and off setting: a switch in wick's look, a checkbox in a skin,
+/// or a pair of choices where the skin asks for it (K-13: DD-WRT's Enable
+/// and Disable). The checkbox sends "off" from a hidden input when it is
+/// not ticked; a pair always sends one of its two.
+fn toggle(f: &Field, id: &str, name: &str, extra: &str, pen: &Pen, out: &mut String) {
+    let on = f.value == "on";
+    let checked = |yes: bool| if yes { " checked" } else { "" };
+    if pen.toggle_pair {
+        out.push_str(&format!(
+            "<span class=\"pair\" role=\"radiogroup\" aria-labelledby=\"{id}-name\"><label><input type=\"radio\" id=\"{id}\" name=\"{name}\" value=\"on\"{}{extra}> Enable</label><label><input type=\"radio\" name=\"{name}\" value=\"off\"{}{extra}> Disable</label></span>",
+            checked(on),
+            checked(!on)
+        ));
+        return;
+    }
+    let switch = if pen.plain_controls { "" } else { " class=\"switch\" role=\"switch\"" };
+    out.push_str(&format!(
+        "<input type=\"hidden\" name=\"{name}\" value=\"off\"><input type=\"checkbox\"{switch} id=\"{id}\" name=\"{name}\" value=\"on\"{}{extra}>",
+        checked(on)
+    ));
+}
+
 fn segmented(f: &Field) -> bool {
     match &f.kind {
         FieldKind::Choice { options } => {
@@ -1006,6 +1024,7 @@ pub fn page(title: &str, frame: &Frame, body: &Node<Action>) -> String {
     out.push_str("<main id=\"main\">");
     let mut pen = Pen::new(frame.csrf);
     pen.plain_controls = skin.is_some();
+    pen.toggle_pair = skin.is_some_and(Skin::toggle_as_pair);
     pen.ids.insert("main".into());
     let mut drawn = String::new();
     draw(body, &mut pen, &mut drawn);
@@ -1822,6 +1841,25 @@ mod tests {
         assert!(out.contains("<select id=\"f-band\"") && !out.contains("segmented"), "{out}");
         assert!(out.contains("<input type=\"checkbox\" id=\"f-on\"") && !out.contains("role=\"switch\""), "{out}");
         assert!(out.contains("<div class=\"actions\"><button class=\"primary\" type=\"submit\">Go</button></div>"));
+        // K-13: a skin that asks for it draws on and off as a pair of
+        // choices, as DD-WRT's Enable and Disable; Tabs asks, Side menu not.
+        let on = Field::new("on", "Wi-Fi on", "", "help", FieldKind::Toggle, "on");
+        let mut pen = Pen::new("t");
+        pen.plain_controls = true;
+        pen.toggle_pair = true;
+        let mut out = String::new();
+        super::draw(&Node::Form { on_submit: Action::Keep, fields: vec![on], submit: "Go".into() }, &mut pen, &mut out);
+        assert!(
+            out.contains("<span class=\"pair\" role=\"radiogroup\" aria-labelledby=\"f-on-name\"><label><input type=\"radio\" id=\"f-on\" name=\"on\" value=\"on\" checked> Enable</label><label><input type=\"radio\" name=\"on\" value=\"off\"> Disable</label></span>"),
+            "{out}"
+        );
+        assert!(!out.contains("type=\"checkbox\"") && !out.contains("value=\"off\"><input"), "no checkbox and no hidden off: {out}");
+        assert!(Skin::BlueTabs.toggle_as_pair() && !Skin::DarkBar.toggle_as_pair());
+        let narrow = Skin::BlueTabs.css().split("@media (max-width: 720px) {").nth(1).unwrap_or("");
+        assert!(
+            narrow.contains(".skin-blue-tabs main .pair label { display: inline-flex; align-items: center; min-block-size: 44px;"),
+            "a finger's room on a phone"
+        );
     }
 
     #[test]

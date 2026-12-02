@@ -103,6 +103,13 @@ impl Skin {
     pub fn menu_on_top(self) -> bool {
         self == Skin::DarkBar
     }
+
+    /// Does this skin draw an on and off setting as a pair of choices
+    /// (Enable, Disable), as the old product did, instead of a checkbox
+    /// (K-13)?
+    pub fn toggle_as_pair(self) -> bool {
+        self == Skin::BlueTabs
+    }
 }
 
 /// `GET /skins/{name}.css`: a skin's stylesheet.
