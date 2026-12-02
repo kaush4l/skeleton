@@ -746,7 +746,7 @@ fn draw_page(s: &Settings, seen: &Seen) -> Node<Action> {
             },
         ],
     ];
-    let columns = vec![ColumnName::new("what", "setting"), ColumnName::new("expert term", "term"), ColumnName::new("now", "value")];
+    let columns = vec![ColumnName::new("what", "setting"), ColumnName::term(), ColumnName::new("now", "value")];
     let mut now = vec![
         Node::anchor("upstream"),
         Node::heading("Name lookup now"),

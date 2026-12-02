@@ -46,7 +46,7 @@
 use std::collections::BTreeSet;
 
 use wick_core::field::{number_words, LONGEST_LIST_LINE};
-use wick_core::{Action, ColumnName, Field, FieldKind, Gap, Level, Node, Status, TextRole};
+use wick_core::{Action, ColumnKind, ColumnName, Field, FieldKind, Gap, Level, Node, Status, TextRole};
 use wick_router::layout::{Frame as Shape, Layout, Page, Part};
 
 use crate::config::Mode;
@@ -334,9 +334,9 @@ fn table(columns: &[ColumnName], rows: &[Vec<Node<Action>>], pen: &mut Pen, out:
     // How each column is drawn: numbers right-aligned, digit under digit;
     // a plan's "now" and "after Apply" tinted as what goes and what comes.
     let looks: Vec<&str> = (0..columns.len())
-        .map(|index| match columns[index].expert.as_str() {
-            "old value" => "was",
-            "new value" => "will",
+        .map(|index| match columns[index].kind {
+            ColumnKind::Before => "was",
+            ColumnKind::After => "will",
             _ if index > 0 && numeric_column(rows, index) => "num",
             _ if index > 0 && column_all(rows, index, timestamp) => "time",
             _ => "",
@@ -344,7 +344,7 @@ fn table(columns: &[ColumnName], rows: &[Vec<Node<Action>>], pen: &mut Pen, out:
         .collect();
     // Names and their values (what, expert term, now) are drawn as a list:
     // the name with its expert term under it, the value beside it.
-    let pairs = columns.len() == 3 && columns[1].expert == "term";
+    let pairs = columns.len() == 3 && columns[1].kind == ColumnKind::Term;
     // A table of records (many columns, most of them words: devices, every
     // option) reads as a list of records where its card is narrow
     // (style.css); each cell then says its column's name (UX-27).
@@ -2220,7 +2220,7 @@ mod tests {
     #[test]
     fn a_name_and_its_value_sit_together() {
         let pairs = Node::Table {
-            columns: vec![ColumnName::new("what", "setting"), ColumnName::new("expert term", "term"), ColumnName::new("now", "value")],
+            columns: vec![ColumnName::new("what", "setting"), ColumnName::term(), ColumnName::new("now", "value")],
             rows: vec![vec![Node::body("Network name"), Node::muted("SSID"), Node::body("home")]],
         };
         assert!(draw_page(&pairs).contains("<table class=\"pairs three\">"), "{}", draw_page(&pairs));
@@ -2828,8 +2828,7 @@ mod tests {
     /// says it; a word of its own stays.
     #[test]
     fn a_column_head_says_a_thing_once() {
-        let columns =
-            vec![ColumnName::new("driver", "driver"), ColumnName::new("expert term", "term"), ColumnName::new("address", "IP address")];
+        let columns = vec![ColumnName::new("driver", "driver"), ColumnName::term(), ColumnName::new("address", "IP address")];
         let out = draw(&Node::Table { columns, rows: vec![vec![Node::body("a"), Node::body("b"), Node::body("c")]] });
         assert!(
             out.contains(
@@ -2968,8 +2967,8 @@ mod tests {
         let plan = draw(&Node::Table {
             columns: vec![
                 ColumnName::new("setting", "field"),
-                ColumnName::new("now", "old value"),
-                ColumnName::new("after Apply", "new value"),
+                ColumnName::new("now", "value before").before(),
+                ColumnName::new("after Apply", "value after").after(),
             ],
             rows: vec![vec![Node::body("Serve"), Node::code("off"), Node::code("on")]],
         });
@@ -2977,5 +2976,12 @@ mod tests {
             plan.contains("<table class=\"diff\">") && plan.contains("<td class=\"was\">") && plan.contains("<td class=\"will\">"),
             "{plan}"
         );
+        // ARCH-8, K-23: a column's kind says it, not its words: the same
+        // words with no kind are plain columns.
+        let words = draw(&Node::Table {
+            columns: vec![ColumnName::new("a", "b"), ColumnName::new("now", "old value"), ColumnName::new("later", "term")],
+            rows: vec![vec![Node::body("x"), Node::body("y"), Node::body("z")]],
+        });
+        assert!(!words.contains("diff") && !words.contains("pairs") && !words.contains("was"), "{words}");
     }
 }

@@ -147,17 +147,49 @@ pub enum Status {
     Neutral,
 }
 
-/// A table column: the plain name people read first, and the expert name
-/// beside it so experts find their way ("out through" / "interface").
+/// A table column: the plain name people read first, the expert name
+/// beside it so experts find their way ("out through" / "interface"), and
+/// what kind of column it is, so a renderer never reads its words (ARCH-8).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct ColumnName {
     pub plain: String,
     pub expert: String,
+    pub kind: ColumnKind,
+}
+
+/// What a column holds, for how it is drawn (K-23, ARCH-8).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+pub enum ColumnKind {
+    /// Anything: words, numbers or moments, as its cells show.
+    #[default]
+    Plain,
+    /// The expert term of the name in the column before it: a table of
+    /// names, terms and values reads as a list of names and values.
+    Term,
+    /// A setting's value before a plan (what goes).
+    Before,
+    /// A setting's value after a plan (what comes).
+    After,
 }
 
 impl ColumnName {
     pub fn new(plain: &str, expert: &str) -> ColumnName {
-        ColumnName { plain: plain.to_string(), expert: expert.to_string() }
+        ColumnName { plain: plain.to_string(), expert: expert.to_string(), kind: ColumnKind::Plain }
+    }
+
+    /// The middle column of a names-and-values table: each name's expert term.
+    pub fn term() -> ColumnName {
+        ColumnName { kind: ColumnKind::Term, ..ColumnName::new("expert term", "term") }
+    }
+
+    /// This column holds the values before a change.
+    pub fn before(self) -> ColumnName {
+        ColumnName { kind: ColumnKind::Before, ..self }
+    }
+
+    /// This column holds the values after a change.
+    pub fn after(self) -> ColumnName {
+        ColumnName { kind: ColumnKind::After, ..self }
     }
 }
 

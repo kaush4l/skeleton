@@ -57,6 +57,7 @@ pub use job::{
 };
 pub use keep::{Event, KeepState, Keeper, Order, Stage, UndoReason, KEEP_WINDOW};
 pub use metric::{Metric, Reading};
+pub use node::ColumnKind;
 pub use node::{ColumnName, Gap, Node, Status, TextRole};
 pub use parameter::{Parameter, Tuning};
 pub use plan::{Command, Impact, Plan, Problem, Step};

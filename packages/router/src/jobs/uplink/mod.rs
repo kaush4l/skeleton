@@ -696,7 +696,7 @@ fn page(s: &Settings, seen: &Seen) -> Node<Action> {
     rows.push(("IPv6 address", "global IPv6 (SLAAC or DHCPv6)", if v6.is_empty() { "none".to_string() } else { v6.join(", ") }));
     rows.push(("IPv6 next router", "IPv6 default route", seen.ipv6_gateway.clone().unwrap_or_else(|| "none".to_string())));
     let rows = rows.into_iter().map(|(plain, expert, value)| vec![Node::body(plain), Node::muted(expert), Node::body(value)]).collect();
-    let columns = vec![ColumnName::new("what", "setting"), ColumnName::new("expert term", "term"), ColumnName::new("now", "value")];
+    let columns = vec![ColumnName::new("what", "setting"), ColumnName::term(), ColumnName::new("now", "value")];
     let mut now = vec![
         Node::anchor("status"),
         Node::anchor("kind"),
@@ -781,7 +781,7 @@ fn port_card(seen: &Seen) -> Node<Action> {
             .iter()
             .map(|(plain, expert, value)| vec![Node::body(plain.clone()), Node::muted(expert.clone()), Node::body(value.clone())])
             .collect();
-        let columns = vec![ColumnName::new("what", "setting"), ColumnName::new("expert term", "term"), ColumnName::new("now", "value")];
+        let columns = vec![ColumnName::new("what", "setting"), ColumnName::term(), ColumnName::new("now", "value")];
         card.push(Node::Table { columns, rows });
     }
     card.push(Node::anchor("tether"));

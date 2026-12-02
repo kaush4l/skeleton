@@ -1954,7 +1954,7 @@ fn not_here(radio: Option<&RadioRules>) -> Node<Action> {
 fn facts_table(rows: &[(&str, &str, String)]) -> Node<Action> {
     let rows =
         rows.iter().map(|(plain, expert, value)| vec![Node::body(*plain), Node::muted(*expert), Node::body(value.clone())]).collect();
-    let columns = vec![ColumnName::new("what", "setting"), ColumnName::new("expert term", "term"), ColumnName::new("now", "value")];
+    let columns = vec![ColumnName::new("what", "setting"), ColumnName::term(), ColumnName::new("now", "value")];
     Node::Table { columns, rows }
 }
 

@@ -788,8 +788,11 @@ pub fn changes_card(settings: &[Changed], files: &[FileChange]) -> Node<Action> 
     if !settings.is_empty() {
         let rows =
             settings.iter().map(|c| vec![Node::body(c.label.clone()), Node::code(c.before.clone()), Node::code(c.after.clone())]).collect();
-        let columns =
-            vec![ColumnName::new("setting", "field"), ColumnName::new("now", "old value"), ColumnName::new("after Apply", "new value")];
+        let columns = vec![
+            ColumnName::new("setting", "field"),
+            ColumnName::new("now", "old value").before(),
+            ColumnName::new("after Apply", "new value").after(),
+        ];
         card.push(Node::Table { columns, rows });
     }
     let unread: Vec<&str> = files.iter().filter(|f| !f.known).map(|f| f.path.as_str()).collect();

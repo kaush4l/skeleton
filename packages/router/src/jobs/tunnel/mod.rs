@@ -242,7 +242,7 @@ fn page(seen: &Seen) -> Node<Action> {
         rows.push(("Listens on", "UDP port", port.to_string()));
     }
     let rows = rows.into_iter().map(|(plain, expert, value)| vec![Node::body(plain), Node::muted(expert), Node::body(value)]).collect();
-    let columns = vec![ColumnName::new("what", "setting"), ColumnName::new("expert term", "term"), ColumnName::new("now", "value")];
+    let columns = vec![ColumnName::new("what", "setting"), ColumnName::term(), ColumnName::new("now", "value")];
     let mut now = vec![
         Node::anchor("status"),
         Node::heading("The tunnel now"),

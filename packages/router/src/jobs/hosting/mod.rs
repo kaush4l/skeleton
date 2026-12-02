@@ -582,7 +582,7 @@ fn draw_page(s: &Settings, seen: &Seen) -> Node<Action> {
     ];
     let columns = vec![
         ColumnName::new("how", "method"),
-        ColumnName::new("expert term", "term"),
+        ColumnName::term(),
         ColumnName::new("here", "status"),
         ColumnName::new("what it costs", "trade-off"),
     ];
