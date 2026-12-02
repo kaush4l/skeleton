@@ -92,7 +92,7 @@ pub fn round(wick: &Wick) -> Round {
     if let Some(armed) = &armed {
         let due = monitor(wick).due(armed, now, unix);
         for check in &due {
-            let answer = machine.look(&native::WAY, &native::probe_look(check, armed.wait_seconds));
+            let answer = machine.look(&native::WAY, &native::probe_look(check, armed.wait_seconds, armed.https_page_bytes()));
             let sample = native::sample(check, &answer, &health_checks::utc_now());
             let turned = monitor(wick).record(armed, check, sample, unix_now());
             if let Some(turned) = turned {

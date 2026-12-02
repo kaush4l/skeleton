@@ -79,8 +79,10 @@ carries no TLS library.
   [-I <interface>] -- <address>`, `systemctl show -p ActiveState --value
   <unit>.service`, and for HTTPS `curl --disable --silent --show-error
   --globoff --output /dev/null --user-agent wick-router-health-check
-  --write-out '%{http_code} %{time_total}' --proto =https --max-time
-  <seconds> --resolve <host>:<port>:<address> https://<host>:<port><path>`.
+  --write-out '%{http_code} %{time_starttransfer}%{stderr}\nwick-status
+  %{http_code} %{time_starttransfer} %{exitcode}\n' --proto =https
+  --max-filesize <bytes> --max-time <seconds> --resolve
+  <host>:<port>:<address> https://<host>:<port><path>`.
 - Changes: the armed list (high impact), and the results file (low impact,
   written by the tick).
 
@@ -335,9 +337,17 @@ What it never sends or reads:
 
 The page itself is thrown away (`-o /dev/null`); `-s, --silent` with
 `-S, --show-error` leaves only a failure's one line, and `-w, --write-out`
-prints the status and the seconds the test took. Unlike the plain web check,
-curl reads the whole page, within the time limit: point an HTTPS check at a
-small page.
+prints the status and the seconds to the first byte of the answer
+(`%{time_starttransfer}`), so a large page or a slow line after the head
+does not read as a slower server. curl reads at most "Most of a page an
+HTTPS check reads" (`--max-filesize`): it does not start a page that says
+it is larger, and from curl 8.4.0 it stops one that grows past the cap
+(an older curl stops only a page that states its length; Ubuntu 24.04 has
+8.5). A page over the cap ends curl with exit 63, and the check is judged by
+the status that came with the head: curl prints the status, the time and
+its exit code again on its error output, after `wick-status`
+(`%{stderr}`, curl 7.63 on; `%{exitcode}`, 7.75 on), because a failed
+program's answer is its error lines. Any other failure stays a failure.
 
 ### Test every
 
@@ -352,6 +362,13 @@ test: a web server that answers a byte at a time, or stray packets that are
 not the name server's answer, cannot make a test last longer (ping's own
 `-w` is the same kind of deadline). It must be shorter than "Test every".
 Unit: seconds. Default 4, range 1 to 30.
+
+### Most of a page an HTTPS check reads
+
+An HTTPS check stops reading a page larger than this and judges its status
+alone. Its time is to the first byte of the answer, so a large page does not
+read as a slow server. Unit: KiB. Default 64, range 1 to 4096. Expert note:
+curl `--max-filesize` (in bytes: this times 1024), ARCH-27.
 
 ### Down after failures in a row
 

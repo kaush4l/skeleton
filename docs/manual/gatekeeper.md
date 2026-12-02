@@ -303,8 +303,10 @@ root.
   lines, for the logged drops; it needs the `systemd-journal` or `adm`
   group) and each downloaded list's file.
 - Also writes: `/var/lib/wick-gatekeeper/<name>.download`, with `curl
-  --disable --proto =https --tlsv1.2 --fail --create-dirs --max-filesize ...
-  --max-time ... --output <file> <address>` (needs `apt install curl`).
+  --disable --proto =https --tlsv1.2 --fail --resolve <site>:443:<address>
+  --create-dirs --max-filesize ... --max-time ... --output <file> <address>`
+  (needs `apt install curl`).
+- Also reads: `resolvectl query --legend=no -- <site>` for each list's site.
 - Cannot: take raw rule text (every rule comes from the settings; P-03),
   or manage tables it does not own.
 
@@ -737,6 +739,20 @@ One list per line: a name and the `https://` address you choose:
 `cn https://example.org/zones/cn.zone`. The router never makes up a
 country's list: it downloads from the source you name, HTTPS only (and only
 HTTPS on a redirect), size- and time-capped, into a file nothing reads.
+A name can point anywhere (`127.0.0.1.nip.io` points at the router itself),
+so the router looks the site's name up first (`resolvectl query`) and
+downloads only when every address it got is on the internet: never the
+router's own, one on a network the router is on (a home network, or the
+uplink's own, where the modem is), or one not on the internet. curl is then
+pinned to that address (`--resolve <site>:443:<address>`), so the check and
+the download see the same address however the name answers later. A list
+named just now is looked up at the next look: the Apply that adds it saves
+it, and the next Apply downloads it. A site that points near the router is
+refused at this field; a site with no answer is not downloaded, and the
+page says so. The site must be written in small letters, as the pin names
+it. What the router cannot know: its own public address when a modem or
+another router stands in front, and so a public address that one forwards
+to a device at home.
 The next plan reads every line: each must be an address or network, or a
 `#` comment; one other line refuses the whole list (the page says which).
 A country's list says where an address was handed out, not who uses it.

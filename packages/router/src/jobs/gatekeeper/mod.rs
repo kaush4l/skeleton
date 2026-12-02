@@ -571,8 +571,7 @@ pub struct Seen {
     pub hardening: Option<Vec<String>>,
     /// The hardening drop-in as it is now, if there is one.
     pub hardening_file: Option<String>,
-    /// Each road out's own reverse-path value (`conf/<uplink>/rp_filter`),
-    /// where it could be read.
+    /// Each road out's own reverse-path value (`conf/<uplink>/rp_filter`), where it could be read.
     pub uplink_rp_filter: Vec<(String, u8)>,
     /// Each connection's own `send_redirects` (`conf/<name>/send_redirects`),
     /// where it could be read (networking NET-10).
@@ -591,9 +590,10 @@ pub struct Seen {
     pub drops: Option<Result<Vec<Dropped>, String>>,
     /// Each downloaded list, by name, as read from its download.
     pub feeds: Vec<(Label, FeedSeen)>,
-    /// When each download that is there was made (seconds since 1970), by
-    /// list name, where `stat` could read it.
+    /// When each download that is there was made (seconds since 1970), by list name, where `stat` could read it.
     pub feeds_made: Vec<(Label, u64)>,
+    /// Each downloaded list's site, and the addresses its name had when the router looked (K-108, A200).
+    pub list_sites: Vec<(String, Vec<IpAddr>)>,
     /// The router's clock now (seconds since 1970), if it could be read.
     pub now: Option<u64>,
     pub source: String,
@@ -812,7 +812,7 @@ impl Job for Gatekeeper {
                 "feeds",
                 "Downloaded address lists",
                 "IP feeds over HTTPS (banIP model): <name> <https URL>",
-                "Lists the router downloads from an address you name (a country's networks, a list of known attackers), one address or network per line. Checked line by line before use.",
+                "Lists the router downloads from an address you name (a country's networks, a list of known attackers), one address or network per line. Checked line by line before use. The site's name is looked up first and the list fetched only from an address on the internet, so a list named now is downloaded at the next Apply.",
                 FieldKind::Lines { example: "cn https://example.org/zones/cn.zone".into(), max_lines: MOST_LINES },
                 s.feeds.iter().map(Feed::line).collect::<Vec<_>>().join("\n"),
             )

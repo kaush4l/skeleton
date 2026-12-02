@@ -43,14 +43,27 @@ use crate::programs::{iputils, systemctl};
 pub const READ_UNIT_STATE: Allow = Allow::Program { program: "systemctl", args: &["show", "-p", "ActiveState", "--value", "*.service"] };
 
 /// What an HTTPS check prints: the status code, a space, and the seconds
-/// the whole test took (curl's write-out variables).
-const HTTPS_WRITE_OUT: &str = "%{http_code} %{time_total}";
+/// to the first byte of the answer (curl's write-out variables; the page's
+/// own length is not the server's speed, ARCH-27). Then the same again on
+/// the error output, after [`HTTPS_MARK`], with curl's exit code: a failed
+/// program's answer is its error lines, and a page over the cap still came
+/// with its status (`%{stderr}` from curl 7.63, `%{exitcode}` from 7.75).
+/// `\n` is curl's own word for a new line: no control character goes on
+/// the command line.
+const HTTPS_WRITE_OUT: &str = "%{http_code} %{time_starttransfer}%{stderr}\\nwick-status %{http_code} %{time_starttransfer} %{exitcode}\\n";
+
+/// The word before the status on curl's error output.
+const HTTPS_MARK: &str = "wick-status";
+
+/// curl's exit code for a page larger than `--max-filesize` (curl(1), "63").
+const CURL_FILE_TOO_BIG: &str = "63";
 
 /// What an HTTPS check says it is, as the plain web probe does.
 const HTTPS_USER_AGENT: &str = "wick-router-health-check";
 
 /// An HTTPS check's words ([`https_look`]); each `?` is, in order, the
-/// time limit, the pinned address and the page.
+/// most bytes of the page it reads, the time limit, the pinned address and
+/// the page.
 const HTTPS_ARGS: &[&str] = &[
     "--disable",
     "--silent",
@@ -64,6 +77,8 @@ const HTTPS_ARGS: &[&str] = &[
     HTTPS_WRITE_OUT,
     "--proto",
     "=https",
+    "--max-filesize",
+    "?",
     "--max-time",
     "?",
     "--resolve",
@@ -165,6 +180,7 @@ impl Way<HealthChecks> for Native {
         let pairs = [
             (&super::TEST_EVERY, armed.every_seconds),
             (&super::WAIT_FOR_ANSWER, armed.wait_seconds),
+            (&super::HTTPS_PAGE_MOST, armed.https_page_kib),
             (&wick_core::health::DOWN_AFTER, u64::from(armed.down_after)),
             (&wick_core::health::UP_AFTER, u64::from(armed.up_after)),
             (&super::HISTORY_KEPT, u64::try_from(armed.history).unwrap_or(0)),
@@ -209,13 +225,14 @@ fn nothing_asked(old: &Settings, new: &Settings, facts: &Facts) -> bool {
 }
 
 /// The question the health tick asks the machine for one check, with
-/// "Wait for an answer" as its time limit.
-pub fn probe_look(check: &Check, wait_seconds: u64) -> Look {
+/// "Wait for an answer" as its time limit and, over HTTPS, "Most of a page
+/// an HTTPS check reads" as its cap.
+pub fn probe_look(check: &Check, wait_seconds: u64, page_bytes: u64) -> Look {
     let timeout_ms = u32::try_from(wait_seconds.saturating_mul(1000)).unwrap_or(u32::MAX);
     match &check.target {
         Target::Ping { address, via } => iputils::ping_through(&address.to_string(), wait_seconds, via.as_deref()),
         Target::Tcp { address } => Look::Probe(Probe::Tcp { address: *address, timeout_ms }),
-        Target::Http { address, host, path, tls: true, .. } => https_look(address, host, path, wait_seconds),
+        Target::Http { address, host, path, tls: true, .. } => https_look(address, host, path, wait_seconds, page_bytes),
         Target::Http { address, host, path, tls: false, .. } => {
             Look::Probe(Probe::Http { address: *address, host: host.clone(), path: path.clone(), timeout_ms })
         }
@@ -248,20 +265,32 @@ pub fn probe_look(check: &Check, wait_seconds: u64) -> Look {
 /// failure's one line; `-w, --write-out` prints the status and the
 /// seconds. curl runs with an empty environment (`linux.rs`), so no proxy
 /// variable reaches it.
-fn https_look(address: &SocketAddr, host: &str, path: &str, wait_seconds: u64) -> Look {
+fn https_look(address: &SocketAddr, host: &str, path: &str, wait_seconds: u64, page_bytes: u64) -> Look {
     let port = address.port();
     let pinned = match address.ip() {
         IpAddr::V4(v4) => format!("{host}:{port}:{v4}"),
         IpAddr::V6(v6) => format!("{host}:{port}:[{v6}]"),
     };
     let url = format!("https://{host}:{port}{path}");
-    let seconds = wait_seconds.to_string();
-    let mut chosen = [seconds.as_str(), pinned.as_str(), url.as_str()].into_iter();
+    let (bytes, seconds) = (page_bytes.to_string(), wait_seconds.to_string());
+    let mut chosen = [bytes.as_str(), seconds.as_str(), pinned.as_str(), url.as_str()].into_iter();
     let args: Vec<&str> = HTTPS_ARGS.iter().map(|word| if *word == "?" { chosen.next().unwrap_or_default() } else { word }).collect();
     Look::command("curl", &args)
 }
 
-/// curl's `%{time_total}` (`0.042137` seconds) in whole milliseconds.
+/// A page over the cap (ARCH-27): curl ended with exit 63, and its error
+/// output holds the status and the time after [`HTTPS_MARK`]. They come
+/// back as a passing answer prints them, so the check is judged by its
+/// status (A166); any other failure stays a failure.
+fn capped(why: &str) -> Option<String> {
+    let words: Vec<&str> = why.rsplit_once(HTTPS_MARK)?.1.split_whitespace().collect();
+    match words.as_slice() {
+        [status, seconds, exit, ..] if *exit == CURL_FILE_TOO_BIG && status.parse::<u16>().is_ok() => Some(format!("{status} {seconds}")),
+        _ => None,
+    }
+}
+
+/// curl's `%{time_starttransfer}` (`0.042137` seconds) in whole milliseconds.
 fn seconds_as_ms(word: &str) -> Option<u64> {
     let seconds: f64 = word.parse().ok().filter(|s: &f64| s.is_finite() && *s >= 0.0)?;
     // A test's time fits in u64 milliseconds; the cast only drops the fraction.
@@ -275,9 +304,16 @@ const SAYS_MOST: usize = 120;
 pub fn sample(check: &Check, answer: &Answer, at: &str) -> Sample {
     let words = |text: &str| -> String { text.chars().filter(|c| !c.is_control()).take(SAYS_MOST).collect() };
     let failed = |why: &str| Sample { at: at.into(), passed: false, ms: None, says: words(why) };
+    let capped_page;
     let text = match answer {
         Answer::Text(text) => text.trim(),
-        Answer::Failed(why) => return failed(why),
+        Answer::Failed(why) => match (&check.target, capped(why)) {
+            (Target::Http { tls: true, .. }, Some(status_and_time)) => {
+                capped_page = status_and_time;
+                capped_page.as_str()
+            }
+            _ => return failed(why),
+        },
         Answer::NoSuchFile => return failed("no answer"),
     };
     let fields: Vec<&str> = text.split_whitespace().collect();
@@ -328,6 +364,9 @@ pub fn sample(check: &Check, answer: &Answer, at: &str) -> Sample {
 mod tests {
     use super::super::concept as this_job;
     use super::*;
+
+    /// "Most of a page an HTTPS check reads" at its first value, in bytes.
+    const PAGE: u64 = 64 * 1024;
     use crate::concept::Concept;
     use crate::machine::Machine;
     use crate::simulated::test_board::{adopted, Board};
@@ -368,12 +407,12 @@ mod tests {
     #[test]
     fn the_tick_asks_each_kind_of_check_its_own_question() {
         assert_eq!(
-            probe_look(&check("u ping 192.168.8.1 via wlx020000000a90"), 4).shown(),
+            probe_look(&check("u ping 192.168.8.1 via wlx020000000a90"), 4, PAGE).shown(),
             "ping -n -c 1 -w 4 -I wlx020000000a90 -- 192.168.8.1"
         );
-        assert_eq!(probe_look(&check("s tcp 10.77.0.1:22"), 4).shown(), "probe tcp 10.77.0.1:22");
+        assert_eq!(probe_look(&check("s tcp 10.77.0.1:22"), 4, PAGE).shown(), "probe tcp 10.77.0.1:22");
         assert_eq!(
-            probe_look(&check("w service hostapd@wlp3s0"), 4).shown(),
+            probe_look(&check("w service hostapd@wlp3s0"), 4, PAGE).shown(),
             "systemctl show -p ActiveState --value hostapd@wlp3s0.service"
         );
         for line in [
@@ -383,7 +422,7 @@ mod tests {
             "h http 1.1.1.1:80 example.com /",
             "w service NetworkManager",
         ] {
-            assert!(wick_core::reach::check_look(&WAY, &probe_look(&check(line), 4)).is_ok(), "{line} is declared");
+            assert!(wick_core::reach::check_look(&WAY, &probe_look(&check(line), 4, PAGE)).is_ok(), "{line} is declared");
         }
     }
 
@@ -399,11 +438,11 @@ mod tests {
             "dns-home dns 10.77.0.1 example.com",
         ] {
             let check = check(line);
-            let result = sample(&check, &board.look(&WAY, &probe_look(&check, 4)), at);
+            let result = sample(&check, &board.look(&WAY, &probe_look(&check, 4, PAGE)), at);
             assert!(result.passed, "{line}: {}", result.says);
         }
         let far = check("far tcp 1.1.1.1:443");
-        assert!(!sample(&far, &board.look(&WAY, &probe_look(&far, 4)), at).passed);
+        assert!(!sample(&far, &board.look(&WAY, &probe_look(&far, 4, PAGE)), at).passed);
     }
 
     /// NET-4: behind a captive portal every plain web request is answered
@@ -434,16 +473,17 @@ mod tests {
     fn a_web_check_over_https_asks_curl_at_the_named_address_and_reads_status_and_time() {
         let site = check("site https 93.184.215.14:443 example.com /health expect 204");
         assert_eq!(site.line(), "site https 93.184.215.14:443 example.com /health expect 204");
-        let look = probe_look(&site, 4);
+        let look = probe_look(&site, 4, PAGE);
         assert_eq!(
             look.shown(),
             "curl --disable --silent --show-error --globoff --output /dev/null --user-agent wick-router-health-check \
-             --write-out %{http_code} %{time_total} --proto =https --max-time 4 \
+             --write-out %{http_code} %{time_starttransfer}%{stderr}\\nwick-status %{http_code} %{time_starttransfer} %{exitcode}\\n \
+             --proto =https --max-filesize 65536 --max-time 4 \
              --resolve example.com:443:93.184.215.14 https://example.com:443/health"
         );
         assert!(wick_core::reach::check_look(&WAY, &look).is_ok(), "the HTTPS check is declared");
         let v6 = check("v6 https [2001:db8::1]:8443 example.com");
-        assert!(probe_look(&v6, 4).shown().ends_with("--resolve example.com:8443:[2001:db8::1] https://example.com:8443/"));
+        assert!(probe_look(&v6, 4, PAGE).shown().ends_with("--resolve example.com:8443:[2001:db8::1] https://example.com:8443/"));
         let passed = sample(&site, &Answer::Text("204 0.042137".into()), "x");
         assert!(passed.passed && passed.ms == Some(42), "{passed:?}");
         let web = check("w https 93.184.215.14:443 example.com");
@@ -453,10 +493,27 @@ mod tests {
         assert!(!refused.passed && refused.says.contains("certificate"), "{refused:?}");
     }
 
+    /// ARCH-27: an HTTPS check reads at most "Most of a page an HTTPS check
+    /// reads" (curl's `--max-filesize`) and times the first byte of the
+    /// answer; a page over the cap (curl's exit 63) is judged by its status.
+    #[test]
+    fn an_https_check_reads_at_most_its_cap_and_times_the_first_byte() {
+        let site = check("site https 93.184.215.14:443 example.com /big");
+        let look = probe_look(&site, 4, PAGE).shown();
+        assert!(look.contains(" --max-filesize 65536 ") && look.contains("%{time_starttransfer}"), "{look}");
+        assert!(!look.chars().any(char::is_control), "curl's own \\n, never a new line on the command line: {look}");
+        let capped = "`curl --write-out %{http_code} wick-status %{http_code} %{time_starttransfer} %{exitcode}` failed (exit 63): curl: (63) Maximum file size exceeded wick-status 200 0.031 63";
+        let judged = sample(&site, &Answer::Failed(capped.into()), "x");
+        assert!(judged.passed && judged.ms == Some(31) && judged.says == "status 200", "{judged:?}");
+        let timed_out = "`curl ...` failed (exit 28): curl: (28) Operation timed out wick-status 000 4.001 28";
+        let failed = sample(&site, &Answer::Failed(timed_out.into()), "x");
+        assert!(!failed.passed && failed.says.contains("timed out"), "{failed:?}");
+    }
+
     #[test]
     fn on_the_showcase_an_https_check_is_answered() {
         let site = check("site https 93.184.215.14:443 example.com /");
-        let result = sample(&site, &Simulated::showcase().look(&WAY, &probe_look(&site, 4)), "x");
+        let result = sample(&site, &Simulated::showcase().look(&WAY, &probe_look(&site, 4, PAGE)), "x");
         assert!(result.passed && result.ms == Some(12), "{result:?}");
     }
 
@@ -465,7 +522,7 @@ mod tests {
     /// HTTPS, or send cookies, a password or a body.
     #[test]
     fn a_web_check_over_https_trusts_the_systems_certificates_and_sends_nothing_of_the_owners() {
-        let Look::Command { program, args } = probe_look(&check("site https 93.184.215.14:443 example.com"), 4) else {
+        let Look::Command { program, args } = probe_look(&check("site https 93.184.215.14:443 example.com"), 4, PAGE) else {
             panic!("not a command")
         };
         assert_eq!((program.as_str(), args.first().map(String::as_str)), ("curl", Some("--disable")), "no curlrc is read");
