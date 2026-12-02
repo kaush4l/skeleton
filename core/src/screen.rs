@@ -389,10 +389,12 @@ pub fn proposal_screen(about: &About, proposal: &Proposal, plan_id: &str, offer:
 
 /// The banner on every page while an applied change waits for Keep: one
 /// line that floats (UX-26, UX-39): which change and how long is left, the
-/// job's page, Keep and Undo now; then what happens if nobody answers, said
-/// to screen readers (the line has no room for it). It has no heading, so
-/// it never comes before the page's own title in the heading order.
-pub fn keep_banner(seconds_left: u64, title: &str, job: &str) -> Node<Action> {
+/// job's page, Keep and Undo now; then how long the keep window is and what
+/// happens if nobody answers, said to screen readers (the line has no room
+/// for it; the page draws the window as a bar that empties). It has no
+/// heading, so it never comes before the page's own title in the heading
+/// order.
+pub fn keep_banner(seconds_left: u64, window: u64, title: &str, job: &str) -> Node<Action> {
     Node::card(vec![
         Node::row(vec![
             Node::body(format!("Keep the change to {title}? {seconds_left} s left")),
@@ -400,9 +402,15 @@ pub fn keep_banner(seconds_left: u64, title: &str, job: &str) -> Node<Action> {
             Node::button("Keep", Action::Keep, true),
             Node::button("Undo now", Action::Undo, false),
         ]),
-        Node::muted("If nobody presses Keep before the time runs out, every step is undone and the machine goes back to how it was."),
+        Node::muted(format!(
+            "{KEEP_WINDOW_WORDS}{window} s. If nobody presses Keep before the time runs out, every step is undone and the machine goes back to how it was."
+        )),
     ])
 }
+
+/// How the Keep banner says the window's length: the page reads the number
+/// after these words to draw how much of the window is left.
+pub const KEEP_WINDOW_WORDS: &str = "The keep window is ";
 
 /// The banner shown once after a change was undone without anyone asking
 /// (the keep window ran out, or wickd started again after a crash): which
@@ -1288,7 +1296,7 @@ mod tests {
 
     #[test]
     fn the_keep_banner_names_the_change_and_comes_without_a_heading() {
-        let banner = keep_banner(84, "Wireless network", "wireless-network");
+        let banner = keep_banner(84, 90, "Wireless network", "wireless-network");
         let shown = text(&banner);
         assert!(shown.contains("Keep the change to Wireless network? 84 s left") && shown.contains("Open Wireless network"));
         let Node::Card { children } = &banner else { panic!("not a card") };

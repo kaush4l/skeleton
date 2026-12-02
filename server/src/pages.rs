@@ -291,7 +291,7 @@ fn draw(wick: &Wick, asked: &Asked, title: &str, here: &Here, body: Node<Action>
     }
     if logged_in {
         if let Some((_, job, seconds)) = &flight {
-            banners.push(keep_banner(*seconds, title_of(job), job));
+            banners.push(keep_banner(*seconds, life.keep_seconds(), title_of(job), job));
         }
         for waiting in life.waiting_for_owner() {
             banners.push(approval_banner(&waiting.id, title_of(&waiting.job), &asker(waiting.by)));
@@ -2124,7 +2124,7 @@ mod tests {
                     csrf: "t",
                     logged_in: true,
                     theme: "auto",
-                    banners: vec![wick_core::screen::keep_banner(60, "Gatekeeper", "gatekeeper")],
+                    banners: vec![wick_core::screen::keep_banner(60, 90, "Gatekeeper", "gatekeeper")],
                     countdown: false,
                     path: "/",
                     glance: None,

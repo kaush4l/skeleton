@@ -1513,6 +1513,25 @@ aside.keep > .card > p { position: absolute; width: 1px; height: 1px; overflow: 
   }
 }
 @keyframes keep-lifts { to { box-shadow: var(--float-shadow) } }
+/* What is left of the keep window: a 2 px bar along the line's foot that
+   empties second by second (keep.js sets --keep-left from 1 to 0), amber
+   once the warning time is reached. Only while the script runs it; never
+   under reduced motion, where the figures still count (UX-39). */
+aside.keep > .card::after {
+  content: "";
+  position: absolute;
+  inset: auto 22px 3px;
+  height: 2px;
+  border-radius: 999px;
+  background: var(--accent);
+  transform-origin: left center;
+  scale: var(--keep-left, 1) 1;
+  opacity: 0;
+  pointer-events: none;
+}
+aside.keep[data-running] > .card::after { opacity: .9; transition: scale 1s linear, background-color var(--hover-ms) var(--ease-out) }
+aside.keep[data-late] > .card::after { background: var(--warning) }
+@media (prefers-reduced-motion: reduce) { aside.keep > .card::after { display: none } }
 
 /* A row of three or more links (a page's "On this page") is one quiet line
    of chips that scrolls sideways; a fade at its right end says there is

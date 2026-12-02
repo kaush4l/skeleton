@@ -1011,7 +1011,13 @@ fn banners(frame: &Frame, pen: &mut Pen) -> (String, String) {
         } else {
             String::new()
         };
-        keep = format!("<aside class=\"banners keep\" aria-label=\"Waiting for Keep\">{warning}{keep}</aside>");
+        // The window's whole length, for the bar that empties (keep.js).
+        let of = keep
+            .split(wick_core::screen::KEEP_WINDOW_WORDS)
+            .nth(1)
+            .map(|rest| rest.chars().take_while(char::is_ascii_digit).collect::<String>());
+        let of = of.filter(|n| !n.is_empty()).map(|n| format!(" data-of=\"{n}\"")).unwrap_or_default();
+        keep = format!("<aside class=\"banners keep\" aria-label=\"Waiting for Keep\"{of}>{warning}{keep}</aside>");
     }
     if !others.is_empty() {
         others = format!("<aside class=\"banners\" aria-label=\"Waiting for you\">{others}</aside>");
@@ -2092,7 +2098,7 @@ mod tests {
         let layouts = wick_router::layout::built_in(&wick_router::registry::all_ids()).unwrap_or_default();
         let mut frame = simple_frame(&layouts, "/c/wireless-network");
         frame.banners =
-            vec![Node::card(vec![Node::body("development mode")]), wick_core::screen::keep_banner(89, "Gatekeeper", "gatekeeper")];
+            vec![Node::card(vec![Node::body("development mode")]), wick_core::screen::keep_banner(89, 90, "Gatekeeper", "gatekeeper")];
         let out = page("Wireless network", &frame, &Node::column(vec![Node::title("Wireless network")]));
         assert!(out.contains("<main id=\"main\"><aside class=\"banners keep\" aria-label=\"Waiting for Keep\"><section class=\"card\"><div class=\"row gap-sm\"><p>Keep the change to Gatekeeper? 89 s left</p>"), "{out}");
         assert!(out.contains("</h1><aside class=\"banners\" aria-label=\"Waiting for you\"><section class=\"card\"><p>development mode</p></section></aside>"), "{out}");
@@ -2106,6 +2112,25 @@ mod tests {
         assert!(rules_for("aside.keep .row > p").contains("font-variant-numeric: tabular-nums"));
     }
 
+    /// UX-39: the keep window drains as a 2 px bar: the aside says the
+    /// window's length, the script sets what is left through the CSSOM (no
+    /// inline style), the bar shows only while the script runs it, and never
+    /// under reduced motion.
+    #[test]
+    fn the_keep_window_drains_as_a_bar() {
+        let layouts = wick_router::layout::built_in(&wick_router::registry::all_ids()).unwrap_or_default();
+        let mut frame = simple_frame(&layouts, "/");
+        frame.banners = vec![wick_core::screen::keep_banner(70, 90, "Gatekeeper", "gatekeeper")];
+        let out = page("Status", &frame, &Node::column(vec![Node::title("Status")]));
+        assert!(out.contains("<aside class=\"banners keep\" aria-label=\"Waiting for Keep\" data-of=\"90\">"), "{out}");
+        assert!(KEEP_SCRIPT.contains("aside.style.setProperty('--keep-left'"), "the CSSOM, which the policy allows");
+        assert!(!out.contains("style=\""), "no inline style");
+        let bar = rules_for("aside.keep > .card::after");
+        assert!(bar.contains("scale: var(--keep-left,1) 1") && bar.contains("opacity: 0"), "{bar}");
+        assert!(rules_for("aside.keep[data-running] > .card::after").contains("opacity: .9"));
+        assert!(minify(STYLE).contains("@media (prefers-reduced-motion: reduce){aside.keep>.card::after{display: none}}"));
+    }
+
     /// UI-30 (WCAG 2.2.1): the countdown is quiet, but once, near its end,
     /// a polite live region says how long is left; at zero the page comes
     /// back at its title, not at the top of the bar.
@@ -2114,7 +2139,7 @@ mod tests {
         let layouts = wick_router::layout::built_in(&wick_router::registry::all_ids()).unwrap_or_default();
         let mut frame = simple_frame(&layouts, "/");
         frame.countdown = true;
-        frame.banners = vec![wick_core::screen::keep_banner(89, "Gatekeeper", "gatekeeper")];
+        frame.banners = vec![wick_core::screen::keep_banner(89, 90, "Gatekeeper", "gatekeeper")];
         let out = page("Status", &frame, &Node::column(vec![Node::title("Status")]));
         let region = format!(
             "<p class=\"spoken\" id=\"keep-warning\" aria-live=\"polite\" data-at=\"{KEEP_WARNING_SECONDS}\" data-say=\"{KEEP_WARNING_SECONDS} seconds left to keep the change. Press Keep, or it is undone.\"></p>"
