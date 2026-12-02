@@ -26,18 +26,15 @@ use super::{dnsmasq as own_way, nm_shared};
 use crate::concept::Concept;
 use crate::machine::Machine;
 use crate::programs::dnsmasq;
-use crate::simulated::Simulated;
+use crate::simulated::test_board::Board;
 
 /// The recorded board with one fixed address in NetworkManager's file.
-fn the_board() -> Simulated {
-    let board = Simulated::new();
-    let fixed = Command::write_file(dnsmasq::FIXED_ADDRESSES, "02:00:00:00:00:0e,10.77.0.50,console\n");
-    assert!(board.run(&nm_shared::WAY, &fixed).is_ok());
-    board
+fn the_board() -> Board {
+    Board::recorded().file(dnsmasq::FIXED_ADDRESSES, "02:00:00:00:00:0e,10.77.0.50,console\n")
 }
 
 /// The board's answers, with the pool's own unit running when `running`.
-fn answers(board: &Simulated, running: bool) -> impl FnMut(&WayAbout, &Look) -> Answer + '_ {
+fn answers(board: &Board, running: bool) -> impl FnMut(&WayAbout, &Look) -> Answer + '_ {
     move |way, look| {
         if running && look == &dnsmasq::pool_unit_state("br-wick") {
             Answer::Text("active\n".into())
@@ -48,7 +45,7 @@ fn answers(board: &Simulated, running: bool) -> impl FnMut(&WayAbout, &Look) -> 
 }
 
 /// The address pool as wickd holds it: probed, adopted, looked at.
-fn held(board: &Simulated, running: bool) -> Concept {
+fn held(board: &Board, running: bool) -> Concept {
     let mut pool = super::concept();
     pool.probe(&|thing| board.has(thing));
     pool.adopt(&mut answers(board, running));
@@ -112,7 +109,7 @@ fn on_the_board_choosing_dnsmasq_is_networkmanagers_stop_then_dnsmasqs_start_eac
         assert!(conf.contains(line), "{line} in {conf}");
     }
     assert!(proposal.plan().steps[1].commands[3].shown().contains("02:00:00:00:00:0e,10.77.0.50,console"), "the fixed address is carried");
-    let leases = board.file("/var/lib/NetworkManager/dnsmasq-br-wick.leases").unwrap_or_default();
+    let leases = board.machine().file("/var/lib/NetworkManager/dnsmasq-br-wick.leases").unwrap_or_default();
     assert!(proposal.plan().steps[1].commands[4].shown().ends_with(&leases), "NetworkManager's leases are carried across as read");
     let file = proposal.settings();
     assert!(file.contains("\"way\": \"dnsmasq\"") && file.contains("\"interface\": \"br-wick\""), "{file}");
@@ -141,14 +138,14 @@ fn the_move_runs_on_the_simulated_board_the_dnsmasq_way_is_then_the_one_and_undo
     let way = proposal.way().copied().unwrap_or(own_way::WAY);
     let applied =
         crate::applier::apply(&board, &journal, &pending, "p-pool", &way, proposal.plan()).unwrap_or_else(|f| panic!("{}", f.says));
-    assert!(board.file(&dnsmasq::no_pool("br-wick")).is_some_and(|t| t.contains("dhcp-ignore=tag:br-wick")));
-    assert!(board.file(dnsmasq::FIXED_ADDRESSES).is_none(), "NetworkManager's file moved into dnsmasq's");
+    assert!(board.machine().file(&dnsmasq::no_pool("br-wick")).is_some_and(|t| t.contains("dhcp-ignore=tag:br-wick")));
+    assert!(board.machine().file(dnsmasq::FIXED_ADDRESSES).is_none(), "NetworkManager's file moved into dnsmasq's");
     let after = held(&board, true);
     assert_eq!(after.way().map(|w| w.id), Some("dnsmasq"), "the running way is the one found after the move");
     assert!(after.way_note().is_none(), "only one way says it runs: {:?}", after.way_note());
     assert!(crate::applier::undo(&board, &journal, &pending, applied, "nobody pressed Keep").complete());
-    assert!(board.file(&dnsmasq::no_pool("br-wick")).is_none(), "the drop-in goes");
-    assert!(board.file(dnsmasq::FIXED_ADDRESSES).is_some_and(|t| t.contains("10.77.0.50")), "NetworkManager's file is back");
+    assert!(board.machine().file(&dnsmasq::no_pool("br-wick")).is_none(), "the drop-in goes");
+    assert!(board.machine().file(dnsmasq::FIXED_ADDRESSES).is_some_and(|t| t.contains("10.77.0.50")), "NetworkManager's file is back");
 }
 
 #[test]

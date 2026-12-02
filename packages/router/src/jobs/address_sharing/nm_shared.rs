@@ -161,19 +161,11 @@ impl Way<AddressSharing> for NmShared {
 
 #[cfg(test)]
 mod tests {
+    use super::super::concept as this_job;
     use crate::concept::Concept;
-    use crate::machine::Machine;
-    use crate::simulated::Simulated;
-    use wick_core::Proposal;
+    use crate::simulated::test_board::{adopted, Board};
 
-    fn adopted() -> Concept {
-        let board = Simulated::new();
-        let mut concept = super::super::concept();
-        concept.probe(&|thing| board.has(thing));
-        concept.adopt(&mut |way, look| board.look(way, look));
-        concept.look(&mut |way, look| board.look(way, look));
-        concept
-    }
+    use wick_core::Proposal;
 
     fn propose(concept: &Concept, typed: &[(&str, &str)]) -> Proposal {
         let typed: Vec<(String, String)> = typed.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
@@ -182,7 +174,7 @@ mod tests {
 
     #[test]
     fn the_board_adopts_networkmanagers_sharing_of_the_home_bridge() {
-        let concept = adopted();
+        let concept = adopted(this_job());
         assert_eq!(concept.way().map(|w| w.id), Some("nm-shared"));
         let settings = concept.settings();
         assert!(settings.contains("\"share\": true") && settings.contains("\"br-wick\""), "{settings}");
@@ -193,32 +185,27 @@ mod tests {
     #[test]
     fn any_change_is_refused_because_networkmanager_does_this() {
         for typed in [[("share", "off")], [("fix_packet_size", "on")], [("networks", "br-wick br-lab")]] {
-            let proposal = propose(&adopted(), &typed);
+            let proposal = propose(&adopted(this_job()), &typed);
             assert!(proposal.problems().iter().any(|p| p.says.starts_with("NetworkManager does this: it shares br-wick")), "{typed:?}");
         }
     }
 
     #[test]
     fn nothing_changed_means_nothing_to_run() {
-        let proposal = propose(&adopted(), &[("share", "on")]);
+        let proposal = propose(&adopted(this_job()), &[("share", "on")]);
         assert!(proposal.is_ready() && proposal.plan().is_empty());
     }
 
     /// The board as the normal user sees it (round-2 board run): the rules
     /// need root, so `nft -j list ruleset` fails.
-    fn without_root(way: &wick_core::WayAbout, look: &wick_core::Look) -> wick_core::Answer {
-        if look == &crate::programs::nft::ruleset() {
-            return wick_core::Answer::Failed("`nft -j list ruleset` failed (exit 1): Operation not permitted".into());
-        }
-        Simulated::new().look(way, look)
+    fn without_root() -> Board {
+        let refused = wick_core::Answer::Failed("`nft -j list ruleset` failed (exit 1): Operation not permitted".into());
+        Board::recorded().answer_with(crate::programs::nft::ruleset(), refused)
     }
 
     #[test]
     fn with_the_rules_unreadable_the_page_says_not_known_and_nothing_is_planned() {
-        let mut concept = super::super::concept();
-        concept.probe(&|_| true);
-        concept.adopt(&mut without_root);
-        concept.look(&mut without_root);
+        let concept = without_root().adopted(this_job());
         let page = concept.page().labels().join("\n");
         assert!(page.contains("Who shares an address is not known") && !page.contains("nobody shares"), "{page}");
         let proposal = propose(&concept, &[("share", "on"), ("networks", "br-wick")]);

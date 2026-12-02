@@ -705,35 +705,20 @@ fn fixed_text(fixed: &[Fixed]) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::super::concept as this_job;
     use super::*;
     use crate::concept::Concept;
     use crate::machine::Machine;
+    use crate::simulated::test_board::{adopted, Board};
     use crate::simulated::Simulated;
     use wick_core::{Impact, Proposal};
-
-    fn adopted() -> Concept {
-        let board = Simulated::new();
-        let mut concept = super::super::concept();
-        concept.probe(&|thing| board.has(thing));
-        concept.adopt(&mut |way, look| board.look(way, look));
-        concept.look(&mut |way, look| board.look(way, look));
-        concept
-    }
 
     /// The board after the folders were turned on, with one fixed address
     /// already in this way's file (synthetic: the board has not applied yet).
     fn folders_on() -> Concept {
-        let board = Simulated::new();
-        let answer = |way: &WayAbout, look: &Look| match look {
-            Look::File { path } if path == dnsmasq::DROP_IN => Answer::Text(dnsmasq::drop_in()),
-            Look::File { path } if path == FIXED_FILE => Answer::Text("02:00:00:00:00:0d,10.77.0.203,pixel-9\n".into()),
-            _ => board.look(way, look),
-        };
-        let mut concept = super::super::concept();
-        concept.probe(&|thing| board.has(thing));
-        concept.adopt(&mut { answer });
-        concept.look(&mut { answer });
-        concept
+        let board =
+            Board::recorded().file(dnsmasq::DROP_IN, dnsmasq::drop_in()).file(FIXED_FILE, "02:00:00:00:00:0d,10.77.0.203,pixel-9\n");
+        board.adopted(this_job())
     }
 
     fn propose(concept: &Concept, typed: &[(&str, &str)]) -> Proposal {
@@ -760,11 +745,9 @@ mod tests {
 
     #[test]
     fn the_board_pool_is_adopted_and_only_fields_1_46_has_are_asked() {
-        let board = Simulated::new();
-        let mut concept = super::super::concept();
-        concept.probe(&|thing| board.has(thing));
-        concept.adopt(&mut |way, look| board.look(way, look));
-        let answers = concept.look(&mut |way, look| board.look(way, look));
+        let board = Board::recorded();
+        let mut concept = board.adopted(this_job());
+        let answers = board.look_again(&mut concept);
         assert!(answers.iter().all(|(look, _)| !look.shown().contains("shared-dhcp")), "NetworkManager 1.46 has no pool fields");
         assert!(answers.iter().all(|(_, answer)| !matches!(answer, Answer::Failed(_))), "every question is one the board answers");
         let settings = concept.settings();
@@ -774,7 +757,7 @@ mod tests {
 
     #[test]
     fn the_page_shows_networkmanagers_own_range_and_the_leases() {
-        let text = adopted().page().labels().join("\n");
+        let text = adopted(this_job()).page().labels().join("\n");
         assert!(text.contains("10.77.0.1/24") && text.contains("br-wick"));
         assert!(text.contains("10.77.0.10 to 10.77.0.254 (chosen by NetworkManager 1.46.0)"));
         assert!(text.contains("3600 s (chosen by NetworkManager 1.46.0)"));
@@ -783,30 +766,19 @@ mod tests {
 
     #[test]
     fn a_range_or_lease_change_is_refused_and_points_at_the_dnsmasq_way() {
-        let proposal = propose(&adopted(), &[("first", "10.77.0.100"), ("last", "10.77.0.200")]);
+        let proposal = propose(&adopted(this_job()), &[("first", "10.77.0.100"), ("last", "10.77.0.200")]);
         let says = proposal.problems().iter().map(|p| p.says.clone()).collect::<Vec<_>>().join(" ");
         assert!(says.contains("NetworkManager 1.46.0 chooses the range") && says.contains("dnsmasq way"), "{says}");
-        assert!(!propose(&adopted(), &[("lease_seconds", "3600")]).is_ready());
+        assert!(!propose(&adopted(this_job()), &[("lease_seconds", "3600")]).is_ready());
     }
 
     #[test]
     fn on_networkmanager_1_52_the_range_can_change() {
-        let board = Simulated::new();
-        let answer = |way: &WayAbout, look: &Look| {
-            if look == &nmcli::version() {
-                Answer::Text("nmcli tool, version 1.52.0\n".into())
-            } else if look == &nmcli::pool("wick-lan") {
-                Answer::Text("ipv4.shared-dhcp-range:\nipv4.shared-dhcp-lease-time:0\n".into())
-            } else if look == &Look::file(dnsmasq::DROP_IN) {
-                Answer::Text(dnsmasq::drop_in())
-            } else {
-                board.look(way, look)
-            }
-        };
-        let mut concept = super::super::concept();
-        concept.probe(&|thing| board.has(thing));
-        concept.adopt(&mut { answer });
-        concept.look(&mut { answer });
+        let board = Board::recorded()
+            .answer(nmcli::version(), "nmcli tool, version 1.52.0\n")
+            .answer(nmcli::pool("wick-lan"), "ipv4.shared-dhcp-range:\nipv4.shared-dhcp-lease-time:0\n")
+            .file(dnsmasq::DROP_IN, dnsmasq::drop_in());
+        let concept = board.adopted(this_job());
         let proposal = propose(&concept, &[("first", "10.77.0.100"), ("last", "10.77.0.200"), ("lease_seconds", "3600")]);
         assert!(proposal.is_ready(), "{:?}", proposal.problems());
         assert_eq!(
@@ -822,7 +794,7 @@ mod tests {
 
     #[test]
     fn the_first_fixed_address_on_the_board_also_turns_the_folders_on_once() {
-        let proposal = propose(&adopted(), &[("fixed", "02:00:00:00:00:0e 10.77.0.50 tablet")]);
+        let proposal = propose(&adopted(this_job()), &[("fixed", "02:00:00:00:00:0e 10.77.0.50 tablet")]);
         assert!(proposal.is_ready(), "{:?}", proposal.problems());
         assert_eq!(
             shown(&proposal),
@@ -866,18 +838,10 @@ mod tests {
 
     #[test]
     fn an_older_wicks_fixed_file_is_read_and_removed_with_a_restart() {
-        let board = Simulated::new();
-        let answer = |way: &WayAbout, look: &Look| match look {
-            Look::File { path } if path == dnsmasq::DROP_IN => Answer::Text(dnsmasq::drop_in()),
-            Look::File { path } if path == OLD_FIXED_FILE => {
-                Answer::Text("# old\ndhcp-name-match=set:wpad-ignore,wpad\ndhcp-host=02:00:00:00:00:0d,10.77.0.203,pixel-9\n".into())
-            }
-            _ => board.look(way, look),
-        };
-        let mut concept = super::super::concept();
-        concept.probe(&|thing| board.has(thing));
-        concept.adopt(&mut { answer });
-        concept.look(&mut { answer });
+        let board = Board::recorded()
+            .file(dnsmasq::DROP_IN, dnsmasq::drop_in())
+            .file(OLD_FIXED_FILE, "# old\ndhcp-name-match=set:wpad-ignore,wpad\ndhcp-host=02:00:00:00:00:0d,10.77.0.203,pixel-9\n");
+        let concept = board.adopted(this_job());
         assert!(concept.settings().contains("02:00:00:00:00:0d"), "the old file's fixed address is adopted");
         let proposal = propose(&concept, &[]);
         let commands = shown(&proposal);
@@ -887,7 +851,7 @@ mod tests {
 
     #[test]
     fn nothing_changed_means_nothing_to_run() {
-        let proposal = propose(&adopted(), &[("lease_seconds", "0")]);
+        let proposal = propose(&adopted(this_job()), &[("lease_seconds", "0")]);
         assert!(proposal.is_ready() && proposal.plan().is_empty());
         let proposal = propose(&folders_on(), &[("fixed", "02:00:00:00:00:0d 10.77.0.203 pixel-9")]);
         assert!(proposal.is_ready() && proposal.plan().is_empty());
@@ -902,41 +866,22 @@ mod tests {
     const GUEST_LEASES: &str = "1796088963 02:00:00:00:00:21 10.78.0.37 visitor *\n";
 
     fn with_guest(options_file: Option<&'static str>) -> Concept {
-        let board = Simulated::new();
-        let board = &board;
-        let answer = move |way: &WayAbout, look: &Look| {
-            if look == &nmcli::list() {
-                Answer::Text(GUEST_LIST.into())
-            } else if look == &nmcli::profile("wick-net-guest") {
-                Answer::Text(GUEST_PROFILE.into())
-            } else if look == &dnsmasq::leases("br-guest") {
-                Answer::Text(GUEST_LEASES.into())
-            } else if look == &Look::file(dnsmasq::DROP_IN) {
-                Answer::Text(dnsmasq::drop_in())
-            } else if let (Look::File { path }, Some(text)) = (look, options_file) {
-                if path == dnsmasq::OPTIONS_DROP_IN {
-                    Answer::Text(text.into())
-                } else {
-                    board.look(way, look)
-                }
-            } else {
-                board.look(way, look)
-            }
-        };
-        let mut concept = super::super::concept();
-        concept.probe(&|thing| board.has(thing));
-        concept.adopt(&mut { answer });
-        concept.look(&mut { answer });
-        concept
+        let mut board = Board::recorded()
+            .answer(nmcli::list(), GUEST_LIST)
+            .answer(nmcli::profile("wick-net-guest"), GUEST_PROFILE)
+            .file(dnsmasq::DROP_IN, dnsmasq::drop_in())
+            .file("/var/lib/NetworkManager/dnsmasq-br-guest.leases", GUEST_LEASES);
+        if let Some(text) = options_file {
+            board = board.file(dnsmasq::OPTIONS_DROP_IN, text);
+        }
+        board.adopted(this_job())
     }
 
     #[test]
     fn the_guest_networks_pool_is_shown_and_docker_is_never_asked() {
-        let board = Simulated::new();
+        let board = Board::recorded();
         let mut asked = Vec::new();
-        let mut concept = super::super::concept();
-        concept.probe(&|thing| board.has(thing));
-        concept.adopt(&mut |way, look| board.look(way, look));
+        let mut concept = board.adopted(this_job());
         concept.look(&mut |way, look| {
             asked.push(look.shown());
             board.look(way, look)
@@ -1025,20 +970,13 @@ mod tests {
     /// The board once the time server runs and serves the home network
     /// (synthetic: chrony is not installed on the board).
     fn serving_time(options_file: Option<&'static str>) -> Concept {
-        let board = Simulated::new();
-        let answer = |way: &WayAbout, look: &Look| match look {
-            Look::File { path } if path == chrony::DROP_IN => {
-                Answer::Text("# Written by wick-router (time server)\nallow 10.77.0.0/24\n".into())
-            }
-            Look::File { path } if path == dnsmasq::OPTIONS_DROP_IN => options_file.map_or(Answer::NoSuchFile, |t| Answer::Text(t.into())),
-            _ if look == &crate::programs::systemctl::active_state(chrony::UNIT) => Answer::Text("active\n".into()),
-            _ => board.look(way, look),
-        };
-        let mut concept = super::super::concept();
-        concept.probe(&|thing| board.has(thing));
-        concept.adopt(&mut { answer });
-        concept.look(&mut { answer });
-        concept
+        let mut board = Board::recorded()
+            .file(chrony::DROP_IN, "# Written by wick-router (time server)\nallow 10.77.0.0/24\n")
+            .answer(crate::programs::systemctl::active_state(chrony::UNIT), "active\n");
+        if let Some(text) = options_file {
+            board = board.file(dnsmasq::OPTIONS_DROP_IN, text);
+        }
+        board.adopted(this_job())
     }
 
     #[test]
@@ -1082,7 +1020,7 @@ mod tests {
 
     #[test]
     fn an_option_for_the_home_network_restarts_it_once_with_the_folders() {
-        let proposal = propose(&adopted(), &[("options", "br-wick ntp 10.77.0.5\nbr-wick boot pxelinux.0 nas 10.77.0.5")]);
+        let proposal = propose(&adopted(this_job()), &[("options", "br-wick ntp 10.77.0.5\nbr-wick boot pxelinux.0 nas 10.77.0.5")]);
         assert!(proposal.is_ready(), "{:?}", proposal.problems());
         let commands = shown(&proposal);
         assert_eq!(commands[0], "write /etc/wick-dnsmasq/shared-options.check (3 lines)");

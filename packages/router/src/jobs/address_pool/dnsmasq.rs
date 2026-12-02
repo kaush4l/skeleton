@@ -575,9 +575,11 @@ fn read_range(conf: &str) -> Option<((Ipv4Addr, Ipv4Addr), u32)> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::concept as this_job;
     use super::*;
     use crate::concept::Concept;
     use crate::machine::Machine;
+    use crate::simulated::test_board::Board;
     use crate::simulated::Simulated;
     use wick_core::{Impact, Proposal};
 
@@ -589,23 +591,18 @@ mod tests {
 
     /// A machine running this way: the board's recordings, with this way's
     /// files and its running dnsmasq; NetworkManager is not installed.
-    fn board(way: &WayAbout, look: &Look) -> Answer {
-        match look {
-            Look::File { path } if path == "/etc/wick-dnsmasq/br-wick.conf" => Answer::Text(CONF.into()),
-            Look::File { path } if path == "/etc/wick-dnsmasq/br-wick.hosts" => Answer::Text(HOSTS.into()),
-            Look::File { path } if path == "/var/lib/wick-dnsmasq/br-wick.leases" => Answer::Text(LEASES.into()),
-            _ if look == &state("br-wick") => Answer::Text("active\n".into()),
-            _ if look == &nmcli::profile(dnsmasq::DEFAULT_PROFILE) => Answer::Failed("nmcli is not installed".into()),
-            _ => Simulated::new().look(way, look),
-        }
+    fn board() -> Board {
+        Board::recorded()
+            .without(Thing::Program("nmcli"))
+            .file("/etc/wick-dnsmasq/br-wick.conf", CONF)
+            .file("/etc/wick-dnsmasq/br-wick.hosts", HOSTS)
+            .file("/var/lib/wick-dnsmasq/br-wick.leases", LEASES)
+            .answer(state("br-wick"), "active\n")
+            .answer_with(nmcli::profile(dnsmasq::DEFAULT_PROFILE), Answer::Failed("nmcli is not installed".into()))
     }
 
     fn running() -> Concept {
-        let mut concept = super::super::concept();
-        concept.probe(&|thing| thing != &Thing::Program("nmcli"));
-        concept.adopt(&mut board);
-        concept.look(&mut board);
-        concept
+        board().adopted(this_job())
     }
 
     fn propose(concept: &Concept, typed: &[(&str, &str)]) -> Proposal {
