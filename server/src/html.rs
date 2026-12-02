@@ -1469,7 +1469,7 @@ mod tests {
         for small in ["thead th", "dl.metrics dt", ".guide table"] {
             assert!(rules_for(small).contains("letter-spacing: var(--small-tracking)"), "{small}");
         }
-        assert!(rules_for("samp").contains("font-size: .92em"), "mono at .92 of its line");
+        assert!(rules_for("samp").contains("font-size: max(12px,.92em)"), "mono at .92 of its line, never under 12 (UX-42)");
     }
 
     /// UI-7: every word a skin draws reads at 4.5:1 on what it sits on, by
