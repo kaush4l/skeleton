@@ -1331,6 +1331,8 @@ dependencies = [
 name = "wickd"
 version = "0.1.0"
 dependencies = [
+ "actix-http",
+ "actix-service",
  "actix-tls",
  "actix-web",
  "argon2",
@@ -1345,6 +1347,7 @@ dependencies = [
  "serde",
  "serde_json",
  "subtle",
+ "tokio",
  "wick-core",
  "wick-router",
 ]

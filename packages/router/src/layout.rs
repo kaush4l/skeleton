@@ -440,12 +440,32 @@ pub fn built_in(known: &[&str]) -> Result<Vec<Layout>, String> {
     BUILT_IN.iter().map(|(name, text)| parse(text, known).map_err(|e| format!("{name}.json: {e}"))).collect()
 }
 
+/// What reading an owner's layout file led to, with its sentence for the
+/// owner: kept, replacing a layout, or skipped. The kind is the fact a page
+/// acts on; the words are only shown (RQ-M5, RUN-20).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FileNote {
+    /// The file was used, in place of a built-in or an earlier layout.
+    Replaces(String),
+    /// The file was not used: it could not be read or did not check.
+    Skipped(String),
+}
+
+impl FileNote {
+    /// The sentence for the owner.
+    pub fn says(&self) -> &str {
+        match self {
+            FileNote::Replaces(says) | FileNote::Skipped(says) => says,
+        }
+    }
+}
+
 /// The built-in layouts plus the owner's files (`(file name, text)`), each
 /// checked. A file that fails is skipped, and the sentence saying why comes
 /// back with the layouts, so one bad file never stops the admin pages. A
 /// file whose id is a built-in one (or an earlier file's) replaces it, and
 /// a sentence says so.
-pub fn with_extra(mut layouts: Vec<Layout>, files: &[(String, String)], known: &[&str]) -> (Vec<Layout>, Vec<String>) {
+pub fn with_extra(mut layouts: Vec<Layout>, files: &[(String, String)], known: &[&str]) -> (Vec<Layout>, Vec<FileNote>) {
     let mut warnings = Vec::new();
     let built_in: Vec<String> = layouts.iter().map(|l| l.id.clone()).collect();
     let mut from_files: Vec<(String, String)> = Vec::new();
@@ -453,16 +473,17 @@ pub fn with_extra(mut layouts: Vec<Layout>, files: &[(String, String)], known: &
         match parse(text, known) {
             Ok(extra) => {
                 if let Some((_, earlier)) = from_files.iter().find(|(id, _)| *id == extra.id) {
-                    warnings.push(format!("The layout file {file} replaces the layout \"{}\" from {earlier}.", extra.id));
+                    warnings
+                        .push(FileNote::Replaces(format!("The layout file {file} replaces the layout \"{}\" from {earlier}.", extra.id)));
                 } else if built_in.contains(&extra.id) {
-                    warnings.push(format!("The layout file {file} replaces the built-in layout \"{}\".", extra.id));
+                    warnings.push(FileNote::Replaces(format!("The layout file {file} replaces the built-in layout \"{}\".", extra.id)));
                 }
                 from_files.retain(|(id, _)| *id != extra.id);
                 from_files.push((extra.id.clone(), file.clone()));
                 layouts.retain(|l| l.id != extra.id);
                 layouts.push(extra);
             }
-            Err(why) => warnings.push(format!("The layout file {file} was skipped: {why}")),
+            Err(why) => warnings.push(FileNote::Skipped(format!("The layout file {file} was skipped: {why}"))),
         }
     }
     (layouts, warnings)
@@ -649,7 +670,7 @@ mod tests {
         let (layouts, warnings) = with_extra(Vec::new(), &files, &KNOWN);
         assert_eq!(layouts.iter().map(|l| l.id.as_str()).collect::<Vec<_>>(), ["mine"]);
         assert_eq!(warnings.len(), 1);
-        assert!(warnings[0].contains("grid.json was skipped"), "{warnings:?}");
+        assert!(matches!(&warnings[0], FileNote::Skipped(says) if says.contains("grid.json")), "{warnings:?}");
     }
 
     #[test]
@@ -700,7 +721,7 @@ mod tests {
         let files = vec![("mine.json".to_string(), good.replace("Mine", "Mine too"))];
         let (layouts, warnings) = with_extra(built, &files, &KNOWN);
         assert_eq!(layouts.len(), 1);
-        assert_eq!(warnings, ["The layout file mine.json replaces the built-in layout \"tabs\"."]);
+        assert_eq!(warnings, [FileNote::Replaces("The layout file mine.json replaces the built-in layout \"tabs\".".into())]);
     }
 
     #[test]

@@ -140,8 +140,24 @@ fn kept_for_back(method: &Method, path: &str) -> bool {
 /// reads it from memory, so a sender that trickles its body one byte a
 /// second holds its connection for `time` at most (docs/judging WB2-08).
 async fn whole_body_in_time(req: &mut ServiceRequest, time: Duration, most: usize) -> Result<(), Refusal> {
+    // The connection reads only what this body may be (RUN-21): its stated
+    // length, or for a chunked body the limit and its framing.
+    let pace = req.conn_data::<std::rc::Rc<crate::reading::Pace>>().cloned();
+    if let Some(pace) = &pace {
+        let headers = req.headers();
+        let length = headers.get(header::CONTENT_LENGTH).and_then(|v| v.to_str().ok()).and_then(|v| v.trim().parse::<usize>().ok());
+        let wanted = match length {
+            Some(length) => length.min(most),
+            None if headers.contains_key(header::TRANSFER_ENCODING) => most.saturating_add(crate::reading::READ_STEP),
+            None => 0,
+        };
+        pace.body_wanted(wanted);
+    }
     let stream = actix_web::body::BodyStream::new(req.take_payload());
     let read = actix_web::rt::time::timeout(time, actix_web::body::to_bytes_limited(stream, most)).await;
+    if let Some(pace) = &pace {
+        pace.body_read();
+    }
     match read {
         Err(_) => Err(BODY_TOO_SLOW),
         Ok(Err(_)) => Err(BODY_TOO_BIG),
