@@ -21,7 +21,7 @@ the recorded board (`docs/manual/00-how-to-read.md` says both once). The coverag
 is made from the code too.
 
 <!-- coverage: made by coverage_part() in packages/router/tests/every_concept_is_explained.rs; a test checks this part -->
-**Coverage, made from the code:** 29 jobs, 41 ways, 314 options on the job pages (122 of them
+**Coverage, made from the code:** 29 jobs, 41 ways, 315 options on the job pages (123 of them
 numbers; 33 belong to a way, not to the job), 48 shared parameters. Every one has a row
 here with the code's own explanation; every job has its chapter, every way a heading, every
 option a heading with its default and, for a number, its unit and range.
@@ -940,6 +940,7 @@ chapter says what each option does in full.
 | `checks` | Checks | list, up to 16 lines | (empty) | as default | basic | job | One check per line: a name, what kind of test, and what to test. For example: internet ping 1.1.1.1, or wifi service hostapd@wlp3s0. |
 | `test_every_seconds` | Test every | number, from 5 to 3600 seconds | `10` | as default | advanced | job | How often each check knocks. Shorter notices trouble sooner but sends more tests to the places you check. |
 | `wait_for_answer_seconds` | Wait for an answer | number, from 1 to 30 seconds | `4` | as default | advanced | job | How long one whole test may take, from the first byte sent to the last byte read, before it counts as no answer. It must be shorter than "Test every". |
+| `https_page_most_kib` | Most of a page an HTTPS check reads | number, from 1 to 4096 KiB | `64` | as default | advanced | job | An HTTPS check stops reading a page larger than this and judges its status alone. Its time is to the first byte of the answer, so a large page does not read as a slow server. |
 | `down_after_failures` | Down after failures in a row | number, from 1 to 100 failures | `3` | as default | advanced | job | How many failed tests in a row mean the thing is down. Higher is calmer but slower to notice. |
 | `up_after_successes` | Up after successes in a row | number, from 1 to 100 successes | `2` | as default | advanced | job | How many passed tests in a row mean the thing is working again. |
 | `history_kept` | Results remembered per check | number, from 10 to 1000 results | `60` | as default | advanced | job | How many of each check's latest results are kept (in memory) and shown. Older ones are forgotten. |

@@ -78,6 +78,7 @@ pub const ABOUT: wick_core::About = wick_core::About {
     parameters: &[
         TEST_EVERY,
         WAIT_FOR_ANSWER,
+        HTTPS_PAGE_MOST,
         DOWN_AFTER,
         UP_AFTER,
         HISTORY_KEPT,
@@ -125,6 +126,19 @@ pub const WAIT_FOR_ANSWER: Parameter = Parameter {
     default: 4,
     min: 1,
     max: 30,
+};
+
+/// The most of a page an HTTPS check reads (ARCH-27): curl's
+/// `--max-filesize`. The check judges the status, which has come with the
+/// head, so the rest of a large page is never fetched.
+pub const HTTPS_PAGE_MOST: Parameter = Parameter {
+    key: "https_page_most_kib",
+    label: "Most of a page an HTTPS check reads",
+    help: "An HTTPS check stops reading a page larger than this and judges its status alone. Its time is to the first byte of the answer, so a large page does not read as a slow server.",
+    unit: "KiB",
+    default: 64,
+    min: 1,
+    max: 4_096,
 };
 
 /// How many results each check remembers.
@@ -351,6 +365,13 @@ pub struct Armed {
     /// a list written before the monitor had them reads as the defaults.
     #[serde(default)]
     pub monitor: Tuning,
+    /// [`HTTPS_PAGE_MOST`]; a list written before it reads as its default.
+    #[serde(default = "https_page_default")]
+    pub https_page_kib: u64,
+}
+
+fn https_page_default() -> u64 {
+    HTTPS_PAGE_MOST.default.unsigned_abs()
 }
 
 impl Armed {
@@ -367,7 +388,13 @@ impl Armed {
             history: usize::try_from(number(&HISTORY_KEPT)).unwrap_or(0),
             checks: s.checks.clone(),
             monitor: drops::Rules::from_tuning(&s.tuning).tuning().clone(),
+            https_page_kib: number(&HTTPS_PAGE_MOST),
         }
+    }
+
+    /// The most bytes of a page an HTTPS check reads.
+    pub fn https_page_bytes(&self) -> u64 {
+        self.https_page_kib.saturating_mul(1024)
     }
 
     /// The monitor's numbers in use.
