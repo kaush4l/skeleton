@@ -266,6 +266,46 @@ pub fn given<'a>(certificate: &'a Option<PathBuf>, key: &'a Option<PathBuf>) -> 
     }
 }
 
+// ------------------------------------------------ the state view (ST-5)
+
+/// The certificate and key wickd made, in the state folder. The key is
+/// never shown.
+pub static TLS_FILES: wick_core::state::Table = wick_core::state::Table {
+    id: "tls",
+    plain: "The certificate and its key",
+    expert: "tls/certificate.pem and tls/key.pem (self-signed, P-256)",
+    row: "one file: the certificate anyone may compare, or the key that is never shown",
+    columns: &[
+        wick_core::state::Column { key: "file", plain: "File", expert: "path", shown: wick_core::state::Shown::Open },
+        wick_core::state::Column { key: "bytes", plain: "Size", expert: "bytes", shown: wick_core::state::Shown::Open },
+        wick_core::state::Column { key: "contents", plain: "Contents", expert: "PEM", shown: wick_core::state::Shown::Secret },
+    ],
+    held: wick_core::state::Held::Disk,
+    cap: wick_core::state::Cap::Constant("one certificate and one key", 2),
+    steps: &[
+        wick_core::state::Touch { at: wick_core::state::At::Start, writes: true, function: "own_certificate" },
+        wick_core::state::Touch { at: wick_core::state::At::Start, writes: false, function: "served" },
+    ],
+    source: file!(),
+};
+
+/// The certificate and key as a table: which are there and their sizes,
+/// never what they hold; at most `rows` rows copied out (0 for the list).
+pub fn state(state_folder: Option<&Path>, rows: usize) -> (wick_core::state::Counted, Vec<wick_core::state::Row>) {
+    let folder = state_folder.map(|s| s.join("tls"));
+    let found: Vec<(PathBuf, u64)> = ["certificate.pem", "key.pem"]
+        .iter()
+        .filter_map(|name| folder.as_ref().map(|f| f.join(name)))
+        .filter_map(|path| std::fs::metadata(&path).ok().map(|m| (path, m.len())))
+        .collect();
+    let bytes = found.iter().map(|(_, size)| usize::try_from(*size).unwrap_or(usize::MAX)).sum();
+    let counted = wick_core::state::Counted::new(&TLS_FILES, found.len(), bytes);
+    let row = |(path, size): (PathBuf, u64)| {
+        wick_core::state::Row::new().cell("file", path.display().to_string()).cell("bytes", size.to_string())
+    };
+    (counted, found.into_iter().take(rows).map(row).collect())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

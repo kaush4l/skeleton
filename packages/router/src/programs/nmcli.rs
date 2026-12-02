@@ -20,9 +20,11 @@
 
 use std::collections::BTreeMap;
 
+use wick_core::state::{Column, Row, Shown, Table};
 use wick_core::{Allow, Change, Command, Look};
 
 use crate::programs::hostapd;
+use crate::programs::{machine_table, or_dash, read_at_look};
 
 /// The board's home network: the NetworkManager profile, and the bridge it
 /// makes. Jobs use these when their settings name none (adopting a machine
@@ -561,6 +563,69 @@ fn unescape(value: &str) -> String {
         }
     }
     out
+}
+
+// ------------------------------------------------ the state view (ST-2)
+
+/// NetworkManager's connection profiles. A profile's keys are only in its
+/// own question (one a profile), never here.
+pub static PROFILES: Table = machine_table(
+    [
+        "profiles",
+        "NetworkManager's connections",
+        "nmcli -t -f NAME,UUID,TYPE,DEVICE,ACTIVE,FILENAME connection show",
+        "one connection profile: its name, its kind, the device it is up on, and its file",
+    ],
+    &[
+        Column { key: "name", plain: "Name", expert: "NAME", shown: Shown::Open },
+        Column { key: "kind", plain: "Kind", expert: "TYPE", shown: Shown::Open },
+        Column { key: "device", plain: "Up on", expert: "DEVICE", shown: Shown::Open },
+        Column { key: "active", plain: "Active", expert: "ACTIVE", shown: Shown::Open },
+        Column { key: "file", plain: "File", expert: "FILENAME", shown: Shown::Open },
+        Column { key: "id", plain: "Id", expert: "UUID", shown: Shown::Open },
+    ],
+    &read_at_look("list", "parse_list"),
+    file!(),
+);
+
+/// The rows of [`PROFILES`].
+pub fn profiles_rows(text: &str) -> Result<Vec<Row>, String> {
+    let row = |p: Profile| {
+        Row::new()
+            .cell("name", p.name)
+            .cell("kind", p.kind)
+            .cell("device", or_dash(p.device))
+            .cell("active", if p.active { "yes" } else { "no" })
+            .cell("file", or_dash(p.filename))
+            .cell("id", p.uuid)
+    };
+    Ok(parse_list(text).into_iter().map(row).collect())
+}
+
+/// NetworkManager's devices: every interface it knows, and its state.
+pub static NM_DEVICES: Table = machine_table(
+    [
+        "nm-devices",
+        "NetworkManager's devices",
+        "nmcli -t -f DEVICE,TYPE,STATE,CONNECTION device",
+        "one interface NetworkManager knows: its kind, its state, and the profile up on it",
+    ],
+    &[
+        Column { key: "interface", plain: "Interface", expert: "DEVICE", shown: Shown::Open },
+        Column { key: "kind", plain: "Kind", expert: "TYPE", shown: Shown::Open },
+        Column { key: "state", plain: "State", expert: "STATE", shown: Shown::Open },
+        Column { key: "profile", plain: "Profile", expert: "CONNECTION", shown: Shown::Open },
+    ],
+    &read_at_look("device_list", "parse_device_list"),
+    file!(),
+);
+
+/// The rows of [`NM_DEVICES`].
+pub fn nm_devices_rows(text: &str) -> Result<Vec<Row>, String> {
+    let row = |d: Device| {
+        Row::new().cell("interface", d.interface).cell("kind", d.kind).cell("state", d.state).cell("profile", or_dash(d.profile))
+    };
+    Ok(parse_device_list(text).into_iter().map(row).collect())
 }
 
 #[cfg(test)]

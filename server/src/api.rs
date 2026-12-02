@@ -23,6 +23,8 @@ use crate::wick::Wick;
 
 pub fn routes(config: &mut web::ServiceConfig) {
     config.route("/api/jobs", web::get().to(list)).route("/api/jobs/{id}", web::get().to(one));
+    // The state view's page and its API, both drawn by `state.rs` (ST-6, ST-7).
+    config.configure(crate::state::routes);
 }
 
 async fn list(wick: web::Data<Wick>) -> HttpResponse {
