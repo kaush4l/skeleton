@@ -715,6 +715,12 @@ fn suggested(mut body: Node<Action>, job: &str, key: &str, line: &str) -> Node<A
             }
             added_to = Some(field.label.clone());
         }
+        // The page opens on the one thing left to type (UI-34): a field the
+        // list needs that is still empty, else the list (its cell marked "?").
+        let needed = fields.iter().position(|f| f.needed_with.as_deref() == Some(key) && f.value.is_empty());
+        if let Some(at) = needed.or_else(|| added_to.as_ref().and_then(|_| fields.iter().position(|f| f.key == key))) {
+            fields[at].autofocus = true;
+        }
     });
     let Some(label) = added_to else { return body };
     let card = Node::card(vec![
@@ -841,10 +847,19 @@ struct TypedRow {
 }
 
 impl TypedRow {
-    /// The row as one line: its words in order, joined by spaces.
+    /// The row as one line: its words in order, joined by spaces. A cell
+    /// left empty before the row's last filled one is sent as
+    /// [`UNFILLED`](wick_core::field::UNFILLED), so the job names that column
+    /// (UI-33); empty cells at the end (an optional column) are left out.
     fn line(mut self) -> String {
         self.words.sort_by_key(|(place, _)| *place);
-        self.words.into_iter().map(|(_, word)| word).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ")
+        let filled = self.words.iter().rposition(|(_, word)| !word.is_empty()).map_or(0, |last| last + 1);
+        let words = self
+            .words
+            .into_iter()
+            .take(filled)
+            .map(|(_, word)| if word.is_empty() { wick_core::field::UNFILLED.to_string() } else { word });
+        words.collect::<Vec<_>>().join(" ")
     }
 }
 
@@ -2175,6 +2190,23 @@ mod tests {
         }
     }
 
+    /// UI-33: a cell left empty inside a row (the protocol not chosen) is
+    /// sent as "?", so the job's reader names that column instead of
+    /// reading the line one word short; empty cells at the row's end
+    /// (an optional last column) are left out as before.
+    #[test]
+    fn an_empty_cell_inside_a_row_is_sent_as_unfilled() {
+        let typed = pairs(&[
+            ("rules.0.0", "cam"),
+            ("rules.0.1", ""),
+            ("rules.0.2", "always"),
+            ("rules.1.0", "tv"),
+            ("rules.1.1", "02:00:00:00:00:01"),
+            ("rules.1.2", ""),
+        ]);
+        assert_eq!(rows_to_lines(typed, &rows_field()), pairs(&[("rules", "cam ? always\ntv 02:00:00:00:00:01")]));
+    }
+
     #[test]
     fn a_problem_that_names_another_page_links_to_it() {
         let pages: Vec<About> = registry::built().iter().map(|c| c.about()).collect();
@@ -2208,6 +2240,17 @@ mod tests {
         let mut rules = None;
         page.each_form(&mut |_, fields| rules = fields.iter().find(|f| f.key == "rules").map(|f| f.value.clone()));
         assert_eq!(rules.as_deref(), Some("pixel-9 02:00:00:00:00:0d always"));
+        // UI-34: the list it filled takes the focus when the page opens.
+        let mut focused = false;
+        page.each_form(&mut |_, fields| focused |= fields.iter().any(|f| f.key == "rules" && f.autofocus));
+        assert!(focused, "the suggested list is focused");
+        // A field the list needs, still empty, is the one thing left to type:
+        // the blocklist's server for the devices that skip it.
+        let screen = t.life.screen_with("blocklist", Duration::ZERO, None).unwrap_or_else(|| Node::column(Vec::new()));
+        let mut blocked = suggested(screen, "blocklist", "exempt", "02:00:00:00:00:0d");
+        let mut focus = Vec::new();
+        blocked.each_form(&mut |_, fields| focus.extend(fields.iter().filter(|f| f.autofocus).map(|f| f.key.clone())));
+        assert_eq!(focus, ["exempt_server"]);
         assert!(page.labels().iter().any(|l| l.contains("One line was added to")));
         // The rows say what they were drawn with, suggestion and all.
         let mut html = String::new();
