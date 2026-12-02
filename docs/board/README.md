@@ -4,9 +4,10 @@ Every known piece of open work on wick-router, in one place. First filled by the
 2026-12-01 at `dev/firmware` `2ee50c7`. Brought up to date at `8437f28`, after all eight
 departments of round 4 filed and scored, the architect's first designs were merged and the
 owner set the bar; again at `2fe3ce8`, after seventeen lanes of fixes merged, the architect's
-second designs came in and the owner put storage and hosting in scope; and at `2cfa9e2`, after
+second designs came in and the owner put storage and hosting in scope; at `2cfa9e2`, after
 round 5 was whole, nine more lanes merged, and the hosting study and the architect's third
-designs came in. The lead keeps it between those. What users expect, and where each feature
+designs came in; and at `21f0ca8`, after 20 more merges (wave 4's last three lanes, wave 5's
+thirteen), the two short looks that followed round 5, and the architect's decisions A187 to A206. The lead keeps it between those. What users expect, and where each feature
 stands, is in [features.md](features.md). To count the board again after a merge:
 `python3 -I scripts/board-count.py`.
 
@@ -71,9 +72,9 @@ Older ids keep their names. Where a finding had no id, the planner gave it one.
 | `W-`, `S-`, `PC-`, `P-E`, `P-L` | proposals of the wifi, shield, compare, engineer and learn members | |
 | `NW3-01`, `NW-11`, `BB3-01`, `BB3-02` | the round 2 and round 3 judges | |
 | `O` + number | the Open table of [architecture.md](../architecture.md) | O30 is the question this page first called OW-3. O31 and O32 are what it first called K-29 |
-| `OW-` | a question for the owner that had no id | planner. OW-22, the space study as one item, is Q1 to Q9 now; OW-23 to OW-25 came with the second designs; OW-26 is the hosting study's choices |
-| `K-` | known from a member's, a department's or a builder's record, with no id of its own | planner. K-29 is O31 and O32 now; K-32 is DOC-21; K-41 to K-89 are what the builders asked of others, saw on the way or proposed as work, with three the architect saw; K-51 is SEC-15 now, and K-74 is UX-42, UX-43 and UX-45 |
-| `SEC-9` on, `NET-18` on | round 5's tickets: a department goes on with its own numbers, in `issues/<department>-r5.md` | the department; the planner gives each a row |
+| `OW-` | a question for the owner that had no id | planner. OW-22, the space study as one item, is Q1 to Q9 now; OW-23 to OW-25 came with the second designs; OW-26 holds the third designs' smaller questions; OW-27 is the memory ledger against the small budget; OW-28 is more than one admin |
+| `K-` | known from a member's, a department's or a builder's record, with no id of its own | planner. K-29 is O31 and O32 now; K-32 is DOC-21; K-41 to K-104 are what the builders asked of others, saw on the way or proposed as work, with three the architect saw; K-51 is SEC-15 now, and K-74 is UX-42, UX-43 and UX-45 |
+| `SEC-9` on, `NET-18` on | round 5's tickets: a department goes on with its own numbers, in `issues/<department>-r5.md`; the two short looks after round 5 are `SEC-r5b.md` (SEC-18) and `BB-r5b.md` (BB-20 to BB-22) | the department; the planner gives each a row |
 | `RM-`, `SR-`, `AD-`, `RC-` | the stories of the architect's third designs ([swarm-architect-3](../judging/swarm-architect-3.md) 8.2): rooms, the store, add-ons, reach | each sits under its epic, F-88 to F-92, and waits for the owner's answers; ARCH-20 to ARCH-26 are that record's seven tickets, to be copied into `issues/ARCH.md` by the lead |
 | `H` + number | the fifteen choices of [the hosting study](../research/hosting.md) | the page the owner has; in the Owner list |
 | `F-` | a feature users expect: [features.md](features.md) | planner; F-67 to F-82 came with the architect's designs and the departments' gaps; F-83 to F-85 are the owner's three epics; F-86 is the first-start path; F-87 is the uninstall the install builder proposed; F-88 to F-92 are the owner's storage and hosting epics (decision A164); F-93 is one more provider of a public name |
@@ -105,7 +106,8 @@ wave 2's tickets between them. **OW-7** holds the first run of `wickd install` a
 number only the board can show. **H1 and H5** hold storage and hosting: 35 stories and four of the
 architect's tickets under five epics, and nothing of them is built before the owner answers.
 H2, H4, H7, H8, H10, H13 and H14 each hold one or two stories more; the other six set order
-and defaults.
+and defaults. **OW-27** is new and touches the memory scenarios: at today's caps wickd's memory
+adds up to 61.2 MiB, over the study's 48 MB for a small router.
 
 | id | Group | Question | Choices | Waits | What waits on it | Source |
 |---|---|---|---|---|---|---|
@@ -118,6 +120,7 @@ and defaults.
 | Q8 | space study | Plans and looks kept | (a) small: 8 plans, and a look reused for 2 s; roomy: 64 plans and 10 s. (b) 32 plans and 2 s for both (today). (c) roomy reuses a look for 30 s: faster pages, numbers up to 30 s old | 0 | nothing: the answers row waits for ARCH-17, not for the owner; the plans' bound is merged (RQ-H4, in Testing) | space study Q8 |
 | Q9 | space study | Connections at once | (a) small 64, roomy 512, and 8 for one address in both. (b) 256 for both (today). (c) small 32, roomy 1,024 | 0 | nothing: the send limit it waited for is merged (RUN-3, in Testing) | space study Q9 |
 | Q4 | space study | How big may the journal get? | (a) small: 1 MiB and four put-aside files (5 MiB, today's); roomy: 16 MiB and eight (144 MiB, about a year and a half of a busy home). (b) 5 MiB everywhere. (c) on 16 MB of flash, the journal in memory and only change lines on flash: lines are lost at a power cut | 0 | nothing: the mend it waited for is merged (RUN-1, in Testing) | space study Q4 |
+| OW-27 | space study | wickd's memory at today's caps adds up to 61.2 MiB; the study's small budget is 48 MB. Which gives? | (a) halve the one largest line: answers nobody has taken yet may hold 16 MiB, not 32 (`answers_held_most_mib`); the sum is then about 45 MiB. (b) keep 32 MiB and raise the small budget: a crowd of slow clients is what the line guards against (RUN-12). (c) leave both until the board has measured real memory (RUN-4, RUN-5) | 2 | MS-7's test holds today's sum under 72 MiB and no more; the profile's two budgets (MS-1, MS-4) are set against this number. Q2 (the budgets) and Q9 (connections at once) are the same question from the study's side | b4-steady, part 2, "MS-7: what is built, what waits"; the ledger: answers 2 MiB, answers not taken 32 MiB, one password check 19 MiB, wickd at start 8 MiB |
 | OW-15 | wave 2 | Does Tailscale become a job of its own, and is it called the "Anywhere network"? | (a) a job of its own, with that name; (b) a job of its own, with a name the owner picks; (c) it stays a way of the tunnel | 12 | ARCH-5, then F-25, F-26, F-27, F-28, F-29, F-72, F-73, F-74; and F-30, F-23, F-24, which follow ARCH-5 | swarm-architect 2, 8; P-8 |
 | O25 | wave 2 | Does each network get a name and address server of its own? | (a) yes: every routed network gets its own dnsmasq, with one folder for each network; (b) no: NetworkManager's one folder stays, so guests can look up home names and IPv6 runs on one network only | 9 | F-68, then F-69, F-70, F-71, F-38, NW3-01, F-9, F-17, F-19 | swarm-architect 1, 8; P-6; architecture O25 |
 | OW-19 | wave 2 | A task that takes several jobs: one Keep for each, or one for all? | (a) a recipe: a few answers fill each job's form; the answers are kept, and each job's step is proposed, checked, applied and kept on its own when its turn comes; (b) one plan across jobs with one Keep, which changes "one change at a time" (A55) | 4 | F-7, UI-3 (a High: six plans to open a door), F-86, F-27. The second designs moved the recipes up: they are what makes several networks usable at all | swarm-architect 8; swarm-architect-2, its first table; P-7 |
@@ -127,9 +130,10 @@ and defaults.
 | OW-20 | wave 2 | Access point mode: may the uplink be bridged into the home network? | (a) no: the rule stays (today); (b) yes, as a recipe over five jobs, with what the gatekeeper guards changed. The architect gives no advice | 1 | F-4 | swarm-architect 3.1, 8 |
 | OW-21 | wave 2 | Will the owner make the recordings the designs need, at the board? (Two shared networks at once; hostapd with more names; the whole Tailscale status; avahi's file; a Wi-Fi list after a scan; and, from wave 1, the firewall while a pause runs.) | (a) yes: each is cleaned by the script before it enters the repository; (b) later: the lanes build against made-up boards and say so | 0 | nothing stops: F-29, F-6, F-68, F-37 and F-1 work from made-up boards until then | swarm-architect 1.5, 2.6, 3.4, 4.6; b1-shield |
 | OW-10 | wave 2 | What does "relay" mean in "a sub network, tailscale, ad block, relay"? | (a) the Wi-Fi relay: join another Wi-Fi and serve your own, as the board does today (the architect's reading); (b) the Tailscale kinds: offering a home network, a way out, a helper (the planner's reading); (c) the address relay (DHCP); (d) the finder: printers and TV across networks; (e) all of them | 0 | nothing: every kind has a place in the design. The answer sets the order inside the relay lane | [features](features.md) 9; swarm-architect 3.1 |
-| OW-23 | second designs | What may an agent see of the state? | (a) everything open; for personal tables (devices seen, devices on the Wi-Fi, addresses handed out, the air, the system's log, the Tailscale network) and for who is at the door, the count only; nothing secret; (b) the same, and the rows the Devices page shows, for a token that has the owner's word to see who is at home (K-1); (c) nothing personal on any door: `look` is narrowed to match | 1 | ST-8 (the agent tool `state`) | swarm-architect-2 1.5, 7; P-23 |
+| OW-23 | second designs | What may an agent see of the state? | (a) everything open; for personal tables (devices seen, devices on the Wi-Fi, addresses handed out, the air, the system's log, the Tailscale network) and for who is at the door, the count only; nothing secret; (b) the same, and the rows the Devices page shows, for a token that has the owner's word to see who is at home (K-1); (c) nothing personal on any door: `look` is narrowed to match | 1 | ST-8 (the agent tool `state`) | swarm-architect-2 1.5, 7; P-23; black box, the short look: a `read` token without the word still gets the System page's log rows, a device's MAC joining the Wi-Fi among them |
 | OW-24 | second designs | Does the owner's own state page show personal rows at once, or behind one more click? | (a) at once, as the design is drawn; (b) behind one more click | 0 | nothing: ST-6 builds (a), and the other is one switch | swarm-architect-2 7 |
 | OW-25 | second designs | The code rule's three limits | (a) a function at most 100 lines, a file at most 1,500 lines outside its tests, nesting at most 6 levels: 71 known exceptions as built, each with a ticket; (b) the owner's own numbers: tighter makes the list of exceptions longer, looser makes it shorter | 0 | nothing: CR-1 is merged with (a), and each limit is one named constant the owner may move | swarm-architect-2 3.4, 7; P-29; b2-structure P-1; ARCH-15 |
+| OW-28 | second designs | More than one admin, and an account that may only look: build it as designed? | (a) yes, as the admin access chapter has it ("More than one admin"). (b) one owner only, as today | 1 | F-65 | b5-door, its P-3; features 14.7 |
 | H1 | hosting | What does "the proton kind" mean here? | (a) add-ons that wick supports, offered by hardware, over one general base; and, as a small extra, wick as a client of outside services (H13). (b) only the client reading: a provider's VPN as the way out and a cloud drive for copies, nothing hosted. (c) only the general base ("run anything"), no catalogue | 39 | everything of storage and hosting: the 35 stories under F-88 to F-92 and ARCH-20, ARCH-21, ARCH-25, ARCH-26. (b) would leave AD-11 and little else | the hosting study, "Choices for the owner"; swarm-architect-3 8.3 and 12 |
 | H5 | hosting | Where does hosting's code live? | (a) a second package, `packages/addons`, built into the one `wickd` by default and left out by a build switch; about 1.0 to 1.4 MB, so the program would be 10.0 to 10.7 MB of 12,000,000 with the first designs' lanes. (b) more jobs inside the router package. (c) a second program with its own budget | 32 | AD-2 with ARCH-20, and through it every story that lives in the package: all of RM and SR, AD-3, AD-5 to AD-10 and AD-12, RC-1 to RC-4 and RC-6 | the hosting study, "Choices for the owner"; swarm-architect-3 8.3 and 12 |
 | H2 | hosting | How does a hosted thing run? | (a) a room is a sandboxed systemd service, and Podman makes the same room for images (40.7 MB installed, only when the owner turns images on). (b) Podman for everything. (c) small virtual machines. (d) Docker: not advised | 2 | RM-7, and AD-10 behind it; the room module's two adapters (RM-1) are written for (a) | the hosting study, "Choices for the owner"; swarm-architect-3 8.3 and 12 |
@@ -171,87 +175,69 @@ and defaults.
 
 ## Doing
 
-Three lanes run, each on its branch: **steady, second round, part 2** (`dev/b4-steady`),
-**pages, second half, part 1** (`dev/b4-pages`) and **lifecycle, second round, part 2**
-(`dev/b4-lifecycle`). The lead's brief to each builder holds; these rows are what the board
-knows of it. A row that says "in part" is merged for its larger half, and its "Waits for"
-cell says what is left.
+Four lanes run, each on its branch: **the look, second round, part 2** (`dev/b5-look`),
+**state, part 2** (`dev/b5-state`), **ARCH-4** (`dev/b5-arch4`) and **the pages builder's small
+follow-up** (`dev/b5-pages`). Round 6 runs on the head that has the look's and the state
+lane's part 2: [round-6.md](round-6.md) lists each of these rows under the department that
+takes it when its lane merges. A row that says "in part" is merged for its larger half, and
+its "Waits for" cell says what is left.
 
 | id | Title | Severity or tier | Size | Lane | Waits for | Source |
 |---|---|---|---|---|---|---|
-| K-77 | A known tuning key written at the top of `wickd.json` stops wickd from starting: the owner is left with no admin page | Medium | S | steady, second round, part 2 (`dev/b4-steady`) |  | b4-steady, its P-1; the root of UI-25. wickd should take the key as if it stood under "tuning", write one journal line, and say on every page to move it; an unknown key still stops the start. First in part 2 (the lead's order) |
-| ARCH-13 | 26 of the server's 35 modules are one circle, through `main.rs` | Medium | M | steady, second round, part 2 (`dev/b4-steady`) | K-77 first (the lead's order) | ARCH; the architect's CR-4; with ARCH-9. Two of its lines are in `lifecycle.rs` and one in `schedule.rs`, the lifecycle second round's files. Its deletion test no longer holds: without `main.rs` the server's circle is one of 22 modules now, not one of 10 and one of 7 (b2-structure); the structure test prints every use inside it. With it: the two `on_connect` functions that both find the TCP stream (b1-steady); The joins lane is in: it starts now. Its three uses in `lifecycle.rs` and `schedule.rs` are the lifecycle builder's to turn round, and `html.rs:53` with `look.rs:41` is the pages lane's |
-| ARCH-9 | Every part of wickd with its own memory adds a lock to `Wick` and lines to `main.rs` | Low | M | steady, second round, part 2 (`dev/b4-steady`) |  | ARCH; before F-51 adds another part, and before ARCH-2 moves the monitor onto its seam |
-| ST-4 | wickd's own memory: each part counts its tables (rows, bytes, bytes at the cap) and gives rows for a viewer | T3 | M | steady, second round, part 2 (`dev/b4-steady`) | ARCH-13 with ARCH-9 (the same builder, in that order) | swarm-architect-2 1.7 and 4; under F-83; P-28. One function added at the end of seven server files; the lifecycle builder's need 2 says what it reads of the answers kept: `Lifecycle::said()`, `Said::questions(now)`, `Said::bytes()` (b4-lifecycle) |
-| MS-7 | The gate for both budgets: the ledger, the two memory runs, the crowd | T1 | M | steady, second round, part 2 (`dev/b4-steady`) | ST-4; MS-1 (the owner's Q1) for the second profile | swarm-architect-2 2.7 and 2.9; under F-84; P-28; the send limit is merged (RUN-3, in Testing) |
-| K-40 | No soak and no never-reading-client test in the gate | Medium | M | steady, second round, part 2 (`dev/b4-steady`) |  | RUN, round 4 "not covered"; the steady builder's test for BB-1 is its seed; BB asks for more in round 5: a gate test that holds the connections full with each slow shape (never reading, reopening, an unfinished chunked body) and checks that another address is answered; on the stability department's list to 9.5 in round 5 |
-| UX-43 | A history's figures are still one sentence of 154 to 200 characters; the live graph has no time marks | Low | S | steady, second round, part 1 (in part, merged `5a93cf5`); the rest: steady, second round, part 2 (`dev/b4-steady`) | the rest: the live graph has no time marks (`graphs.rs`); the lead's word, since the ticket is not on part 2's list | UX, round 5; the rest of UX-9; the figures are tiles since steady's part 1 merged (after the critic looked); K-74 was the planner's row for it |
-| UI-22 | At a desk the Simple layout's menu rail is first on screen and last for the keyboard: 37 to 153 presses of Tab | Medium | S | pages, second half, part 1 (`dev/b4-pages`) |  | UI, round 5; WCAG 2.4.3, 1.3.2; `server/src/html.rs`: `nav#menu` comes after `main` in the page |
-| UI-23 | The banners that ask for a decision are below AA: Keep, Undo now and the banner links, 3.39 to 4.39 to 1 | Medium | S | pages, second half, part 1 (`dev/b4-pages`) |  | UI, round 5; WCAG 1.4.3; `server/src/skins/dark-bar.css`, `style.css` (night) |
-| UI-24 | In the Tabs and Side menu skins on a phone, the "On this page" chips (16 px) and the "?" notes (18 px) are too small and too close | Medium | S | pages, second half, part 1 (`dev/b4-pages`) |  | UI, round 5; WCAG 2.5.8; `server/src/skins/blue-tabs.css`, `dark-bar.css`; UI-8 mended the header only |
-| UI-30 | The keep countdown gives a screen-reader user no warning before it ends, then reloads the page under them | Low | S | pages, second half, part 1 (`dev/b4-pages`) |  | UI, round 5; WCAG 2.2.1; `server/src/html.rs` `KEEP_SCRIPT` |
-| K-42 | "On this page" lists a heading once for each anchor before it: Uplink says "The road to the internet now" three times and "The port" three times | Low | S | pages, second half, part 1 (`dev/b4-pages`) |  | b1-wifi needs; `core/src/screen.rs` `on_this_page`; seen again by the planner at `8e71689`; same root as UI-13, which mended one page; still so on the build of `16ff8a0`; the ux builder says it is a few lines |
-| K-73 | "How a change happens" ends in an ellipsis in the phone's tab bar: the tool needs a name of nine letters or fewer | Low | S | pages, second half, part 1 (`dev/b4-pages`) |  | b1-ux needs 1, and its P-1; the rest of UX-15; the lead's word: the name is "Lifecycle". UX-31 is the same root |
-| UX-31 | The phone's tab bar cuts its fourth word on every screen: "How a c…" | Medium | S | pages, second half, part 1 (`dev/b4-pages`) |  | UX, round 5; the rest of UX-15; same root as K-73: the tool is named "Lifecycle" (the lead's word) |
-| UX-45 | Tiles are 104 to 168 px by page; two hold a sentence | Low | S | pages, second half, part 1 (`dev/b4-pages`) for a tile's name in two lines; the sentences: the jobs' sweep |  | UX, round 5; the rest of UX-23; `server/src/concepts.rs:364` and `style.css` (b1-ux needs 4); the jobs' values (needs 7) |
-| UX-44 | The list of drops has no swatch, and says "slowdown" where its lane says "slow or lossy" | Low | S | steady, second round, part 1 (in part, merged `5a93cf5`); the rest: pages, second half, part 1 (`dev/b4-pages`) | the rest: the swatch's four rules in `style.css` and `base.css` (b4-steady need 1, word for word); until then the mark is drawn empty. The lead's word: the pages lane runs | UX, round 5; the rest of UX-20; the row has its mark and the badge says the lane's word since steady's part 1 merged |
-| UI-14 | One word for two things and two words for one: Shield and Shields, Safety rules and Hardening presets | Low | S | ARCH-1 and lifecycle (in part, merged `7c66ae7`, `ee02c86`); the rest: pages, second half, part 1 (`dev/b4-pages`), and docs, third round | the rest: `layouts/simple.json:79` says "Hardening presets" (pages); the gatekeeper chapter still says "Shields" at two places (`docs/manual/gatekeeper.md` 85 and 428: docs) | UI; UI saw it still open in round 5. Since then the gatekeeper's card is "Spoofing guards", with a glossary row, and a turned-down plan names the job by its title |
-| K-37 | The rest of BB-L10: an empty name shown as a change; unknown layout values ignored without a word; one problem said once per line | Low | S | pages, second half, part 1 (`dev/b4-pages`) for its two parts in core; steady, second round, part 1 (merged `5a93cf5`) for its layout part |  | research-blackbox L10, its rest. Two parts are in core, the pages lane's files: an empty name shown as a change (`core/src/screen.rs:544`), one problem said once per line (`core/src/field.rs:340`). The layout part is in `pages.rs` (`:168`, `:173`, `:1808`), steady's file; BB saw both parts again in round 5 |
-| BB-L1 | Invisible characters are echoed two ways | Low | S | pages, second half, part 1 (`dev/b4-pages`) |  | research-blackbox L1; seen again by BB at `7db7acf`; BB saw it again in round 5, in a name record too |
-| BB-L8 | On list forms the text box silently beats the rows | Low | S | pages, second half, part 1 (`dev/b4-pages`) |  | research-blackbox L8 |
-| UI-16 | Door forwarding: a bad address marks all four cells, calls the row a "Line", and protocol is free text | Low | S | pages, second half, part 1 (`dev/b4-pages`) |  | UI; not started. The firewall builder wrote the change in three parts (b1-firewall, needs): the reader names the column it failed on, only that cell is marked, and a column with a fixed set of words is drawn as a choice. `Changes` is in `core/src/field.rs` since the structure lane merged; UI saw it still open in round 5 |
-| ARCH-3 | A change in flight is three modules the lifecycle keeps in step by hand | Medium | M | lifecycle, second round, part 2 (`dev/b4-lifecycle`) |  | ARCH; it closes RQ-M3 with the lifecycle builder's P-1 and P-2, and takes RQ-M5's last place in `boot.rs`; it goes before F-46 and F-79. Two tests say "only the applier runs a command" now (the structure test's number 9 and the lifecycle's own text search): one can go here (b2-structure) |
-| RQ-M3 | Keep and undo hold by convention, not by types | Medium | M | lifecycle (in part, merged `daa6919`); the rest: lifecycle, second round, part 2 (`dev/b4-lifecycle`) | the rest, with ARCH-3: the keeper holds the change by type (the builder's P-1), and one door for the five places that still change the machine outside a plan (its P-2): `boot.rs:225`, `health.rs:103`, `listen.rs:79`, `new_end.rs:148`, `schedule.rs:321` | research-quality; ARCH-3 is the deepening that closes it; the five places are the structure test's number 9; RUN saw its merged part in round 5 |
-| RQ-M5 | Program flow decided by matching English sentences | Medium | M | lifecycle, flow, steady, rest and joins (in part, merged); the rest: lifecycle, second round, part 2 (`dev/b4-lifecycle`) | the rest: `main.rs` still counts failures by the words of `boot::apply_kept`'s sentences (RUN saw it too, in round 5); a value for each job comes with ARCH-3 | research-quality; on the architect's shortest list for code structure. How each plan ended is a value, and the pages read no sentence of the journal. One place is left, found by the joins builder: `main.rs` `apply_kept_once` counts failures by the words of `boot::apply_kept`'s sentences. A value per job goes with ARCH-3, in lifecycle's second round |
-| ARCH-12 | The timetable's approvals live inside the lifecycle | Low | S | lifecycle, second round, part 2 (`dev/b4-lifecycle`) |  | ARCH; one home for the next standing approval, so before O19's work |
-| K-72 | A timetable's approval binds a written file by its whole text, so a request cannot carry an address that changes: no `{ipv4}` or `{ipv6}` in an update address, no IPv6 record at DuckDNS, no Cloudflare | Low | M | lifecycle, second round, part 2 (`dev/b4-lifecycle`) | ARCH-12 first; the security department's view before it merges | b3-links, its P-2: an approval that binds a file by its shape, with named places; F-93 waits for it |
-| W-4 | A timetable note that reads as news, not as a failure | Low | S | lifecycle, second round, part 2 (`dev/b4-lifecycle`) |  | swarm-wifi W-4 |
-| K-52 | The test that keeps the server out of the jobs' modules never reads `main.rs`: it stops at a file's first `#[cfg(test)]`, and `main.rs` has one at line 51 | Low | S | lifecycle, second round, part 2 (`dev/b4-lifecycle`) |  | b1-shield second pass, seen; `boot.rs:1024`, `:1041`. The structure test reads every file now (CR-1, merged), so this older test can go, or be mended |
-| K-71 | After Keep, the page names a job's next step by reading its badges: a job cannot say its next step as a value | Low | S | lifecycle, second round, part 2 (`dev/b4-lifecycle`) |  | b2-rest, its P-2; UI-10 is met without it today. A `Job::next_step` in `core/src/job.rs`, answered by the blocklist and read by `finish_keep`; the blocklist's own answer is added after shield's second round merges |
-| UI-28 | "Kept: one more step" is shown for a warning that is no step ("sysctl could not be read") | Low | S | lifecycle, second round, part 2 (`dev/b4-lifecycle`) |  | UI, round 5; `server/src/lifecycle.rs`, the Keep sentence of UI-10's mend; K-71 is its cure: a job says its next step as a value |
-| BB-16 | For a way that is not in use, a borrowed MAC, a tunnel address and peer lines are not checked for shape | Low | S | lifecycle, second round, part 2 (`dev/b4-lifecycle`) |  | BB, round 5; the rest of BB-M1; the fields are the uplink's `cable_mac` and the tunnel's `wg_address` and `wg_peers`. Where a way's fields are checked while another way is drawn is `concept.rs`: the builder says whether the check belongs there or in the two jobs |
+| ST-7 | `GET /api/state` and `/api/state/<table>` | T3 | S | state, part 2 (`dev/b5-state`) |  | swarm-architect-2 1.7; under F-83; the send limit it waited for is merged (RUN-3, in Testing) |
+| ST-9 | The ties: a job page's own state, each stage's state on `/lifecycle`, and `docs/state.md` made from the code | T3 | S | state, part 2 (`dev/b5-state`) |  | swarm-architect-2 1.6 and 1.7; under F-83; its parts outside the look's files |
+| K-98 | A plan with a problem shows a kept secret as "(hidden)" going to "(none)": a refused plan has empty settings, and the secrets are compared against them | Low | S | pages, a small follow-up (`dev/b5-pages`) |  | b5-bits needs; `server/src/lifecycle.rs` `setting_changes`; seen with the hosting token beside a refused change. The bits builder found the pages builder's other reading (six fields not marked `empty_keeps`) not real: core already keeps a secret sent empty, and tests pin it |
+| K-105 | The state list shows 0 rows for a table whose rows it does not count: the journal's lines and the machine's tables read as empty | Low | S | state, part 2 (`dev/b5-state`) |  | b5-state needs 1; `core/src/state.rs` `Counted.rows` as a value that may be unknown, drawn "-" |
+| K-106 | The State page is in no menu: it is reached by its address only; on a phone its wide tables scroll inside their box | Low | S | the look, second round, part 2 (`dev/b5-look`) |  | b5-state needs 2 and 3; `server/src/html.rs` `TOOLS` (a fifth tool, and its sign in `style.css`); the layouts' files cannot hold a path. The design wants each row as a short block on a phone (UX-3's shape) |
+| UX-39 | The Keep banner looks like a note: the same amber, the seconds as body text, two banners stuck together, the float shadow at rest | Low | S | the look and pages (in part, merged `d13cf98`, `0e054af`); the rest: the look, second round, part 2 (`dev/b5-look`) | the rest: a bar that drains with the keep window | UX, round 5; `style.css`; with UX-26; the Keep banner stays in view, and the applied page no longer repeats the Keep line |
+| UX-36 | Blur where it does no work: the rail and the sheets; with no GPU the page scrolls at 2 to 5 frames a second | Medium | S | the look, part 1 (in part, merged `d13cf98`); the rest: the look, second round, part 2 (`dev/b5-look`) | the rest: a "Glass: off" choice in Layout and theme | UX, round 5; the rest of UX-6; `style.css`; no blur on the rail and the two sheets |
+| K-16 | Column names scroll out of sight on long tables | Low | M | the look, second round, part 2 (`dev/b5-look`) |  | swarm-ux round 1 open |
+| UX-40 | Once scrolled, the top 22 px of the window is a band of flat colour that cuts the glow | Low | S | the look, second round, part 2 (`dev/b5-look`) |  | UX, round 5; `style.css`; after UX-7 |
+| UX-41 | A chip and a fold's row give the pointer no answer; 17 chips make a strip 2,502 px long | Low | S | the look, second round, part 2 (`dev/b5-look`) |  | UX, round 5; `style.css` |
+| UX-47 | A plan's "What changes" puts the new value 579 px from the name; code wells cut long lines with no sign | Low | S | the look, second round, part 2 (`dev/b5-look`) |  | UX, round 5; the rest of UX-16; `style.css`, `table.diff` |
+| UX-48 | The calm preferences on the new layers: sheets cut in one frame; a sheet stays 86 % under reduced transparency; bars stay 58 % under forced colours | Low | S | the look, second round, part 2 (`dev/b5-look`) |  | UX, round 5; `style.css` |
+| UX-49 | The phone's top bar: "Log out" is its largest thing on every screen | Low | S | the look, second round, part 2 (`dev/b5-look`) |  | UX, round 5; `style.css` |
+| UX-50 | Frosted, not liquid: nothing in the glass changes shape | Low | M | the look, second round, part 2 (`dev/b5-look`) |  | UX, round 5; `style.css:62`; the critic: the one Low that decides whether the owner's word "liquid" is met |
+| K-14 | The dark-bar skin's grey notes are below AA contrast (3.75 to 3.95 to 1) | Low | S | the look, second round, part 2 (`dev/b5-look`) |  | swarm-ux needs; the same file as UI-7 |
+| K-17 | The live graphs page has no top bar and no time axis; the import's form is drawn the same way | Low | M | the look, second round, part 2 (`dev/b5-look`) |  | swarm-ux open 12; UI "known"; UX-24 holds the rest; UX-46 and UX-43 are the same pages |
+| K-18 | The phone's tab bar: one name takes three lines | Low | S | the look, second round, part 2 (`dev/b5-look`) |  | swarm-ux open 20; UX-15 holds the rest; UX-31 is its last word |
+| K-19 | The concepts page leaves holes beside a short panel | Low | S | the look, second round, part 2 (`dev/b5-look`) |  | swarm-ux open |
+| K-24 | The board page's radio table wraps into tall rows on a phone | Low | S | the look, second round, part 2 (`dev/b5-look`) |  | swarm-board needs |
+| K-36 | Column heads that say the thing twice ("expert term / term", "driver / driver") | Low | S | the look, second round, part 2 (`dev/b5-look`) |  | the critic's round 1, note 16; still so; the critic, round 5: words other lanes own; it stays open however good the stylesheet is |
+| UX-46 | Three pages have no frame at all; two keep the title in a card; a quiet connection takes a full row among half-width graphs | Low | S | steady, part 1 (in part, merged `5a93cf5`); the rest: the look, second round, part 2 (`dev/b5-look`) | the rest: three pages with no frame, and a quiet connection's full row | UX, round 5; the rest of UX-24; the two titles are above the card since steady's part 1 merged; K-17 is the same pages |
+| ARCH-4 | The board in a test has no module: one helper copied 33 times, 46 hand-made boards | Medium | L | ARCH-4 (`dev/b5-arch4`) |  | ARCH; ARCH-1 is merged. It takes ARCH-1's left-over check with it: a board with three networks; every lane in a job's folder is merged, so it runs alone in the jobs' tests |
+| K-92 | The header table of `pages.rs` does not list the two state routes | Low | S | pages, a small follow-up (`dev/b5-pages`) |  | b5-state needs; `/state` and `/state/<table>` in the table that names every route |
 
 **Merged in part, and no running lane holds the rest.** They stay here so the open half is
 not lost; each cell says which lane takes it, or what it waits for.
 
 | id | Title | Severity or tier | Size | Lane | Waits for | Source |
 |---|---|---|---|---|---|---|
-| ARCH-17 | What the machine said is kept once per job: the same answer is asked and kept up to twenty times | Medium | L | lifecycle, second round, part 1 (in part, merged `ee02c86`); the rest: the jobs' sweep | the rest: "parsed at most once". Each job still parses the shared answer in its own `Way::see`; a parsed form that hangs off the answer needs twenty-odd way files | ARCH; P-24. What is left of RQ-H4, RQ-H3 and RQ-M1, which merged in the builders' own shapes: one answer per question, counted, capped, parsed once. Also the first cap of the small scenario and the `answers` table of the state view; `take_look`'s extra copy goes with it (b1-lifecycle); The rest lane is in: it can start. The rest builder saw one more thing for it: the Status page still looks again under the lock, once in each reuse time; as built: a full refresh on the recorded board runs 83 programs where it ran 192, and keeps 137,761 bytes where it kept 619,910. `ANSWERS_KEPT_MOST` and `SURVEY_KEPT` are constants until K-80 |
+| ARCH-17 | What the machine said is kept once per job: the same answer is asked and kept up to twenty times | Medium | L | lifecycle, second round, part 1 (in part, merged `ee02c86`); the rest: the jobs' sweep | the rest: "parsed at most once". Each job still parses the shared answer in its own `Way::see`; a parsed form that hangs off the answer needs twenty-odd way files | ARCH; P-24. What is left of RQ-H4, RQ-H3 and RQ-M1, which merged in the builders' own shapes: one answer per question, counted, capped, parsed once. Also the first cap of the small scenario and the `answers` table of the state view; `take_look`'s extra copy goes with it (b1-lifecycle); The rest lane is in: it can start. The rest builder saw one more thing for it: the Status page still looks again under the lock, once in each reuse time; as built: a full refresh on the recorded board runs 83 programs where it ran 192, and keeps 137,761 bytes where it kept 619,910. `ANSWERS_KEPT_MOST` and `SURVEY_KEPT` are constants until K-80; W-3's age of a survey is the same carrying: an answer's own facts reaching the job |
 | ARCH-1 | The inside networks are one idea spread over ten jobs and one program file | Medium | M | ARCH-1 (in part, merged `7c66ae7`); the rest: with ARCH-4 | the rest: the ticket's second check, one made-up board with three networks on which every per-network page lists three. It waits for ARCH-4, the board in a test as a module; `with_guest_network` moves there too | ARCH; the architect's N1; P-1, P-2; The machine lane is in: it can start; It also holds the folders of the gatekeeper, the Wi-Fi, the guest network and admin access: their production code names the main bridge; as built: `packages/router/src/networks.rs`; 21 places in 13 files named a network, none does now, and a test holds it. The server's own names for the bridge are left (`config.rs`, `install.rs`, `cli.rs`) |
 | ARCH-18 | Small departures from the lifecycle's order and names: 11 ways, 12 pages, 9 checks, two command builders | Low | S | ARCH-1 and roads (in part, merged `7c66ae7`, `8400749`); the rest: the jobs' sweep | the rest: the order of eight ways (the three uplink ways are done), `draw_page` to `page` in twelve jobs, the nine checks' names, two command builders; nine lines a file of the fourth pair stay (the roads builder's P-1: a default for `check_file` in the `Job` trait, for the architect); the `wick-ifb` redirect's words are written twice in traffic shaping | ARCH; the architect's CR-3; RS-09 is its `page` and `draw_page` half. Lines written twice stand at 500, exactly the gate's limit: its pairs go first, and take the count to about 380. As they stand at `2fe3ce8`: `name_lookup/upstream.rs:79-90` and `:103-120` with `resolved_dot.rs`, `home_network/routed.rs:68-82` and `:89-98` with `nm_bridge.rs` (ARCH-1's folders); `traffic_shaping/htb_fq_codel.rs:56-77` with `cake.rs`, `uplink/mod.rs:366-385` with `load_balancing/mod.rs` (roads and pairs). The order and names wait for the sweep; three pairs and most of the fourth are gone: lines written twice fell from 500 to 400 with ARCH-1's two |
-| SEC-15 | A list of your own may name a site that resolves to the router itself or a home device | Low | S | shield, second round (in part, merged `cdd89bc`); the rest: shield, third round | the rest, as the builder lists it: a public address that a NAT in front of the router sends home; the router's own public address when it is not on its own interface (CGNAT, a modem); a name with no answer is neither fetched nor refused | SEC, round 5; `jobs/blocklist/mod.rs:304-336`; K-51 was the planner's row for it (b1-shield); F-31's check reads the name, not what it resolves to; BB saw the same for a public name's update server (`127.0.0.1.nip.io`): the provider's token would go to the router's own address; the look now resolves each own list's name, refuses one that answers with the router's or a home address, and pins curl to the address it checked. The public name's update server has the same gap (K-85) |
-| BB-15 | Six refusals still come as plain text, an empty body or 200 | Low | S | steady, second round, part 1 (in part, merged `5a93cf5`); the rest: lifecycle (the skin), and the architect | the rest: `/skins/<name>.css` still answers in plain text (`look.rs:108`, the lifecycle lane's file: the builder's need 6); a head over 64 KiB is answered 400 with an empty body by actix's own reader, before any layer of wickd (the same seam as BB-7: for the architect) | BB, round 5; the rest of BB-5 and BB-L4, seen on `16ff8a0`. The joins lane has mended the guard's and the backups' since (decision A174). Left: the web server's own (413, 431, 503, 500, and 400 with an empty body for a very long address), `/skins/<name>.css`, and the import's own limit told as `request_limit_kib`; five of the six are in the asker's shape; an import over its limit is told the import's limit |
-| UI-25 | Admin access says to put `reauth_window_minutes` in `wickd.json`; doing that stops wickd from starting | Medium | S | steady, second round, part 1 (in part, merged `5a93cf5`); the rest: three sentences in other files | the rest: three more sentences name the key bare: `jobs/admin_access/mod.rs:685`, `lifecycle.rs:1002` (the lifecycle lane runs), `jobs/backup/mod.rs:503`; and lesson 16 (b4-steady needs 2 to 5, word for word). K-77 mends the start itself | UI, round 5; `jobs/admin_access/mod.rs:685` at `2fe3ce8`: the key lives under `tuning`. ARCH-1 holds the folder, so the sentence goes with it; a refusal that names the right place would be in `server/src/config.rs`, steady's file; the tokens-full sentence writes the key under "tuning", and a test follows the page's own advice |
-| UI-26 | The page that asks the password again names no change, has no way back, and is a POST answer titled "Confirm" | Low | S | steady, second round, part 1 (in part, merged `5a93cf5`); the rest: pages | the rest: the field has no autofocus, which needs a flag in `core/src/field.rs` (the pages lane's: b4-steady need 7); an empty password still answers the POST in place | UI, round 5; `server/src/pages.rs` `confirm_page`; the page names the change, shows "What changes" and leads back to the plan |
-| UX-46 | Three pages have no frame at all; two keep the title in a card; a quiet connection takes a full row among half-width graphs | Low | S | steady, second round, part 1 (in part, merged `5a93cf5`); the rest: ux, second round | the rest: the three pages with no frame, and the quiet connection's full row: pages, second half, part 1 (it holds `html.rs` and `style.css`) | UX, round 5; the rest of UX-24; the two titles are above the card since steady's part 1 merged; K-17 is the same pages |
-| K-39 | No test keeps the numbers in the documents, or the course's lab steps, true | Medium | M | docs, second round (in part, merged `5f07eb1`); the rest: docs, third round | the rest: 19 of the course's 123 lab steps are marked and held by the test (lessons 4, 14 and 15); about 100 are not. The count may only grow | DOC, round 4 "not covered"; same root as P-L2; DOC-3, DOC-6 and DOC-7 are what it would have caught; the docs builder's P-3: the lab half needs a harness over the server's handlers (`handler_tests.rs`, the rest lane's file today); on the documents department's list to 9.5 in round 5: it would have caught DOC-23; the test would have caught DOC-23 and DOC-3 (b4-docs); it cannot see the server's own words around a job |
 | K-53 | Two glossary rows the steady builder proposed were never added: "answer not taken" and "waiting before wickd turns to a request" | Low | S | docs, second round (in part, merged `5f07eb1`); the rest: the lead, and the stories | the rest: folding "lost lately" into the "drop" row changes a row of `GLOSSARY.md`, which is the lead's; the ten rows of the second designs come with their stories | b1-steady, "Glossary rows added"; the health builder asks that the `drop` row and its new row on loss be folded into one (b2-health); the second designs propose ten more rows, which come with their stories (swarm-architect-2 6) |
-| W-3 | Keep the last scan answer a few minutes, so neighbours do not vanish after 30 s | Low | S | lifecycle, second round, part 1 (in part, merged `ee02c86`); the rest: wifi, second round | the rest: the page does not say how old the survey is ("heard 4 min ago"). The age must be carried to the job (core), and a line added in `jobs/wireless_network/` | swarm-wifi W-3 |
 | BB-L3 | The agent's schema promises more than is checked | Low | M | door (in part, merged `c6490d8`); the rest: a design first | the rest: `outputSchema` for the seven tools that return structured content, with a contract test for each, so it needs a design of its own (the architect); then door, second round | research-blackbox L3; BB saw its merged part in round 5; `outputSchema` is on its list to 9.5 |
 | NET-17 | No latency-under-load or jitter measurement to go with the shaper | Medium | M | health (in part, merged `eb716bf`); the rest: monitor | the rest: delay while the line is busy, with F-81, after ARCH-2. The health builder's design note says how: the uplink's bytes beside each answer, a busy mark, busy against idle, and a test that fills the line only as a button | NET; same root as F-81; each check's jitter is merged; its jitter was seen mended by NET in round 5 |
 | RUN-4 | Idle memory after every page in three layouts is 21.3 MB (budget 20 MB; the README says 14.9 MB) | Medium | M | steady (its layer's part merged `61805ed`) | the board: 14.4 to 14.7 MB after every page on the Mac now (20.1 to 20.4 before); musl decides | RUN; O31; the budgets are the owner's choice Q2; RUN could not check it in round 5: it needs the board. On the Mac: 15.1 MB after 632 pages, where it was 21.3 |
 | RUN-5 | Soak memory 37.0 MB against the builder's 25.8 MB | Medium | S | steady (its layer's part merged `61805ed`) | the board: 1.4 MB in use after a 3-minute soak on the Mac (5.3 before); musl decides | RUN; O31; RUN could not check it in round 5: it needs the board (musl) |
+| BB-21 | Some of the web server's own refusals still come empty or as plain text; with a token, a malformed chunk gets no answer at all | Low | M | steady, part 2 (in part, merged `58a95d8`); the rest: with BB-7, the owner's | the rest: no answer to a malformed chunk sent with a token goes with BB-7 (refusing a chunked body with 411: the owner's word). An empty 400 or 431 for a malformed or oversized head stays the framework's: decision A174 names the exception | BB, the short look; the rest of BB-15. Mended: GET and DELETE at `/mcp` answer 405 with a JSON-RPC body, and the skins' 404 has the asker's shape |
+| ARCH-3 | A change in flight is three modules the lifecycle keeps in step by hand | Medium | M | lifecycle, second round, part 2 (in part, merged `a31cf96`); the rest: install, third round | the rest: one place still writes on the machine outside a plan: `boot.rs`, loading the first guard at boot (`put_back_guard`). Its row in the structure test stays | ARCH; it closes RQ-M3 with the lifecycle builder's P-1 and P-2, and takes RQ-M5's last place in `boot.rs`; it goes before F-46 and F-79. Two tests say "only the applier runs a command" now (the structure test's number 9 and the lifecycle's own text search): one can go here (b2-structure); as built: the keeper holds the change in flight, and four of the five places go through one door (`lifecycle::outside_a_plan`), each allowed only to write or only to remove |
+| UX-45 | Tiles are 104 to 168 px by page; two hold a sentence | Low | S | pages, part 1 (in part, merged `e86d931`); the rest: the jobs' sweep | the rest: two tiles hold a sentence, which is the jobs' own words (with UX-42) | UX, round 5; the rest of UX-23; `server/src/concepts.rs:364` and `style.css` (b1-ux needs 4); the jobs' values (needs 7); a tile's name clamps to two lines |
+| ARCH-13 | 26 of the server's 35 modules are one circle, through `main.rs` | Medium | M | steady, part 2 (in part, merged `454ab73`); the rest: lifecycle and pages | the rest: five server modules still go round. `lifecycle.rs:966` fetches the guard's fact from `boot` (the lifecycle lane's line), and `html` with `look` ends with ARCH-10 (the pages lane, running) | ARCH; the architect's CR-4; with ARCH-9. Two of its lines are in `lifecycle.rs` and one in `schedule.rs`, the lifecycle second round's files. Its deletion test no longer holds: without `main.rs` the server's circle is one of 22 modules now, not one of 10 and one of 7 (b2-structure); the structure test prints every use inside it. With it: the two `on_connect` functions that both find the TCP stream (b1-steady); The joins lane is in: it starts now. Its three uses in `lifecycle.rs` and `schedule.rs` are the lifecycle builder's to turn round, and `html.rs:53` with `look.rs:41` is the pages lane's; as built: `Wick` left `main.rs`, and the circle of server modules fell from 26 to 5 |
+| MS-7 | The gate for both budgets: the ledger, the two memory runs, the crowd | T1 | M | steady, part 2 (in part, merged `58a95d8`); the rest: the board, and the owner | the rest: the two memory runs and the crowd's memory (Linux or the board only); the second profile after MS-1 (the owner's Q1). The ledger itself is over the small budget: OW-27 | swarm-architect-2 2.7 and 2.9; under F-84; P-28; the send limit is merged (RUN-3, in Testing); as built: a ledger adds up wickd's memory at its caps, table by table: 61.2 MiB today, held under 72 MiB by a test |
+| W-3 | Keep the last scan answer a few minutes, so neighbours do not vanish after 30 s | Low | S | lifecycle, part 1 (in part, merged `ee02c86`); the rest: a small design in core | the rest: the page does not say how old a survey is. The age never reaches the job: `Ask` would return it beside the answer, and `Answers` keep it (b5-wifi need 1); or the server says "read N min ago" under any job's facts from the look's own time | swarm-wifi W-3; the Wi-Fi's two sentences no longer say "30 s" (`c82bd6c`) |
+| UX-43 | A history's figures are still one sentence of 154 to 200 characters; the live graph has no time marks | Low | S | steady, part 1 (in part, merged `5a93cf5`); the rest: steady, third round | the rest: the live graph has no time marks (`graphs.rs`) | UX, round 5; the rest of UX-9; the figures are tiles since steady's part 1 merged (after the critic looked); K-74 was the planner's row for it |
 
 ## Testing
 
 Merged on `dev/firmware` with the gate green, and not yet seen mended by a department.
-Round 5 tested `16ff8a0`: what six departments saw fixed is in Done, and what they did not
-is open again under its own id. Fifteen tickets are merged in part and stay in Doing for
-the rest: ARCH-17, ARCH-1, ARCH-18, SEC-15, BB-15, UI-25, UI-26, UX-46, K-39, K-53, W-3, BB-L3,
-NET-17, RUN-4 and RUN-5. Six more have their rest in a lane that runs: RQ-M3, RQ-M5, UI-14,
-K-37, UX-43 and UX-44.
+**Round 6 checks all of these**: [round-6.md](round-6.md) has each department's list, with
+where each ticket's own steps are. A ticket seen mended moves to Done; one that is not goes
+back to Ready, with what was seen.
 
-Forty-five of these rows merged after `16ff8a0`, so round 5 did not cover them, and their
-"Waits for" cell says so: the joins lane's seven, K-25, the lead's three documents tickets,
-and what the nine lanes of wave 4 mended. The other fourteen were in the round's scope and in
-no department's table: the web lane's three (below), O16, K-6, W-1, P-L1, K-44, K-65, F-55,
-K-4 (which networking could not check in its lab), and the architect's CR-1, CR-2 and
-ARCH-14. Each keeps its place until its department says.
-
-RQ-H2, RQ-M4 and RQ-L5 are the web lane's: RUN measured them in round 4 (the page that waited
-154 ms behind another now answers in half a millisecond; 6.6 million answers came back with
-none broken), and they wait for the lead's word. RUN-2, the busy case RQ-H2's mend did not
-cover, is merged now too.
+Eighteen more are merged in part and stay in Doing: fifteen with no lane for the rest,
+three whose rest is in a lane that runs (UX-36, UX-39, UX-46).
 
 | id | Title | Severity or tier | Size | Lane | Waits for | Source |
 |---|---|---|---|---|---|---|
@@ -269,8 +255,6 @@ cover, is merged now too.
 | F-55 | Install wick in one step (`wickd install`) | T1 | M | install (merged `c74dc8f`) | round 5's re-check | features 12.12; drop-in 2. `wickd install` shows the README's steps as a plan, `--apply` takes them, and a second run upgrades; with no home bridge the first guard is held, so SSH is not cut off (DOC-2). Never run on a Linux machine: the owner's first run is under "With the owner". Security reads `server/src/install.rs` in round 5: as root it runs `groupadd`, `useradd`, `install`, `chown`, `chmod` and `systemctl` by bare name |
 | K-4 | A service name the admin pages answer to is not refused | Low | S | links (merged `2aed58c`) | round 5's re-check | parity, hosting Status; the rule has one home since the joins lane merged (K-68). NET could not check it in round 5: its lab publishes no admin names |
 | K-65 | The lab says on no page what it still pretends | Low | S | ux (merged `16ff8a0`) | round 5's re-check | b2-machine needs 2, and its P-1 (decision A167); mended with the ux lane: the list is a line under the banners on every page of the lab |
-| K-58 | No token can be given the owner's word to see who is at home: the make-token form has no box for it, and `wickd token` has no `--people` | Medium | S | joins (merged `2fe3ce8`) | a look after round 5: the round tests `16ff8a0`, the build before this merge | b1-door needs 4; b2-rest needs 1 and 2; K-1's rest. The make-token form has "May see who is at home", off unless ticked, and `wickd token` has `--people`. For security to check again (b3-joins) |
-| K-27 | A full DD-WRT settings file can pass the 64 KiB request limit (a 200 KB file got 413) | Low | S | door, rest and joins (merged `c6490d8`, `521ce78`, `2fe3ce8`) | a look after round 5: the round tests `16ff8a0`, the build before this merge | swarm-dropin needs; BB "Could not test"; the import alone may say a length up to 1 MiB and its form, and only the owner's POST is read that far (b3-joins, "How the three body limits relate"); BB saw the same on `16ff8a0`, and one more thing: at the largest request limit a file of exactly 1 MiB is still 413, because the form's own parts add 312 bytes. The joins lane's limit counts the form (b3-joins) |
 | K-63 | wickd's own answer times read 1 ms for anything under 1 ms: `Reading::Microseconds` is not built | Low | S | joins (merged `2fe3ce8`) | a look after round 5: the round tests `16ff8a0`, the build before this merge | b2-rest needs 5; the rest of RUN-6: the rest builder's patch, applied whole. The history graph still rounds up to a whole millisecond (K-75) |
 | K-64 | No server test walks UI-4's check: on the lab, a kept gatekeeper lets a Wi-Fi plan offer Apply, and Backup finds the job files | Low | S | joins (merged `2fe3ce8`) | a look after round 5: the round tests `16ff8a0`, the build before this merge | b2-machine needs 3; `handler_tests.rs`: on the showcase board in apply mode the gatekeeper is kept, a Wi-Fi plan offers Apply, and Backup plans |
 | K-59 | A link that loses tests is told as a slowdown: the timeline's lane and the Status card say "slowdown" alone, and loss has no kind of its own | Low | S | ux and joins (merged `16ff8a0`, `2fe3ce8`) | a look after round 5: the round tests `16ff8a0`, the build before this merge | b2-health needs 1 and 2, and decision A165. The timeline says "slow or lossy", and the Status card says a slowdown may be many tests with no answer. Loss has no kind of its own, by A165; the badge's word is UX-20's rest |
@@ -289,165 +273,162 @@ cover, is merged now too.
 | DOC-25 | `concepts.md`, `architecture.md` section 8 and a comment in `mcp.rs` still give five or six agent tools, and `read` as look only | Medium | S | docs, second round (merged `5f07eb1`) | a look after round 5: it merged after the round's build (`16ff8a0`) | DOC, round 5; the rest of DOC-4. K-45's comment in `mcp.rs:278` ("All six tools") is part of it; mended in `concepts.md`, the admin access chapter and `mcp.rs`; three places in `architecture.md` are the lead's (K-83) |
 | DOC-32 | Small slips: a section number in `flashing.md`, lesson 16's "yes", the tunnel way's reads, a stale curl comment, the README folder map's four units | Low | S | docs, second round (merged `5f07eb1`) | a look after round 5: it merged after the round's build (`16ff8a0`) | DOC, round 5; mended but for one stale comment at the head of `jobs/hosting/nm_dnsmasq_curl.rs` (K-82) |
 | NET-19 | A hosts list that sinks to 127.0.0.1 (pgl.yoyo.org, someonewhocares) is read as empty | Medium | S | shield, second round (merged `cdd89bc`) | a look after round 5: it merged after the round's build (`16ff8a0`) | NET, round 5; NET-9's mend went too far; `jobs/blocklist/mod.rs:866`, `:899-904`. A bug a user meets: first in the lane |
-| SEC-10 | An agent that may apply can still turn the phishing or malware list off with no approval from the owner | Medium | S | shield, second round (merged `cdd89bc`) | a look after round 5: it merged after the round's build (`16ff8a0`) | SEC, round 5; the rest of SEC-1. Mended inside the job (a list going from on to off is rated high), so the field kind in core that SEC-1's row asked for is not needed; rated by the job from what was built: a build that leaves out a list the last one used is declared high, and so is a refresh that would drop its names (the two-step way round). For security to check again |
 | NET-18 | The IPv6 exemption sends questions from the home's own (ULA) addresses to an internet server, and the gatekeeper drops them: exempt devices' IPv6 lookups time out | Medium | S | shield, second round (merged `cdd89bc`) | a look after round 5: it merged after the round's build (`16ff8a0`) | NET, round 5; the rest of NET-2; `jobs/blocklist/dnsmasq_hosts.rs` `exempt_text` and `check`. The smallest fix refuses it with a reason and stays in the folder; mended the first way: refused, with why, while no home bridge has an address from the provider. The board shows the rest: which source a device picks on a delegated prefix |
-| SEC-9 | Root's `curl` reads its options from a file wickd controls, unchecked: a compromised wickd gets root's writes and reads past every content check | High | M | security (merged `a241d6c`) | a look after round 5: it merged after the round's build (`16ff8a0`) | SEC, round 5; the same class as WB3-05. `helper_content.rs` has no check for `/etc/wick/hosting/`, and the folder is the user `wick`'s. End to end it needs the helper under systemd: the board; root's curl files live in root's own `/etc/wick-hosting` now, and each holds exactly the hosting way's lines; an upgrade removes the old ones |
-| SEC-11 | The public name's update writes its answer into a folder the helper's sandbox keeps read-only: on the board the update should fail | Medium | S | security (merged `a241d6c`) | a look after round 5: it merged after the round's build (`16ff8a0`) | SEC, round 5; features 5.18; `jobs/hosting/nm_dnsmasq_curl.rs:59-102`, the helper's unit, `helper.rs:194-218`. Read in the code: the board confirms |
-| NET-23 | The public name's IPv6 record points at the router itself, where no IPv6 door leads | Medium | S | security (merged `a241d6c`) | a look after round 5: it merged after the round's build (`16ff8a0`) | NET, round 5; hosting's `ipv6_record`; the same file as SEC-9, so the helper lane takes it; features 5.18; mended by refusing: while wick's guard runs with no door opened on the router, the IPv6 record is refused with the reason. Naming a home device's address waits for K-72 |
-| SEC-12 | `wickd install` runs its root programs by bare name, through the `PATH` and environment it was started with | Low | S | security (merged `a241d6c`) | a look after round 5: it merged after the round's build (`16ff8a0`) | SEC, round 5; `server/src/install.rs:287-311`, `:385-400`, `:633`, `:641`; with SEC-13 |
-| SEC-13 | `wickd install` writes through a link planted beside the target, and gives the linked file the program's mode | Low | S | security (merged `a241d6c`) | a look after round 5: it merged after the round's build (`16ff8a0`) | SEC, round 5; `install.rs:651-665`; `no_links::write_without_links` is there for this |
-| SEC-14 | A second `wickd install --apply` overwrites a unit or guard file the owner changed, with no copy and no word that it differs | Low | S | security (merged `a241d6c`) | a look after round 5: it merged after the round's build (`16ff8a0`) | SEC, round 5; `install.rs:327-334`, `:461-489` |
-| K-69 | A public name's update that the provider refuses with a status alone (401, 429) is tried again at every run: the status is not kept | Low | S | security (merged `a241d6c`) | a look after round 5: it merged after the round's build (`16ff8a0`) | b3-links, not done, and its P-4; `jobs/hosting/`; curl 8.3 or newer can write the status beside the answer; deSEC answers a wrong token this way; the helper lane holds `jobs/hosting/` for SEC-9, so it goes there; a timetable approved for the update before this change no longer fits the command (K-79) |
-| SEC-17 | The release binary carries the builder's home folder and user name in 289 strings | Low | S | security (merged `a241d6c`) | a look after round 5: it merged after the round's build (`16ff8a0`) | SEC, round 5; the release profile and `.cargo/config.toml`; the board build is made the same way |
+| NET-23 | The public name's IPv6 record points at the router itself, where no IPv6 door leads | Medium | S | security (merged `a241d6c`) | a look after round 5: it merged after the round's build (`16ff8a0`) | NET, round 5; hosting's `ipv6_record`; the same file as SEC-9, so the helper lane takes it; features 5.18; mended by refusing: while wick's guard runs with no door opened on the router, the IPv6 record is refused with the reason. Naming a home device's address waits for K-72; security saw it fixed in its short look; networking's own look is round 6's |
+| SEC-17 | The release binary carries the builder's home folder and user name in 289 strings | Low | S | security (merged `a241d6c`) | a look after round 5: it merged after the round's build (`16ff8a0`) | SEC, round 5; the release profile and `.cargo/config.toml`; the board build is made the same way; security's short look: the board build is clean; a macOS build still names its builder, and `writing-a-job.md` gave the build without the remap. The docs lane mended that line since (`9bf85c2`) |
 | K-11 | A plan's change list does not say why a line shows "(hidden)" | Low | S | lifecycle, second round, part 1 (merged `ee02c86`) | a look after round 5: it merged after the round's build (`16ff8a0`) | swarm-learn needs 7; NET saw it hide which Wi-Fi lines go. The rows are made at `lifecycle.rs:1416-1428`, so it moved from the pages lane to the lane that holds the file |
 | K-56 | A timetable's target jobs are planned from a look that may be `look_cache_seconds` old, while the plan's own job always gets a fresh one | Low | S | lifecycle, second round, part 1 (merged `ee02c86`) | a look after round 5: it merged after the round's build (`16ff8a0`) | swarm-architect-2 8 and 2.4; `lifecycle.rs:800`; harmless at 2 s. The test `a_plan_is_made_from_a_fresh_look` closes it before MS-4 raises the number |
 | ST-1 | The declaration and the one renderer: a table as data (its names, what a row is, its columns, its cap, its steps), drawn for a viewer | T3 | M | ST-1 (merged `17f8292`) | a look after round 5: it merged after the round's build (`16ff8a0`) | swarm-architect-2 1.4 and 1.7; under F-83; P-21, P-23. A new file, `core/src/state.rs`, so it meets no lane; the builder's choices where the design was open are in b4-st1 (eight of them); `state_rows_shown` is declared by ST-6 in `config.rs` |
-| BB-13 | A request whose chunked body never ends is answered, and then its connection is kept for good: eight of them hang the pages for everyone | High | S | steady, second round, part 1 (merged `5a93cf5`) | a look after round 5: it merged after the round's build (`16ff8a0`) | BB, round 5; the web server's layer, `steady.rs`; the same path as BB-7. After any answer to a request whose body was not read to its end, the connection must be closed, as the path with a length already does. First in the lane; an answer to a request whose body was not read to its end closes the connection (the builder's P-2). For black box to check again: eight chunked one-line requests, then another address |
-| BB-14 | A client that never reads and reopens each time it is cut keeps other addresses out most of the time | Medium | M | steady, second round, part 1 (merged `5a93cf5`) | a look after round 5: it merged after the round's build (`16ff8a0`) | BB, round 5; the rest of BB-1: 11 times in 13. A few places kept free for addresses that hold none, or a pause for an address whose answers were not taken. No gate test holds the connections full with each slow shape (K-40 asks for one); `connections_kept_free` (4): the last places are kept for an address that holds none. RUN-12 is the same crowd seen from the other side |
 | K-41 | Pictures are drawn while the monitor's lock is held, and the channel map asks the machine (`iw`) there: a slow answer holds up the health tick and every page with a picture | Medium | S | steady, second round, part 1 (merged `5a93cf5`) | a look after round 5: it merged after the round's build (`16ff8a0`) | b1-wifi needs; `monitor.rs:203` `with_pictures`; the family of RQ-H2; the severity is the planner's. The same function is the deepest nesting in the code (ARCH-15). First in the round's first part, before ARCH-9 reshapes the file |
-| K-38 | A bug inside the auto check would leave it marked as running for good: nothing gives the turn back | Low | S | steady, second round, part 1 (merged `5a93cf5`) | a look after round 5: it merged after the round's build (`16ff8a0`) | SEC "Could not test" (`auto_check.rs:123-151`); still so in round 5, and on the security department's list to 9.5. The round holds the file |
-| K-47 | Three small costs the builders left: the Status page copies the whole layout on every view, the System page keeps its own 60 s copy of the chain check on top of the journal's, and finding a way at recovery builds all 29 jobs | Low | S | steady, second round, part 1 (merged `5a93cf5`) | a look after round 5: it merged after the round's build (`16ff8a0`) | b1-lifecycle and b1-door, seen; `pages.rs:523` (the Status page's handler copies the layout), `:818` `chain_facts_for`; the rest of RQ-L2. Its third part, `registry.rs:195` `find_way`, is a changed function in a shared file: the lead's word, or the jobs' sweep; two parts mended. The third, `registry::find_way` building all 29 jobs, is a changed function in a shared file and waits for the lead's word |
+| K-47 | Three small costs the builders left: the Status page copies the whole layout on every view, the System page keeps its own 60 s copy of the chain check on top of the journal's, and finding a way at recovery builds all 29 jobs | Low | S | steady, second round, part 1 (merged `5a93cf5`) | a look after round 5: it merged after the round's build (`16ff8a0`) | b1-lifecycle and b1-door, seen; `pages.rs:523` (the Status page's handler copies the layout), `:818` `chain_facts_for`; the rest of RQ-L2. Its third part, `registry.rs:195` `find_way`, is a changed function in a shared file: the lead's word, or the jobs' sweep; two parts mended. The third, `registry::find_way` building all 29 jobs, is a changed function in a shared file and waits for the lead's word; its third part is one changed line in the shared `registry.rs`: `find_way` builds all 29 jobs with `built()` where `one(job)` builds the one it needs (`registry.rs:219-221`) |
 | K-75 | wickd's answer-time graph still rounds each time up to a whole millisecond | Low | S | steady, second round, part 1 (merged `5a93cf5`) | a look after round 5: it merged after the round's build (`16ff8a0`) | b3-joins, seen; `steady.rs:1003`; the rest of RUN-6, now that a reading may be in microseconds (K-63) |
 | NET-20 | With sharing on, the shared road keeps sending new flows to an uplink whose link is down | Medium | S | roads (merged `8400749`) | a look after round 5: it merged after the round's build (`16ff8a0`) | NET, round 5; `jobs/load_balancing/`; the kernel's `ignore_routes_with_linkdown` is never set. A bug a user meets; proved on the board (pull a cable); the sharing step sets the kernel's `ignore_routes_with_linkdown` and undo puts the old value back. The board must show it (pull a cable). The page still takes NetworkManager's word for a link that is down (K-88) |
 | NET-28 | CAKE: ATM and PTM links keep overhead 0, and Ethernet lacks `mpu 84` | Low | S | roads (merged `8400749`) | a look after round 5: it merged after the round's build (`16ff8a0`) | NET, round 5; `jobs/traffic_shaping/`, the `cake` lines; mended for CAKE; the HTB way's size table has the same gap (K-89) |
 | F-87 | Take wick off a machine again in one step (`wickd uninstall`): what it removes, what it keeps | T2 | M | install, second round (merged `2cfa9e2`) | a look after round 5: it merged after the round's build (`16ff8a0`) | b3-install, its proposed ticket; features 12.29. It keeps the settings, the journal and its key, the backups and root's own record unless the owner types a second word, and says that loaded rules stay until the next boot; `wickd uninstall` shows its plan and `--apply` takes it; the stores stay unless `--erase` and the typed word. Not run on Linux |
 | K-67 | Nothing in the engineer's manual or the course points at `wickd install`; the units' own comments still list the commands by hand; the gatekeeper's chapter does not say that a first guard enabled later loads over kept rules until the next boot | Low | S | docs and install, second rounds (merged `5f07eb1`, `2cfa9e2`) | a look after round 5: it merged after the round's build (`16ff8a0`) | b3-install, needs and seen; the CHANGELOG has its line since `6dec101`; DOC-24 is the same root |
-| K-76 | A held first guard does not stay held across a reboot: install holds the guard on a machine with no home bridge, and the boot stage loads it all the same once a password is set | High | M | install, second round (merged `2cfa9e2`) | a look after round 5: it merged after the round's build (`16ff8a0`) | b4-docs needs 1; b4-security, seen. A fresh Pi was locked out at its first reboot (read in the code). Mended: a held guard is the absence of both its starters, read by install and by the boot stage, and `--first-guard-on` and `--first-guard-off` switch it. Shown on the recorder and the lab, never run on Linux. Nothing on a page says a guard is held (K-86) |
 | K-80 | Two new bounds on what wickd keeps were constants: the machine's answers (2 MiB) and how long the last survey is shown (5 min) | Low | S | steady, second round, part 1 (merged `5a93cf5`) | a look after round 5: it merged after the round's build (`16ff8a0`) | b4-lifecycle needs 1; done by steady's part 1: `answers_kept_most_kib` and `survey_kept_minutes` are parameters, and a build-time check holds the defaults to the lifecycle's; P-27 |
-
-Before wave 1, the web lane's merge (`ee61a38`) had already closed parts of three of these:
-BB-H1's quiet case (the System page checking the whole journal on every view), BB-L4's
-plain-text 429 and BB-L10's waiting Content-Length. The black-box department saw the last two
-mended at `7db7acf`; RUN found the first mended when quiet and filed the busy case as RUN-2.
-
-The 26 lanes merged since round 4 are listed in "Lanes and order". Every lane merged
-between round 3 (judged at `1f297f8`) and round 4 is what round 4's departments checked:
-
-| Lane | What it delivered | Merged at |
-|---|---|---|
-| learn | the networking course for children, `docs/learn/` | `abe3a95` |
-| ui | `/concepts`, every option, numbers on every job page | `62eb3ad` |
-| engineer | the engineer's manual, the concept index and its test | `97529b1` |
-| wifi | the channel planner, the survey, Best channel | `40a2fbe`, `f4f0615` |
-| compare | wick against a DD-WRT full build | `aa847bf` |
-| look | the DD-WRT-like and LuCI-like skins | `5528b94` |
-| shield | the ad block catalogue, known-bad addresses, hardening presets | `3158926` |
-| ux | wick's own look, rounds 1 and 2 | `5e3ab26`, `3c6006f` |
-| dropin | settings from DD-WRT as plans; the drop-in plan | `b1b5307` |
-| monitor | history, p50/p95/p99, drops, the timeline, the auto check | `a180e92`, `6f37dab` |
-| board | board facts, the This board job, the Raspberry Pi page | `2ee50c7` |
-| web | a steady web server: named limits, a caught bug, its own answer times | `ee61a38` |
-| planner, architect | this board and the catalogue; the four designs and the ARCH tickets | `044ec8c`, `2470c52` |
+| SEC-18 | Install writes over a unit the owner masked, silently | Low | S | shield and links, small (merged `af9db91`, `cb82f2d`) | round 6 ([round-6.md](round-6.md)) | SEC, the short look (`issues/SEC-r5b.md`). Install leaves a masked unit as it is and says so; only `--first-guard-on` unmasks the guard; a first guard the owner masked is held at boot. Shown on the recorder, never run on Linux |
+| BB-20 | `connections_kept_free` at or above `most_connections` less one is taken without a word, and then every address gets one connection only | Low | S | steady, second round, part 2 (merged `454ab73`, `55e2cba`, `f6cc787`, `58a95d8`) | round 6 ([round-6.md](round-6.md)) | BB, the short look (`issues/BB-r5b.md`); a setting that leaves too few places is refused at start |
+| BB-22 | A wrong-type value in `wickd.json`'s `tuning` is refused without naming its key | Low | S | steady, second round, part 2 (merged `454ab73`, `55e2cba`, `f6cc787`, `58a95d8`) | round 6 ([round-6.md](round-6.md)) | BB, the short look; a wrong kind of value names its setting |
+| RQ-M3 | Keep and undo hold by convention, not by types | Medium | M | lifecycle, second round, part 2 (merged `a31cf96`) | round 6 ([round-6.md](round-6.md)) | research-quality; ARCH-3 is the deepening that closes it; the five places are the structure test's number 9; RUN saw its merged part in round 5; the keeper holds the change in flight by type now (the builder's P-1) |
+| RQ-M5 | Program flow decided by matching English sentences | Medium | M | lifecycle, second round, part 2 (merged `a31cf96`) | round 6 ([round-6.md](round-6.md)) | research-quality; on the architect's shortest list for code structure. How each plan ended is a value, and the pages read no sentence of the journal. One place is left, found by the joins builder: `main.rs` `apply_kept_once` counts failures by the words of `boot::apply_kept`'s sentences. A value per job goes with ARCH-3, in lifecycle's second round; the boot stage answers with a value for each job; no place counts by a sentence's words |
+| ARCH-12 | The timetable's approvals live inside the lifecycle | Low | S | lifecycle, second round, part 2 (merged `a31cf96`) | round 6 ([round-6.md](round-6.md)) | ARCH; one home for the next standing approval, so before O19's work |
+| K-52 | The test that keeps the server out of the jobs' modules never reads `main.rs`: it stops at a file's first `#[cfg(test)]`, and `main.rs` has one at line 51 | Low | S | lifecycle, second round, part 2 (merged `a31cf96`) | round 6 ([round-6.md](round-6.md)) | b1-shield second pass, seen; `boot.rs:1024`, `:1041`. The structure test reads every file now (CR-1, merged), so this older test can go, or be mended |
+| K-71 | After Keep, the page names a job's next step by reading its badges: a job cannot say its next step as a value | Low | S | lifecycle, second round, part 2 (merged `a31cf96`) | round 6 ([round-6.md](round-6.md)) | b2-rest, its P-2; UI-10 is met without it today. A `Job::next_step` in `core/src/job.rs`, answered by the blocklist and read by `finish_keep`; the blocklist's own answer is added after shield's second round merges; a job states its own next step as a value, and UI-28 is mended with it |
+| UI-28 | "Kept: one more step" is shown for a warning that is no step ("sysctl could not be read") | Low | S | lifecycle, second round, part 2 (merged `a31cf96`) | round 6 ([round-6.md](round-6.md)) | UI, round 5; `server/src/lifecycle.rs`, the Keep sentence of UI-10's mend; K-71 is its cure: a job says its next step as a value |
+| BB-16 | For a way that is not in use, a borrowed MAC, a tunnel address and peer lines are not checked for shape | Low | S | lifecycle, second round, part 2 (merged `a31cf96`) | round 6 ([round-6.md](round-6.md)) | BB, round 5; the rest of BB-M1; the fields are the uplink's `cable_mac` and the tunnel's `wg_address` and `wg_peers`. Where a way's fields are checked while another way is drawn is `concept.rs`: the builder says whether the check belongs there or in the two jobs |
+| W-4 | A timetable note that reads as news, not as a failure | Low | S | lifecycle, wifi and steady (merged `a31cf96`, `66a000e`, `f6cc787`) | round 6 ([round-6.md](round-6.md)) | swarm-wifi W-4; a timetable's better-channel note is news, in the runner, on the Schedules page, in the Wi-Fi job's word and on the banner |
+| UI-22 | At a desk the Simple layout's menu rail is first on screen and last for the keyboard: 37 to 153 presses of Tab | Medium | S | pages, second half, part 1 (merged `e86d931`) | round 6 ([round-6.md](round-6.md)) | UI, round 5; WCAG 2.4.3, 1.3.2; `server/src/html.rs`: `nav#menu` comes after `main` in the page |
+| UI-23 | The banners that ask for a decision are below AA: Keep, Undo now and the banner links, 3.39 to 4.39 to 1 | Medium | S | pages, second half, part 1 (merged `e86d931`) | round 6 ([round-6.md](round-6.md)) | UI, round 5; WCAG 1.4.3; `server/src/skins/dark-bar.css`, `style.css` (night) |
+| UI-24 | In the Tabs and Side menu skins on a phone, the "On this page" chips (16 px) and the "?" notes (18 px) are too small and too close | Medium | S | pages, second half, part 1 (merged `e86d931`) | round 6 ([round-6.md](round-6.md)) | UI, round 5; WCAG 2.5.8; `server/src/skins/blue-tabs.css`, `dark-bar.css`; UI-8 mended the header only |
+| UI-30 | The keep countdown gives a screen-reader user no warning before it ends, then reloads the page under them | Low | S | pages, second half, part 1 (merged `e86d931`) | round 6 ([round-6.md](round-6.md)) | UI, round 5; WCAG 2.2.1; `server/src/html.rs` `KEEP_SCRIPT` |
+| K-42 | "On this page" lists a heading once for each anchor before it: Uplink says "The road to the internet now" three times and "The port" three times | Low | S | pages, second half, part 1 (merged `e86d931`) | round 6 ([round-6.md](round-6.md)) | b1-wifi needs; `core/src/screen.rs` `on_this_page`; seen again by the planner at `8e71689`; same root as UI-13, which mended one page; still so on the build of `16ff8a0`; the ux builder says it is a few lines |
+| K-73 | "How a change happens" ends in an ellipsis in the phone's tab bar: the tool needs a name of nine letters or fewer | Low | S | pages, second half, part 1 (merged `e86d931`) | round 6 ([round-6.md](round-6.md)) | b1-ux needs 1, and its P-1; the rest of UX-15; the lead's word: the name is "Lifecycle". UX-31 is the same root |
+| UX-31 | The phone's tab bar cuts its fourth word on every screen: "How a c…" | Medium | S | pages, second half, part 1 (merged `e86d931`) | round 6 ([round-6.md](round-6.md)) | UX, round 5; the rest of UX-15; same root as K-73: the tool is named "Lifecycle" (the lead's word) |
+| BB-L1 | Invisible characters are echoed two ways | Low | S | pages, second half, part 1 (merged `e86d931`) | round 6 ([round-6.md](round-6.md)) | research-blackbox L1; seen again by BB at `7db7acf`; BB saw it again in round 5, in a name record too |
+| UI-16 | Door forwarding: a bad address marks all four cells, calls the row a "Line", and protocol is free text | Low | S | pages, second half, part 1 (merged `e86d931`) | round 6 ([round-6.md](round-6.md)) | UI; not started. The firewall builder wrote the change in three parts (b1-firewall, needs): the reader names the column it failed on, only that cell is marked, and a column with a fixed set of words is drawn as a choice. `Changes` is in `core/src/field.rs` since the structure lane merged; UI saw it still open in round 5 |
+| K-37 | The rest of BB-L10: an empty name shown as a change; unknown layout values ignored without a word; one problem said once per line | Low | S | steady and pages (merged `5a93cf5`, `e86d931`) | round 6 ([round-6.md](round-6.md)) | research-blackbox L10, its rest. Two parts are in core, the pages lane's files: an empty name shown as a change (`core/src/screen.rs:544`), one problem said once per line (`core/src/field.rs:340`). The layout part is in `pages.rs` (`:168`, `:173`, `:1808`), steady's file; BB saw both parts again in round 5; all three parts are merged; BB saw the `/prefs` part fixed in its short look. A cookie that names a layout that has gone still gets the default without a word |
+| BB-L8 | On list forms the text box silently beats the rows | Low | S | pages and steady (merged `e86d931`, `454ab73`) | round 6 ([round-6.md](round-6.md)) | research-blackbox L8; a list changed two ways at once is refused; UI-17's rest is what that refusal now does to a suggested row |
+| UI-26 | The page that asks the password again names no change, has no way back, and is a POST answer titled "Confirm" | Low | S | steady and pages (merged `5a93cf5`, `e86d931`, `454ab73`) | round 6 ([round-6.md](round-6.md)) | UI, round 5; `server/src/pages.rs` `confirm_page`; the page names the change, shows "What changes" and leads back to the plan; the password asked again takes the focus |
+| UX-44 | The list of drops has no swatch, and says "slowdown" where its lane says "slow or lossy" | Low | S | steady and pages (merged `5a93cf5`, `e86d931`) | round 6 ([round-6.md](round-6.md)) | UX, round 5; the rest of UX-20; the row has its mark and the badge says the lane's word since steady's part 1 merged; the swatch has its rules; merged after the critic looked |
+| UI-14 | One word for two things and two words for one: Shield and Shields, Safety rules and Hardening presets | Low | S | ARCH-1, lifecycle, pages and docs (merged `7c66ae7`, `ee02c86`, `e86d931`, `9bf85c2`) | round 6 ([round-6.md](round-6.md)) | UI. All four places are mended: the gatekeeper's card and its chapter say "Spoofing guards", the Simple layout says "Hardening presets", and a turned-down plan names the job by its title |
+| K-77 | A known tuning key written at the top of `wickd.json` stops wickd from starting: the owner is left with no admin page | Medium | S | steady, second round, part 2 (merged `454ab73`, `55e2cba`, `f6cc787`, `58a95d8`) | round 6 ([round-6.md](round-6.md)) | b4-steady, its P-1; the root of UI-25. wickd should take the key as if it stood under "tuning", write one journal line, and say on every page to move it; an unknown key still stops the start. First in part 2 (the lead's order); wickd starts, takes the key as tuning, and says on every page to move it |
+| ARCH-9 | Every part of wickd with its own memory adds a lock to `Wick` and lines to `main.rs` | Low | M | steady, second round, part 2 (merged `454ab73`, `55e2cba`, `f6cc787`, `58a95d8`) | round 6 ([round-6.md](round-6.md)) | ARCH; before F-51 adds another part, and before ARCH-2 moves the monitor onto its seam |
+| ST-4 | wickd's own memory: each part counts its tables (rows, bytes, bytes at the cap) and gives rows for a viewer | T3 | M | steady, second round, part 2 (merged `454ab73`, `55e2cba`, `f6cc787`, `58a95d8`) | round 6 ([round-6.md](round-6.md)) | swarm-architect-2 1.7 and 4; under F-83; P-28. One function added at the end of seven server files; the lifecycle builder's need 2 says what it reads of the answers kept: `Lifecycle::said()`, `Said::questions(now)`, `Said::bytes()` (b4-lifecycle); nine tables wickd keeps in memory are declared, each beside its owner; one list gathers them under one lock at a time. The page is ST-6, in the state lane |
+| RUN-12 | 256 clients that never read still stop every other client for 25.7 s, and memory in use reaches 384 MB | Medium | M | steady, second round, part 2 (merged `454ab73`, `55e2cba`, `f6cc787`, `58a95d8`) | round 6 ([round-6.md](round-6.md)) | RUN, round 5; `server/src/steady.rs`. Measured on `16ff8a0`; BB-14's kept places merged since and may shorten the wait, which RUN must see. The bytes one unsent answer may hold are not bounded; while the server is nearly full an answer nobody takes is cut after 2 s, and past 32 MiB of untaken answers a new request gets 503 before its page is made (the builder's P-6). Counted in tests; the memory run is stability's to repeat |
+| K-86 | Nothing on a page says the first guard is held: once the home network exists, the router boots with no guard of wick's until the owner types one command | Medium | S | steady, second round, part 2 (merged `454ab73`, `55e2cba`, `f6cc787`, `58a95d8`) | round 6 ([round-6.md](round-6.md)) | b4-install needs 1, which gives the banner's words and the two facts it reads (`boot::first_guard_held`, `boot::guard_on_machine`); install's plan and every boot's journal say it, a page does not. The severity is the planner's; a card says when the first guard is held and how to turn it on |
+| UI-27 | DD-WRT import: Back still empties the pasted text, because the text box is `autocomplete="off"` | Low | S | steady, second round, part 2 (merged `454ab73`, `55e2cba`, `f6cc787`, `58a95d8`) | round 6 ([round-6.md](round-6.md)) | UI, round 5; the rest of UI-12; `server/src/dropin.rs` |
+| K-40 | No soak and no never-reading-client test in the gate | Medium | M | steady, second round, part 2 (merged `454ab73`, `55e2cba`, `f6cc787`, `58a95d8`) | round 6 ([round-6.md](round-6.md)) | RUN, round 4 "not covered"; the steady builder's test for BB-1 is its seed; BB asks for more in round 5: a gate test that holds the connections full with each slow shape (never reading, reopening, an unfinished chunked body) and checks that another address is answered; on the stability department's list to 9.5 in round 5; three slow shapes of client cannot keep a second address out, and the gate runs a one-minute soak (its step 3b) |
+| NET-25 | The DD-WRT importer still refuses a pool inside DD-WRT's own LAN as "must be inside the home network 10.77.0.1/24" | Low | S | flow and steady (merged `403b7b2`, `58a95d8`) | round 6 ([round-6.md](round-6.md)) | NET, round 5; the rest of NET-12; `dropin/dd_wrt.rs`; features 12.8; the importer checks the pool against DD-WRT's own home network, and the page says which parts wait for the Home network plan. A renumbering import can still wait on itself (K-92) |
+| ARCH-23 | A session is not tied to the address it came from, and browsers do not keep cookies apart by door | Medium | S | door, second round (merged `73c0ebd`) | round 6 ([round-6.md](round-6.md)) | swarm-architect-3 8.1; `server/src/guard.rs` `Session.source` is kept and compared nowhere. Nothing is open today; it must be closed before anything else answers on the router's name (P-42). RC-4 waits for it; a login is good only from where it was made: the same IPv4 address, the same IPv6 /64, loopback as one place |
+| RUN-13 | Four minutes of proposals fill the journal for 30 days; after that the monitor's outages and drops are only counted | Medium | S | door, second round (merged `73c0ebd`) | round 6 ([round-6.md](round-6.md)) | RUN, round 5; `packages/router/src/journal.rs:339-361`, `:665-679`; `server/src/health.rs:216-219`. Talk needs a share of its own, or a drop's two lines are door lines; talk has a share of its own in a full journal, so an outage line is always written (the first way). The second way, a drop's two lines as door lines, was not taken |
+| BB-18 | An agent's `true` or `false` is answered "send on or off" for every field, names and numbers too | Low | S | door, second round (merged `73c0ebd`) | round 6 ([round-6.md](round-6.md)) | BB, round 5; `server/src/mcp.rs`, the type check of `changes` in `propose` |
+| K-45 | Two comments say what the code no longer does: "All six tools" (there are seven), and that a refusal's journal line is dropped when the journal is full (it is a door line now) | Low | S | door, second round (merged `73c0ebd`) | round 6 ([round-6.md](round-6.md)) | swarm-architect-2 8; b1-door needs 9; `mcp.rs:278`, `helper.rs:121` (the shield lane's file). ST-8 adds the eighth tool and rewrites the first; its `mcp.rs` comment is in DOC-25 now |
+| K-39 | No test keeps the numbers in the documents, or the course's lab steps, true | Medium | M | docs, second and third rounds (merged `5f07eb1`, `9bf85c2`) | round 6 ([round-6.md](round-6.md)) | DOC, round 4 "not covered"; same root as P-L2; DOC-3, DOC-6 and DOC-7 are what it would have caught; the docs builder's P-3: the lab half needs a harness over the server's handlers (`handler_tests.rs`, the rest lane's file today); on the documents department's list to 9.5 in round 5: it would have caught DOC-23; the test would have caught DOC-23 and DOC-3 (b4-docs); it cannot see the server's own words around a job; 124 of the course's 137 lab steps are marked and held to what the lab shows; the record lists the 13 that cannot be |
+| K-81 | The engineer's manual still describes one look per job: five places are behind the answers kept once per question | Low | S | docs, third round (merged `9bf85c2`) | round 6 ([round-6.md](round-6.md)) | b4-lifecycle needs 3, which gives each line: `docs/engineering/ownership.md` 74, 99, 359, 402; `working.md` 230 |
+| K-87 | Three places in the documents still name the old way to turn the first guard on | Low | S | docs, third round (merged `9bf85c2`) | round 6 ([round-6.md](round-6.md)) | b4-install needs 2 and 3, word for word: `docs/engineering/working.md:586`, `docs/manual/gatekeeper.md:370-371`; `GLOSSARY.md:484` and decision A170 are the lead's (with K-83). Then `cli.rs` can drop `--first-guard-anyway` |
+| NET-24 | A network behind a home device (Road map) cannot reach the internet: the gatekeeper and the address sharing know only the home's own network | Medium | M | firewall, second round (merged `1222865`) | round 6 ([round-6.md](round-6.md)) | NET, round 5; `jobs/gatekeeper/nftables.rs:1272-1275`, `:734`; `jobs/address_sharing/nm_shared.rs:8`; the road map plans the road with no notice; a little easier since ARCH-1: the gatekeeper's adoption and the networks it serves come from one module (b4-arch1); a network behind a home device may go out when the owner made a road to it, and no other source may; a masquerade names its sources; the lab remembers a road a plan makes. The new rules never ran through `nft -c` (no nft on the Mac): the board's to show. A road behind a guest's connection is still dropped, with no word (K-99) |
+| NET-27 | The IPv6 SYN limit is per address, not per /64, so one sender gets a fresh bucket for each address | Low | S | firewall, second round (merged `1222865`) | round 6 ([round-6.md](round-6.md)) | NET, round 5; the gatekeeper's `syn_senders_v6`; IPv6 doors take no senders either (its note) |
+| K-50 | The gatekeeper's reader of its own table takes any `type` line inside a chain for the chain's own: a set written after a chain would be read as one | Low | S | firewall, second round (merged `1222865`) | round 6 ([round-6.md](round-6.md)) | b1-firewall, seen; `jobs/gatekeeper/nftables.rs:567` `chains_in`; latent: every set comes before the first chain today; NET-27 is in the same table |
+| K-78 | The words "a door you opened" are written by the gatekeeper and read by hosting, each with its own copy | Low | S | firewall, second round (merged `1222865`) | round 6 ([round-6.md](round-6.md)) | b4-security needs 1; `jobs/gatekeeper/nftables.rs:1229`, `jobs/hosting/nm_dnsmasq_curl.rs:137`: name it once in `firewall.rs` |
+| NET-30 | Counting IPv6 for each device fills its 1,024 places with temporary addresses and then stops counting | Low | S | firewall, second round (merged `1222865`) | round 6 ([round-6.md](round-6.md)) | NET, round 5; `jobs/usage/nft_counters.rs`: the sets have no timeout; the IPv6 counting sets forget a silent address after a day, and Usage says when a set is full |
+| UI-21 | On the laptop showcase a door, ad block, a backup and the guest network still cannot be finished | Medium | M | machine, second round (merged `3270f8a`) | round 6 ([round-6.md](round-6.md)) | UI, round 5; the rest of UI-4; `packages/router/src/simulated.rs`: the lab does not remember a command's declared output file; features 14.25; it takes `simulated.rs` as a whole, so it goes before ARCH-4; on the laptop showcase a door, ad block, a backup and the guest network can be finished: the lab reads back what a plan writes and runs |
+| ARCH-22 | A program that will not die holds one of the helper's places for ever | Medium | S | machine, second round (merged `3270f8a`) | round 6 ([round-6.md](round-6.md)) | swarm-architect-3 8.1; a fault in today's code: `packages/router/src/linux.rs` `wait_within` waits with no limit after the stop signal, so eight stuck programs stop every look and plan that needs root. Read in the code, not run; a program that will not die gives its helper place back after 2 s |
+| UI-18 | Moving the address pool to its own dnsmasq starts with an empty range, then refuses it | Low | S | machine, second round (merged `3270f8a`) | round 6 ([round-6.md](round-6.md)) | UI; ARCH-1 is merged, so it can go; first of the Lows on the use department's list to 9.5 |
+| BB-17 | The lease field states 0 to 31,536,000 seconds; the job refuses 1 to 119 and anything over 604,800 | Low | S | machine, second round (merged `3270f8a`) | round 6 ([round-6.md](round-6.md)) | BB, round 5; against decision A171: a field states what the job takes |
+| NET-26 | Name records accept a CNAME beside other records of the same name, and MX or SRV that point at an alias | Low | S | machine, second round (merged `3270f8a`) | round 6 ([round-6.md](round-6.md)) | NET, round 5; `jobs/name_lookup/records.rs` `problems`; features 5.15 |
+| K-30 | A port's top speed on a board wick does not know | Low | S | machine, second round (merged `3270f8a`) | round 6 ([round-6.md](round-6.md)) | swarm-board "Not done" |
+| RUN-15 | A gate test that bounds wall time fails on a busy machine: the fastest of five `true` took 81 ms | Low | S | machine and small (merged `3270f8a`, `af9db91`) | round 6 ([round-6.md](round-6.md)) | RUN, round 5; `packages/router/src/linux.rs:493-507`, PC-1's test. Same root: the blocklist's quick-read test took 10.1 s against its 10 s at a load of 130 and failed a gate (b4-st1; `jobs/blocklist/dnsmasq_hosts.rs`), and the guard's old 5 ms test (RS-08, mended). One fix serves all: a test counts work, not time; both tests count work now, not time |
+| K-66 | On a router where wick has written nothing yet, a form saved unchanged still plans a step: name lookup would write its files and restart the home network, health checks would "arm 0 checks"; both are rated high impact | Low | S | machine and health (merged `3270f8a`, `4445ff7`) | round 6 ([round-6.md](round-6.md)) | b2-rest, seen; seen again by the planner on the build of `c74dc8f`; `jobs/name_lookup/`, `jobs/health_checks/`. For NET to rate in round 5 |
+| UI-25 | Admin access says to put `reauth_window_minutes` in `wickd.json`; doing that stops wickd from starting | Medium | S | steady, lifecycle and docs (merged `5a93cf5`, `a31cf96`, `454ab73`, `9bf85c2`) | round 6 ([round-6.md](round-6.md)) | UI, round 5; `jobs/admin_access/mod.rs:685` at `2fe3ce8`: the key lives under `tuning`. ARCH-1 holds the folder, so the sentence goes with it; a refusal that names the right place would be in `server/src/config.rs`, steady's file; the tokens-full sentence writes the key under "tuning", and a test follows the page's own advice; a known tuning key at the top of `wickd.json` no longer stops the start (K-77), so the sentences that name the key bare can be followed; the sentences in steady's, the lifecycle's and lesson 16's files say "tuning" |
+| UI-29 | Making a backup is called "high impact: could cut someone off", so it asks the password again, while its own step says "Nothing anyone uses changes" | Low | S | flow, second round (merged `403b7b2`) | round 6 ([round-6.md](round-6.md)) | UI, round 5; `packages/router/src/jobs/backup/`: how the write is declared; mended by the words, not the rating: a sealed backup stays high impact because it holds every secret, and its step says both halves. The page that asks the password again still gives one reason for every high change (K-95) |
+| K-43 | The DD-WRT importer still leaves out doors for chosen senders and the Wi-Fi's country, which wick has now | Low | S | flow, second round (merged `403b7b2`) | round 6 ([round-6.md](round-6.md)) | b1-firewall and b1-wifi needs; `dropin/dd_wrt.rs:922`, `:624`; features 12.8; the two parts of K-28 that can start. No running or planned lane holds `packages/router/src/dropin/` |
+| K-46 | A bad pasted backup is answered with two problems: what is wrong with it, then "Paste the whole text of the backup to add." | Low | S | flow, second round (merged `403b7b2`) | round 6 ([round-6.md](round-6.md)) | b1-flow, seen; `jobs/backup/mod.rs:605`; seen again by the planner at `8e71689` |
+| F-61 | Bring settings from OpenWrt | T2 | M | flow, second round (merged `403b7b2`) | round 6 ([round-6.md](round-6.md)) | features 12.9; a first reader: `uci export` text into the same import as DD-WRT's (name, time zone, home network, pool, the access point, uplinks, doors). It has no page yet: K-91 |
+| K-85 | A public name's update server, or an update address of the owner's own, may resolve to the router itself or a home device: the provider's token would be sent there | Low | S | shield and links, small (merged `af9db91`, `cb82f2d`) | round 6 ([round-6.md](round-6.md)) | BB, round 5, "known" under SEC-15 (`127.0.0.1.nip.io` is planned); b4-shield, its P-2: the check and the pin SEC-15 gave the blocklist fit this fetch too; `jobs/hosting/` |
+| K-82 | The comment at the head of the hosting way still says only deSEC's file holds a user and token, and shows the old curl command | Low | S | shield and links, small (merged `af9db91`, `cb82f2d`) | round 6 ([round-6.md](round-6.md)) | b4-docs needs 2; `jobs/hosting/nm_dnsmasq_curl.rs:18-22`; the last slip of DOC-32; seen by the planner at `7c66ae7` |
+| SEC-15 | A list of your own may name a site that resolves to the router itself or a home device | Low | S | shield, second round, and small (merged `cdd89bc`, `af9db91`) | round 6 ([round-6.md](round-6.md)) | SEC, round 5; `jobs/blocklist/mod.rs:304-336`; K-51 was the planner's row for it (b1-shield); F-31's check reads the name, not what it resolves to; BB saw the same for a public name's update server (`127.0.0.1.nip.io`): the provider's token would go to the router's own address; the look now resolves each own list's name, refuses one that answers with the router's or a home address, and pins curl to the address it checked. The public name's update server has the same gap (K-85); security saw its first part fixed in the short look. Since then every network on the router's own interfaces counts as near, and a name with no answer is said on the page; what wick cannot know (a NAT in front that sends an address home) is said in both chapters |
+| NET-29 | The join code of a WPA3-only network has no `R:1` | Low | S | wifi, second round (merged `66a000e`) | round 6 ([round-6.md](round-6.md)) | NET, round 5; `jobs/wireless_network/pictures.rs:121-127`; features 4.25 |
+| K-55 | A job's folder reads a file by itself and names the machine: the Wi-Fi's pictures | Low | S | wifi, second round (merged `66a000e`) | round 6 ([round-6.md](round-6.md)) | b1-wifi, seen for the architect; b2-structure, seen; `jobs/wireless_network/pictures.rs:62` (the file) and `:35` (the machine); against the code rule's R6 and its layers. Its two rows in the structure test's list say "none yet": this is their ticket; ARCH-17 is merged: a picture can ask the store for its answers |
+| RUN-14 | Pages grew 12 to 22 % since round 4, and the Wi-Fi page draws a third to two thirds slower | Low | S | wifi, second round (merged `66a000e`) | round 6 ([round-6.md](round-6.md)) | RUN, round 5; `/c/wireless-network`; the pages `html.rs` and `pages.rs` draw |
+| NET-15 | No automatic channel: neither hostapd's own choice at start nor a planned move on a schedule | Medium | S | wifi, second round (merged `66a000e`) | round 6 ([round-6.md](round-6.md)) | NET; same root as F-14. The wifi builder: a choice at start needs the radio's own ability to pick (ACS) read first; a move on a timetable is O19's kind, and its ranking must count a radar channel's wait (600 s under ETSI rules); a channel chosen at start, never a radar channel. Nothing of it ran on a radio: the board's to show |
+| F-14 | The router picks its channel by itself | T1 | S | wifi, second round (merged `66a000e`) | round 6 ([round-6.md](round-6.md)) | features 4.9; same root as NET-15. A choice at start needs no new rule; a move by itself on a schedule waits for O19 |
+| K-54 | On the channel map, two loud names on the same channels are drawn on top of each other | Low | S | wifi, second round (merged `66a000e`) | round 6 ([round-6.md](round-6.md)) | b1-wifi, seen; seen again by the planner at `8e71689`: "Hotel-Staff" and "Hotel-Guest" start 10 px apart; features 4.8 |
+| F-53 | A health check over HTTPS | T3 | S | health, second round (merged `4445ff7`) | round 6 ([round-6.md](round-6.md)) | features 11.31; a web check over HTTPS, asked of curl at the pinned address. It reads the whole page (K-93) |
+| UX-26 | A change waiting for Keep goes out of sight: on a phone and on every job page the banner with the clock scrolls away, and nothing else says a change waits | High | S | the look, second round, part 1 (merged `d13cf98`) | round 6 ([round-6.md](round-6.md)) | UX, round 5; `style.css` (the banners' sticky rule), and where `html.rs` puts the banners |
+| UX-27 | Tables: Devices is 1,063 px in a 762 px card with its actions out of sight; Tabs breaks an address in two; a phone breaks "through" and sets sentences flush right | High | M | the look, second round, part 1 (merged `d13cf98`) | round 6 ([round-6.md](round-6.md)) | UX, round 5; the rest of UX-3; `.table-wrap`, `skins/blue-tabs.css`; K-15 and K-16 are the same tables; Devices is a list of records and fits. A stuck first column is not built: a card is a see-through tint |
+| UX-28 | In Safari's engine nothing folds: folds, help notes and menu sections open in one frame | High | S | the look, second round, part 1 (merged `d13cf98`) | round 6 ([round-6.md](round-6.md)) | UX, round 5; `style.css:126` and the `details` transition; seen in WebKit, not on a phone itself; folds, the rail and help notes move in WebKit's headless build; Safari itself and a phone were not seen |
+| UX-30 | From 720 to 1439 px the bar is two rows (92 px) and the sticky rail sits 14 px under it | Medium | S | the look, second round, part 1 (merged `d13cf98`) | round 6 ([round-6.md](round-6.md)) | UX, round 5; `style.css`, the 720 px block |
+| UX-32 | An open select list is see-through with sharp words behind it, runs 10 px off the bottom of a phone, and has 38 px rows on touch | Medium | S | the look, second round, part 1 (merged `d13cf98`) | round 6 ([round-6.md](round-6.md)) | UX, round 5; `style.css`, the `appearance: base-select` block |
+| UX-33 | On a phone a select with long words is cut mid-letter and loses its chevron | Medium | S | the look, second round, part 1 (merged `d13cf98`) | round 6 ([round-6.md](round-6.md)) | UX, round 5; the rest of UX-21; `style.css` |
+| UX-34 | In the night sheet the chosen theme's name is 3.2 to 1, and the sheet draws the segmented control another way than the form does | Medium | S | the look, second round, part 1 (merged `d13cf98`) | round 6 ([round-6.md](round-6.md)) | UX, round 5; `style.css`, `form.prefs .segmented` |
+| UX-37 | On touch 18 row actions reach 32 px, the pace's segments 34, the file field 36 | Medium | S | the look, second round, part 1 (merged `d13cf98`) | round 6 ([round-6.md](round-6.md)) | UX, round 5; the rest of UX-25; `style.css`, the `pointer: coarse` block |
+| K-15 | A wide table on a phone gives no sign that it scrolls | Low | S | the look, second round, part 1 (merged `d13cf98`) | round 6 ([round-6.md](round-6.md)) | swarm-ux open 11; the critic measured it again; with UX-27 (the critic's known item 11: Devices is 1,033 px in 360) |
+| SEC-16 | The structure test's rule 9 counts only `machine.run(`: a `std::process::Command` in a server file is never measured | Low | S | structure, second round (merged `50110b2`) | round 6 ([round-6.md](round-6.md)) | SEC, round 5; `server/src/structure.rs:1306-1336`; `install.rs:633`, `:641`, `secrets.rs:220`, `load.rs:317`. It changes the rule itself, as K-61 does; on the security department's hygiene list; rule 9 counts every way a program is started, in the server and the router package, outside the files named for it |
+| K-84 | The test that no job imports another stops at a file's first `#[cfg(test)]`: the production code of three jobs below it is never read | Low | S | structure, second round (merged `50110b2`) | round 6 ([round-6.md](round-6.md)) | b4-arch1, seen; `packages/router/src/registry.rs:303`; address pool, uplink and tunnel have a one-line `#[cfg(test)] mod` above their code. `networks.rs` reads past it; the same fault as K-52's; the test reads past a test module to the end of the file. Its twin in the documents test is K-94 |
+| ST-2 | The machine's tables, the twelve most asked: a declaration and a rows function beside each reader | T3 | M | state (merged `202aafd`) | round 6 ([round-6.md](round-6.md)) | swarm-architect-2 1.7; under F-83. It adds lines to seven files of `programs/`; ARCH-1 moves code out of three of them |
+| ST-5 | The disk tables: wickd's own files, and the files the ways declare | T3 | S | state (merged `202aafd`) | round 6 ([round-6.md](round-6.md)) | swarm-architect-2 1.7; under F-83; no file's text is in any answer |
+| ST-6 | The page `/state` and `/state/<table>`, in the menu beside Lifecycle and Concepts | T3 | M | state (merged `202aafd`) | round 6 ([round-6.md](round-6.md)) | swarm-architect-2 1.5 and 1.7; under F-83; P-22: the list asks the machine nothing, a machine table at most its one question. OW-24 says whether personal rows show at once; UX-3 (tables that break words) is merged, in Testing; the state view has its page, `/state` and `/state/<table>`: 31 tables wick keeps or reads (9 in memory, 8 on disk, 14 on the machine), each with what a row is, where it is held, the number that bounds it, and which step writes and reads it. It is in no menu yet (K-106) |
+| K-88 | The load balancing page takes NetworkManager's word for a link that is down, not the kernel's: the next hop's own flags are not read | Low | S | bits (merged `e2acc3a`) | round 6 ([round-6.md](round-6.md)) | b4-roads needs: `programs/ip.rs`, `struct Nexthop` gains `flags` (`linkdown`, `dead`, `onlink`); no lane holds the file |
+| K-89 | The HTB way counts no overhead on an Ethernet line, and none for ATM unless the owner sets it: the gap NET-28 closed for CAKE | Low | S | bits (merged `e2acc3a`) | round 6 ([round-6.md](round-6.md)) | b4-roads, seen: `stab overhead 0 linklayer ethernet`; tc-stab(8) has `mpu` too; `jobs/traffic_shaping/` |
+| K-96 | A road typed without its connection is planned again at every Check: the kernel always names the connection | Low | S | bits (merged `e2acc3a`) | round 6 ([round-6.md](round-6.md)) | b5-machine needs; `jobs/road_map/mod.rs` `Seen::has`: a road typed without `out` is compared as typed now |
+| K-97 | DD-WRT's automatic channel (`wlX_channel=0`) is still imported as "wick has no automatic channel" | Low | S | bits (merged `e2acc3a`) | round 6 ([round-6.md](round-6.md)) | b5-wifi needs 2; a channel DD-WRT or OpenWrt chose itself comes across as chosen at start |
+| UI-17 | A device row has no "skip ad block" or "open a door"; people type hardware addresses by hand | Low | S | health and pages (merged `4445ff7`, `0e054af`) | round 6 ([round-6.md](round-6.md)) | UI; same root as F-82; UI saw it still open in round 5; a device's row can skip the ad block or suggest an open door, and a suggested line can be edited in its row. On the lab the door's plan from Devices is then refused for the laptop's known limit (UI-3, UI-21), so Apply and Keep were not walked: the use department walks it in round 6 |
+| F-82 | From a device's row: let it skip the ad block, or open a door to it | T2 | S | health and pages (merged `4445ff7`, `0e054af`) | round 6 ([round-6.md](round-6.md)) | features 11.15; same root as UI-17; a device's row can skip the ad block or suggest an open door, and a suggested line can be edited in its row. On the lab the door's plan from Devices is then refused for the laptop's known limit (UI-3, UI-21), so Apply and Keep were not walked: the use department walks it in round 6 |
+| UX-29 | The bar cuts the page's title to the brand's width: "Wireless …" from 800 px, nothing from 720 to 799; the rail lights the wrong row on Gatekeeper | Medium | S | the look and pages (merged `d13cf98`, `0e054af`) | round 6 ([round-6.md](round-6.md)) | UX, round 5; the rest of UX-2; `style.css:475-495`, the rail's current row in `html.rs`; the bar keeps its title at every width, and a job's page opened plainly lights the item for the whole job |
+| UX-35 | Pages UX-1 did not name: Status is 15 phone screens, Concepts 46, and a long plan prints one file twice with Apply at the very end | Medium | M | the look and pages (merged `d13cf98`, `0e054af`) | round 6 ([round-6.md](round-6.md)) | UX, round 5; `server/src/concepts.rs`; the Status page's view tree (`pages.rs`, `monitor.rs`: steady's); a plan's steps; Concepts is a shut row a job, a long plan folds its long code, and the Status page went from 16.6 phone screens to 3.8 |
 
 ## Ready
 
-Each needs only a free place. The rows come lane by lane, in the order the next lanes start
-("Lanes and order", "The next lanes"): first what the running builders do next (steady's
-part 2, the pages lane's part 2), then machine, the look, door, firewall, flow, wifi, health,
-and the small ones. Where "Waits for" names a lane, that lane holds the file, and the ticket
-starts when it merges.
+Each needs only a free place. Where "Waits for" names a lane, that lane holds the file and
+the ticket starts when it merges; "the lead's word" means a running lane holds the file and
+the ticket is not on its list. "Lanes and order" says which lane comes when.
 
 | id | Title | Severity or tier | Size | Lane | Waits for | Source |
 |---|---|---|---|---|---|---|
-| K-86 | Nothing on a page says the first guard is held: once the home network exists, the router boots with no guard of wick's until the owner types one command | Medium | S | steady, second round, part 2 | the lead's word: the lane runs, and the ticket is not on its list | b4-install needs 1, which gives the banner's words and the two facts it reads (`boot::first_guard_held`, `boot::guard_on_machine`); install's plan and every boot's journal say it, a page does not. The severity is the planner's |
-| RUN-12 | 256 clients that never read still stop every other client for 25.7 s, and memory in use reaches 384 MB | Medium | M | steady, second round, part 2 | the lead's word: the lane runs, and the ticket is not on its list | RUN, round 5; `server/src/steady.rs`. Measured on `16ff8a0`; BB-14's kept places merged since and may shorten the wait, which RUN must see. The bytes one unsent answer may hold are not bounded |
-| UI-27 | DD-WRT import: Back still empties the pasted text, because the text box is `autocomplete="off"` | Low | S | steady, second round, part 2 | the lead's word: the lane runs, and the ticket is not on its list (`dropin.rs` is its file; part 1 merged without it) | UI, round 5; the rest of UI-12; `server/src/dropin.rs` |
-| BB-7 | A chunked body that declares more than the limit waits 5 s for 408 instead of 413 at once | Low | S | steady, second round, part 2 | the owner's word, or the lead's: refuse a chunked body with 411 (the steady builder's P-2 of round 1) | BB; the chunk's size is read inside actix, so no layer of wick's sees it; `steady.rs` is in no running lane; BB did not see it done in round 5, and BB-13 is on the same path: a chunked body that never ends; not done in part 1: BB-13 was mended without refusing chunked bodies. A chunk's size is read inside actix, before any layer of wickd |
-| O32 | A wickd that hangs is not started again (only one that crashes) | Medium | S | monitor | steady's second round, part 2, which runs (`main.rs`); then a check on the board | architecture O32; features 11.51; the architect's M2; P-20; swarm-web 7; the install lane is in, so the unit's file is free; a changed unit shows as an upgrade on every installed machine (b3-install) |
-| K-23 | A plan's changes are found by their column names; they need a kind of their own | Low | M | pages, second half, part 2 | part 1, then the look's second round (the lead's order: the look first, so ARCH-10 moves settled code) | swarm-ux needs; same root as ARCH-8; the ux builder's P-3: a names-and-values table is known today by its middle column's word; a flag or a node of its own would say it |
-| ARCH-8 | The view tree carries words where the renderer needs types | Low | M | pages, second half, part 2 | part 1, then the look's second round (the lead's order: the look first, so ARCH-10 moves settled code) | ARCH; same root as K-23; the family of RQ-M5 |
-| K-13 | A skin cannot ask for an On and Off pair instead of a checkbox | Low | M | pages, second half, part 2 | part 1, then the look's second round (the lead's order: the look first, so ARCH-10 moves settled code) | swarm-look needs; one method is added to `impl Skin` in `look.rs`, lifecycle's file |
-| ARCH-10 | `html.rs` is five modules in one file, two of them deep and hidden | Low | S | pages, second half, part 2 | part 1, then the look's second round (the lead's order: the look first, so ARCH-10 moves settled code) | ARCH; `html.rs` is under 1,500 lines since the ux lane moved the CSS writers to `core/src/theme.rs`, and its row in the structure test is gone. The five modules are still one file: the ux builder proposes moving the markdown renderer out first (its P-4); it goes last in the lane, and ends the use `html.rs:53` with `look.rs:41` (ARCH-13) |
-| O20 | Buttons that do a thing once: run now, renew, restart | T2 | M | pages, second half, part 2 | lifecycle's ARCH-3 (running) | architecture O20; features 1.15, 14.22 |
-| UI-21 | On the laptop showcase a door, ad block, a backup and the guest network still cannot be finished | Medium | M | machine, second round |  | UI, round 5; the rest of UI-4; `packages/router/src/simulated.rs`: the lab does not remember a command's declared output file; features 14.25; it takes `simulated.rs` as a whole, so it goes before ARCH-4 |
-| ARCH-22 | A program that will not die holds one of the helper's places for ever | Medium | S | machine, second round |  | swarm-architect-3 8.1; a fault in today's code: `packages/router/src/linux.rs` `wait_within` waits with no limit after the stop signal, so eight stuck programs stop every look and plan that needs root. Read in the code, not run |
-| UI-18 | Moving the address pool to its own dnsmasq starts with an empty range, then refuses it | Low | S | machine, second round |  | UI; ARCH-1 is merged, so it can go; first of the Lows on the use department's list to 9.5 |
-| BB-17 | The lease field states 0 to 31,536,000 seconds; the job refuses 1 to 119 and anything over 604,800 | Low | S | machine, second round |  | BB, round 5; against decision A171: a field states what the job takes |
-| NET-26 | Name records accept a CNAME beside other records of the same name, and MX or SRV that point at an alias | Low | S | machine, second round |  | NET, round 5; `jobs/name_lookup/records.rs` `problems`; features 5.15 |
-| K-66 | On a router where wick has written nothing yet, a form saved unchanged still plans a step: name lookup would write its files and restart the home network, health checks would "arm 0 checks"; both are rated high impact | Low | S | machine, second round |  | b2-rest, seen; seen again by the planner on the build of `c74dc8f`; `jobs/name_lookup/`, `jobs/health_checks/`. For NET to rate in round 5 |
-| K-30 | A port's top speed on a board wick does not know | Low | S | machine, second round |  | swarm-board "Not done" |
-| RUN-15 | A gate test that bounds wall time fails on a busy machine: the fastest of five `true` took 81 ms | Low | S | machine, second round (`linux.rs`); the blocklist's test: shield and links, small |  | RUN, round 5; `packages/router/src/linux.rs:493-507`, PC-1's test. Same root: the blocklist's quick-read test took 10.1 s against its 10 s at a load of 130 and failed a gate (b4-st1; `jobs/blocklist/dnsmasq_hosts.rs`), and the guard's old 5 ms test (RS-08, mended). One fix serves all: a test counts work, not time |
-| UX-26 | A change waiting for Keep goes out of sight: on a phone and on every job page the banner with the clock scrolls away, and nothing else says a change waits | High | S | ux, second round | pages, second half, part 1 (it holds `html.rs` and `style.css`) | UX, round 5; `style.css` (the banners' sticky rule), and where `html.rs` puts the banners |
-| UX-27 | Tables: Devices is 1,063 px in a 762 px card with its actions out of sight; Tabs breaks an address in two; a phone breaks "through" and sets sentences flush right | High | M | ux, second round | pages, second half, part 1 (it holds `html.rs` and `style.css`) | UX, round 5; the rest of UX-3; `.table-wrap`, `skins/blue-tabs.css`; K-15 and K-16 are the same tables |
-| UX-28 | In Safari's engine nothing folds: folds, help notes and menu sections open in one frame | High | S | ux, second round | pages, second half, part 1 (it holds `html.rs` and `style.css`) | UX, round 5; `style.css:126` and the `details` transition; seen in WebKit, not on a phone itself |
-| UX-29 | The bar cuts the page's title to the brand's width: "Wireless …" from 800 px, nothing from 720 to 799; the rail lights the wrong row on Gatekeeper | Medium | S | ux, second round | pages, second half, part 1 (it holds `html.rs` and `style.css`) | UX, round 5; the rest of UX-2; `style.css:475-495`, the rail's current row in `html.rs` |
-| UX-30 | From 720 to 1439 px the bar is two rows (92 px) and the sticky rail sits 14 px under it | Medium | S | ux, second round | pages, second half, part 1 (it holds `html.rs` and `style.css`) | UX, round 5; `style.css`, the 720 px block |
-| UX-32 | An open select list is see-through with sharp words behind it, runs 10 px off the bottom of a phone, and has 38 px rows on touch | Medium | S | ux, second round | pages, second half, part 1 (it holds `html.rs` and `style.css`) | UX, round 5; `style.css`, the `appearance: base-select` block |
-| UX-33 | On a phone a select with long words is cut mid-letter and loses its chevron | Medium | S | ux, second round | pages, second half, part 1 (it holds `html.rs` and `style.css`) | UX, round 5; the rest of UX-21; `style.css` |
-| UX-34 | In the night sheet the chosen theme's name is 3.2 to 1, and the sheet draws the segmented control another way than the form does | Medium | S | ux, second round | pages, second half, part 1 (it holds `html.rs` and `style.css`) | UX, round 5; `style.css`, `form.prefs .segmented` |
-| UX-35 | Pages UX-1 did not name: Status is 15 phone screens, Concepts 46, and a long plan prints one file twice with Apply at the very end | Medium | M | ux, second round | pages, second half, part 1 (it holds `html.rs` and `style.css`); the Status page's own tree is in steady's files | UX, round 5; `server/src/concepts.rs`; the Status page's view tree (`pages.rs`, `monitor.rs`: steady's); a plan's steps |
-| UX-36 | Blur where it does no work: the rail and the sheets; with no GPU the page scrolls at 2 to 5 frames a second | Medium | S | ux, second round | pages, second half, part 1 (it holds `html.rs` and `style.css`) | UX, round 5; the rest of UX-6; `style.css` |
-| UX-37 | On touch 18 row actions reach 32 px, the pace's segments 34, the file field 36 | Medium | S | ux, second round | pages, second half, part 1 (it holds `html.rs` and `style.css`) | UX, round 5; the rest of UX-25; `style.css`, the `pointer: coarse` block |
-| UX-38 | Job pages at a desk: the form starts 916 to 1,318 px down on 7 of 8 pages, and two pages are over 4 screens | Medium | M | ux, second round | pages, second half, part 1 (it holds `html.rs` and `style.css`) | UX, round 5; the rest of UX-1; the job page's view tree (`core/src/screen.rs`) and `style.css` from 1024 px |
-| UX-39 | The Keep banner looks like a note: the same amber, the seconds as body text, two banners stuck together, the float shadow at rest | Low | S | ux, second round | pages, second half, part 1 (it holds `html.rs` and `style.css`) | UX, round 5; `style.css`; with UX-26 |
-| UX-40 | Once scrolled, the top 22 px of the window is a band of flat colour that cuts the glow | Low | S | ux, second round | pages, second half, part 1 (it holds `html.rs` and `style.css`) | UX, round 5; `style.css`; after UX-7 |
-| UX-41 | A chip and a fold's row give the pointer no answer; 17 chips make a strip 2,502 px long | Low | S | ux, second round | pages, second half, part 1 (it holds `html.rs` and `style.css`) | UX, round 5; `style.css` |
-| UX-47 | A plan's "What changes" puts the new value 579 px from the name; code wells cut long lines with no sign | Low | S | ux, second round | pages, second half, part 1 (it holds `html.rs` and `style.css`) | UX, round 5; the rest of UX-16; `style.css`, `table.diff` |
-| UX-48 | The calm preferences on the new layers: sheets cut in one frame; a sheet stays 86 % under reduced transparency; bars stay 58 % under forced colours | Low | S | ux, second round | pages, second half, part 1 (it holds `html.rs` and `style.css`) | UX, round 5; `style.css` |
-| UX-49 | The phone's top bar: "Log out" is its largest thing on every screen | Low | S | ux, second round | pages, second half, part 1 (it holds `html.rs` and `style.css`) | UX, round 5; `style.css` |
-| UX-50 | Frosted, not liquid: nothing in the glass changes shape | Low | M | ux, second round | pages, second half, part 1 (it holds `html.rs` and `style.css`) | UX, round 5; `style.css:62`; the critic: the one Low that decides whether the owner's word "liquid" is met |
-| K-14 | The dark-bar skin's grey notes are below AA contrast (3.75 to 3.95 to 1) | Low | S | ux, second round | pages, second half, part 1 (it holds `html.rs` and `style.css`) | swarm-ux needs; the same file as UI-7 |
-| K-15 | A wide table on a phone gives no sign that it scrolls | Low | S | ux, second round | pages, second half, part 1 (it holds `html.rs` and `style.css`) | swarm-ux open 11; the critic measured it again; with UX-27 (the critic's known item 11: Devices is 1,033 px in 360) |
-| K-16 | Column names scroll out of sight on long tables | Low | M | ux, second round | pages, second half, part 1 (it holds `html.rs` and `style.css`) | swarm-ux round 1 open |
-| K-17 | The live graphs page has no top bar and no time axis; the import's form is drawn the same way | Low | M | ux, second round | pages, second half, part 1 (it holds `html.rs` and `style.css`) | swarm-ux open 12; UI "known"; UX-24 holds the rest; UX-46 and UX-43 are the same pages |
-| K-18 | The phone's tab bar: one name takes three lines | Low | S | ux, second round | pages, second half, part 1 (it holds `html.rs` and `style.css`) | swarm-ux open 20; UX-15 holds the rest; UX-31 is its last word |
-| K-19 | The concepts page leaves holes beside a short panel | Low | S | ux, second round | pages, second half, part 1 (it holds `html.rs` and `style.css`) | swarm-ux open |
-| K-24 | The board page's radio table wraps into tall rows on a phone | Low | S | ux, second round | pages, second half, part 1 (it holds `html.rs` and `style.css`) | swarm-board needs |
-| K-36 | Column heads that say the thing twice ("expert term / term", "driver / driver") | Low | S | ux, second round | pages, second half, part 1 (it holds `html.rs` and `style.css`) | the critic's round 1, note 16; still so; the critic, round 5: words other lanes own; it stays open however good the stylesheet is |
-| ARCH-23 | A session is not tied to the address it came from, and browsers do not keep cookies apart by door | Medium | S | door, second round |  | swarm-architect-3 8.1; `server/src/guard.rs` `Session.source` is kept and compared nowhere. Nothing is open today; it must be closed before anything else answers on the router's name (P-42). RC-4 waits for it |
-| RUN-13 | Four minutes of proposals fill the journal for 30 days; after that the monitor's outages and drops are only counted | Medium | S | door, second round |  | RUN, round 5; `packages/router/src/journal.rs:339-361`, `:665-679`; `server/src/health.rs:216-219`. Talk needs a share of its own, or a drop's two lines are door lines |
-| BB-18 | An agent's `true` or `false` is answered "send on or off" for every field, names and numbers too | Low | S | door, second round |  | BB, round 5; `server/src/mcp.rs`, the type check of `changes` in `propose` |
-| K-35 | Plain HTTP on the TLS port gets a TLS alert, not a pointer to https | Low | S | door, second round |  | round-3 black box; seen again by BB |
-| K-45 | Two comments say what the code no longer does: "All six tools" (there are seven), and that a refusal's journal line is dropped when the journal is full (it is a door line now) | Low | S | door, second round |  | swarm-architect-2 8; b1-door needs 9; `mcp.rs:278`, `helper.rs:121` (the shield lane's file). ST-8 adds the eighth tool and rewrites the first; its `mcp.rs` comment is in DOC-25 now |
-| F-65 | More admins; an account that may only look | T3 | M | door, second round |  | features 14.7 |
-| NET-24 | A network behind a home device (Road map) cannot reach the internet: the gatekeeper and the address sharing know only the home's own network | Medium | M | firewall, second round |  | NET, round 5; `jobs/gatekeeper/nftables.rs:1272-1275`, `:734`; `jobs/address_sharing/nm_shared.rs:8`; the road map plans the road with no notice; a little easier since ARCH-1: the gatekeeper's adoption and the networks it serves come from one module (b4-arch1) |
-| NET-27 | The IPv6 SYN limit is per address, not per /64, so one sender gets a fresh bucket for each address | Low | S | firewall, second round |  | NET, round 5; the gatekeeper's `syn_senders_v6`; IPv6 doors take no senders either (its note) |
-| K-50 | The gatekeeper's reader of its own table takes any `type` line inside a chain for the chain's own: a set written after a chain would be read as one | Low | S | firewall, second round |  | b1-firewall, seen; `jobs/gatekeeper/nftables.rs:567` `chains_in`; latent: every set comes before the first chain today; NET-27 is in the same table |
-| K-78 | The words "a door you opened" are written by the gatekeeper and read by hosting, each with its own copy | Low | S | firewall, second round |  | b4-security needs 1; `jobs/gatekeeper/nftables.rs:1229`, `jobs/hosting/nm_dnsmasq_curl.rs:137`: name it once in `firewall.rs` |
-| NET-30 | Counting IPv6 for each device fills its 1,024 places with temporary addresses and then stops counting | Low | S | firewall, second round |  | NET, round 5; `jobs/usage/nft_counters.rs`: the sets have no timeout |
-| UI-29 | Making a backup is called "high impact: could cut someone off", so it asks the password again, while its own step says "Nothing anyone uses changes" | Low | S | flow, second round |  | UI, round 5; `packages/router/src/jobs/backup/`: how the write is declared |
-| NET-25 | The DD-WRT importer still refuses a pool inside DD-WRT's own LAN as "must be inside the home network 10.77.0.1/24" | Low | S | flow, second round |  | NET, round 5; the rest of NET-12; `dropin/dd_wrt.rs`; features 12.8 |
-| K-43 | The DD-WRT importer still leaves out doors for chosen senders and the Wi-Fi's country, which wick has now | Low | S | flow, second round |  | b1-firewall and b1-wifi needs; `dropin/dd_wrt.rs:922`, `:624`; features 12.8; the two parts of K-28 that can start. No running or planned lane holds `packages/router/src/dropin/` |
-| K-46 | A bad pasted backup is answered with two problems: what is wrong with it, then "Paste the whole text of the backup to add." | Low | S | flow, second round |  | b1-flow, seen; `jobs/backup/mod.rs:605`; seen again by the planner at `8e71689` |
-| F-61 | Bring settings from OpenWrt | T2 | M | flow, second round |  | features 12.9 |
-| NET-29 | The join code of a WPA3-only network has no `R:1` | Low | S | wifi, second round |  | NET, round 5; `jobs/wireless_network/pictures.rs:121-127`; features 4.25 |
-| NET-15 | No automatic channel: neither hostapd's own choice at start nor a planned move on a schedule | Medium | S | wifi, second round |  | NET; same root as F-14. The wifi builder: a choice at start needs the radio's own ability to pick (ACS) read first; a move on a timetable is O19's kind, and its ranking must count a radar channel's wait (600 s under ETSI rules) |
-| F-14 | The router picks its channel by itself | T1 | S | wifi, second round |  | features 4.9; same root as NET-15. A choice at start needs no new rule; a move by itself on a schedule waits for O19 |
-| F-15 | An open guest Wi-Fi that is still scrambled (OWE); 802.11r with WPA3 | T3 | M | wifi, second round |  | features 4.31 |
-| F-16 | Read Wi-Fi 7 widths | T3 | S | wifi, second round |  | features 4.16; swarm-board "Not done" |
-| K-54 | On the channel map, two loud names on the same channels are drawn on top of each other | Low | S | wifi, second round |  | b1-wifi, seen; seen again by the planner at `8e71689`: "Hotel-Staff" and "Hotel-Guest" start 10 px apart; features 4.8 |
-| K-55 | A job's folder reads a file by itself and names the machine: the Wi-Fi's pictures | Low | S | wifi, second round |  | b1-wifi, seen for the architect; b2-structure, seen; `jobs/wireless_network/pictures.rs:62` (the file) and `:35` (the machine); against the code rule's R6 and its layers. Its two rows in the structure test's list say "none yet": this is their ticket; ARCH-17 is merged: a picture can ask the store for its answers |
-| RUN-14 | Pages grew 12 to 22 % since round 4, and the Wi-Fi page draws a third to two thirds slower | Low | S | wifi, second round (the channel table drawn once a look); the pages' size: ux, second round |  | RUN, round 5; `/c/wireless-network`; the pages `html.rs` and `pages.rs` draw |
-| UI-17 | A device row has no "skip ad block" or "open a door"; people type hardware addresses by hand | Low | S | health, second round |  | UI; same root as F-82; UI saw it still open in round 5 |
-| F-82 | From a device's row: let it skip the ad block, or open a door to it | T2 | S | health, second round |  | features 11.15; same root as UI-17 |
-| F-53 | A health check over HTTPS | T3 | S | health, second round |  | features 11.31 |
-| K-81 | The engineer's manual still describes one look per job: five places are behind the answers kept once per question | Low | S | docs, third round |  | b4-lifecycle needs 3, which gives each line: `docs/engineering/ownership.md` 74, 99, 359, 402; `working.md` 230 |
-| K-87 | Three places in the documents still name the old way to turn the first guard on | Low | S | docs, third round |  | b4-install needs 2 and 3, word for word: `docs/engineering/working.md:586`, `docs/manual/gatekeeper.md:370-371`; `GLOSSARY.md:484` and decision A170 are the lead's (with K-83). Then `cli.rs` can drop `--first-guard-anyway` |
-| SEC-16 | The structure test's rule 9 counts only `machine.run(`: a `std::process::Command` in a server file is never measured | Low | S | structure, second round |  | SEC, round 5; `server/src/structure.rs:1306-1336`; `install.rs:633`, `:641`, `secrets.rs:220`, `load.rs:317`. It changes the rule itself, as K-61 does; on the security department's hygiene list |
-| K-84 | The test that no job imports another stops at a file's first `#[cfg(test)]`: the production code of three jobs below it is never read | Low | S | structure, second round |  | b4-arch1, seen; `packages/router/src/registry.rs:303`; address pool, uplink and tunnel have a one-line `#[cfg(test)] mod` above their code. `networks.rs` reads past it; the same fault as K-52's |
-| K-82 | The comment at the head of the hosting way still says only deSEC's file holds a user and token, and shows the old curl command | Low | S | shield and links, small |  | b4-docs needs 2; `jobs/hosting/nm_dnsmasq_curl.rs:18-22`; the last slip of DOC-32; seen by the planner at `7c66ae7` |
-| K-85 | A public name's update server, or an update address of the owner's own, may resolve to the router itself or a home device: the provider's token would be sent there | Low | S | shield and links, small |  | BB, round 5, "known" under SEC-15 (`127.0.0.1.nip.io` is planned); b4-shield, its P-2: the check and the pin SEC-15 gave the blocklist fit this fetch too; `jobs/hosting/` |
-| K-88 | The load balancing page takes NetworkManager's word for a link that is down, not the kernel's: the next hop's own flags are not read | Low | S | roads, second round |  | b4-roads needs: `programs/ip.rs`, `struct Nexthop` gains `flags` (`linkdown`, `dead`, `onlink`); no lane holds the file |
-| K-89 | The HTB way counts no overhead on an Ethernet line, and none for ATM unless the owner sets it: the gap NET-28 closed for CAKE | Low | S | roads, second round |  | b4-roads, seen: `stab overhead 0 linklayer ethernet`; tc-stab(8) has `mpu` too; `jobs/traffic_shaping/` |
+| BB-7 | A chunked body that declares more than the limit waits 5 s for 408 instead of 413 at once | Low | S | steady, second round, part 2 | the owner's word, or the lead's: refuse a chunked body with 411 (the steady builder's P-2 of round 1) | BB; the chunk's size is read inside actix, so no layer of wick's sees it; `steady.rs` is in no running lane; BB did not see it done in round 5, and BB-13 is on the same path: a chunked body that never ends; not done in part 1: BB-13 was mended without refusing chunked bodies. A chunk's size is read inside actix, before any layer of wickd; BB, the short look: now that BB-13 is mended it is only about a 5 s wait. The architect's verdict (`5f335ec`): BB-21's rest goes with it |
+| O32 | A wickd that hangs is not started again (only one that crashes) | Medium | S | monitor | a check on the board after it is built | architecture O32; features 11.51; the architect's M2; P-20; swarm-web 7; the install lane is in, so the unit's file is free; a changed unit shows as an upgrade on every installed machine (b3-install); `main.rs` is free since steady's part 2 merged |
+| K-23 | A plan's changes are found by their column names; they need a kind of their own | Low | M | pages, second half, part 2, to its end | the pages builder's small follow-up, and the look's part 2 (the same files); ARCH-10 last | swarm-ux needs; same root as ARCH-8; the ux builder's P-3: a names-and-values table is known today by its middle column's word; a flag or a node of its own would say it |
+| ARCH-8 | The view tree carries words where the renderer needs types | Low | M | pages, second half, part 2, to its end | the pages builder's small follow-up, and the look's part 2 (the same files); ARCH-10 last | ARCH; same root as K-23; the family of RQ-M5 |
+| K-13 | A skin cannot ask for an On and Off pair instead of a checkbox | Low | M | pages, second half, part 2, to its end | the pages builder's small follow-up, and the look's part 2 (the same files); ARCH-10 last | swarm-look needs; one method is added to `impl Skin` in `look.rs`, lifecycle's file |
+| ARCH-10 | `html.rs` is five modules in one file, two of them deep and hidden | Low | S | pages, second half, part 2, to its end | the pages builder's small follow-up, and the look's part 2 (the same files); ARCH-10 last | ARCH; `html.rs` is under 1,500 lines since the ux lane moved the CSS writers to `core/src/theme.rs`, and its row in the structure test is gone. The five modules are still one file: the ux builder proposes moving the markdown renderer out first (its P-4); it goes last in the lane, and ends the use `html.rs:53` with `look.rs:41` (ARCH-13) |
+| O20 | Buttons that do a thing once: run now, renew, restart | T2 | M | pages, second half, part 2, to its end |  | architecture O20; features 1.15, 14.22 |
 | UX-42 | Type: a card's first paragraph is still the grey footnote; 9 and 10 px words in a picture; "Wi-" and "Fi" on two lines | Low | M | the jobs' sweep; the type sizes: ux, second round | ARCH-4 (the sweep follows it in the jobs' folders) | UX, round 5; the rest of UX-8; the jobs' `Node::muted` first lines are the jobs' own words (b1-ux needs 7); K-74 was the planner's row for it |
-| ARCH-19 | Eight bounds on what wickd keeps are constants, and the password check's cost has no name | Low | S | scenarios |  | ARCH; the architect's MS-3; P-27. The two the profile sets become parameters now; naming every table's cap goes with ST-4; the password check's two numbers are MS-5 |
-| ARCH-15 | Eleven functions over 100 lines, four files over 1,500, nine functions nested deeper than six levels | Low | M | whoever next touches each file |  | ARCH; the architect's CR-6. As the structure test lists them at `c81df48`: 14 functions, 4 files (the largest 2,055 lines) and 9 nestings, each a row with this ticket; each mend deletes its row. ARCH-10 is `html.rs`'s; K-41 mends the deepest |
+| ARCH-19 | Eight bounds on what wickd keeps are constants, and the password check's cost has no name | Low | S | scenarios |  | ARCH; the architect's MS-3; P-27. The two the profile sets become parameters now; naming every table's cap goes with ST-4; the password check's two numbers are MS-5; steady's part 2 is merged: `config.rs` is free |
+| ARCH-15 | Eleven functions over 100 lines, four files over 1,500, nine functions nested deeper than six levels | Low | M | whoever next touches each file |  | ARCH; the architect's CR-6. As the structure test lists them at `c81df48`: 14 functions, 4 files (the largest 2,055 lines) and 9 nestings, each a row with this ticket; each mend deletes its row. ARCH-10 is `html.rs`'s; K-41 mends the deepest; wave 5's builders name three more files near their limit: `journal.rs` (1,100 lines, three ideas), `install.rs` (1,440 with its tests), `jobs/gatekeeper/mod.rs` (at its listed 1,763) |
 | ARCH-24 | `RestrictNamespaces=yes` may do nothing on the board, by systemd's own manual | Low | S | install, third round | its first step is a check on the board (with the owner, OW-7); then the units say what is and is not held | swarm-architect-3 8.1; `server/systemd/wickd.service`, `wick-helper.service`: arm and arm64 are not among the architectures the manual lists |
-| K-79 | A timetable line approved for the public name's update before K-69 no longer fits the command and must be approved again, and nothing tells the owner | Low | S | the lead (the upgrade's note); the page's words: lifecycle, with ARCH-12 |  | b4-security needs 2; K-69 added two words to the curl command. Not seen on the running program: what the Schedules page says of such a line is to be checked |
+| K-79 | A timetable line approved for the public name's update before K-69 no longer fits the command and must be approved again, and nothing tells the owner | Low | S | the lead (the upgrade's note); the page's words: lifecycle, with ARCH-12 |  | b4-security needs 2; K-69 added two words to the curl command. Not seen on the running program: what the Schedules page says of such a line is to be checked; b5-small needs 4: K-85 added a pin to the same command, so the same holds again |
 | K-83 | Six places in the lead's documents are behind the merges: the agent tools in `architecture.md`, its A33, one cell of `parity.md`, one row of `GLOSSARY.md` | Low | S | the lead |  | b4-docs needs 3 and 4, word for word: `architecture.md:313`, the tools' table, `:335-336` (DOC-25), `docs/parity.md:1583` (DOC-24); b4-arch1 needs: A33 names `programs::hostapd::GUEST_BRIDGE`, which is `networks::GUEST` now; b4-install needs 3: `GLOSSARY.md:484` still says `--first-guard-anyway` (decision A185 has amended A170 since) |
 | K-62 | `architecture.md` says the types a way declares live in `core/src/reach.rs`; they are in `core/src/declare.rs` now | Low | S | the lead |  | b2-structure needs; decisions A16 and A17, and the sketch at line 59; the file is the lead's |
+| K-72 | A timetable's approval binds a written file by its whole text, so a request cannot carry an address that changes: no `{ipv4}` or `{ipv6}` in an update address, no IPv6 record at DuckDNS, no Cloudflare | Low | M | lifecycle, third round | the security department's view: it loosens what an approval binds (b4-lifecycle, "K-72, for the security department") | b3-links, its P-2: an approval that binds a file by its shape, with named places; F-93 waits for it; not done in part 2: left out on purpose until security has read the builder's note |
+| K-35 | Plain HTTP on the TLS port gets a TLS alert, not a pointer to https | Low | M | steady, third round |  | round-3 black box; seen again by BB; not done by the door lane (b5-door, "K-35: why it is not done"). The architect's verdict: its own ticket, of size M: one look at the first byte before TLS, with `web_server` rebuilt from the framework's parts and the soak as proof |
+| F-15 | An open guest Wi-Fi that is still scrambled (OWE); 802.11r with WPA3 | T3 | M | wifi, third round |  | features 4.31; not done in the second round: the brief put them last |
+| F-16 | Read Wi-Fi 7 widths | T3 | S | wifi, third round |  | features 4.16; swarm-board "Not done"; not done in the second round: the brief put them last |
+| K-107 | A page can link only to a job: the state list's links are drawn as Markdown because no action names a server path | Low | S | core: no lane holds it |  | b5-state needs 4; `core/src/action.rs`: an action for a server path, or one for a state table |
+| ARCH-6 | Four ways to fill another job's form, each with its own types | Medium | M | networks | the pages lane's part 2 (`pages.rs`); ARCH-4 if it runs first (the same jobs' tests) | ARCH; it goes before F-7; ARCH-1 is merged. It is what F-7's recipes, and with them the High UI-3, wait for beside the owner's OW-19; steady's part 2 and the flow round are merged, so its files are free but `pages.rs`. K-92 is a case of what it would mend: one handover across two jobs |
+| K-90 | The count of programs that will not end is of all programs together, not the asking way's own: one stuck kind of question can stop every other | Low | S | machine, third round |  | the architect, at `5f335ec`, "where the code contradicts": decision A196 against `packages/router/src/linux.rs`; to mend before any job asks a drive (the store) |
+| K-91 | The OpenWrt reader has no page: `/import/openwrt` and an agent tool beside `import_dd_wrt` | T2 | M | steady, third round |  | b5-flow needs 2; F-61's second half; `server/src/dropin.rs` takes DD-WRT's own type today; features 12.9 |
+| K-93 | On an Ethernet-framed device HTB's overhead of 38 counts 14 bytes more than the line: the kernel has already counted the frame's header there | Low | S | roads, third round |  | b5-bits, for networking to check: the manual says so; make the number exact for each device. K-89 gave HTB the line type's usual overhead |
+| ARCH-27 | An HTTPS check reads the whole page on every round, and the time it reports is the page's | Medium | S | health, third round |  | ARCH (`issues/ARCH.md`); b5-health, seen: `--max-filesize` from a named parameter, and the time read to the first byte. `jobs/health_checks/native.rs`. Decision A166's amendment says "not built" until then |
+| K-108 | The gatekeeper's downloaded lists are still fetched by name, not from an address checked and pinned as every other fetch root makes is | Medium | S | shield and links, third round | ARCH-4 (it holds the jobs' tests): the small security lane's next job after it | the architect, at `5f335ec`, "where the code contradicts": decision A200 against the gatekeeper's lists (A88). The severity is the architect's: for security |
+| K-94 | The documents test cuts a file at its first `#[cfg(test)]` in two places: a quoted block or a named number below a one-line test module is not seen | Low | S | docs, fourth round |  | b5-structure needs; `packages/router/tests/every_concept_is_explained.rs` near lines 456 and 1212; K-84's twin. Three test files each read "the code outside tests" their own way (with `networks.rs`): one reader for all would close the family |
+| K-95 | The page that asks the password again gives one reason for every high change ("could cut someone off"), also for a backup that cuts nobody off | Low | S | steady, third round |  | b5-flow needs 3 and its P-2: name the step's own high change (`core/src/declare.rs` `Impact::says`, `server/src/pages.rs:1244`); the rest of UI-29. Decision A199 has the rule and is written as not built: the card "Is it you?" and both approval sentences still give the general reason |
+| K-99 | A road behind a guest's or an owner's own zone connection is still dropped as spoofed, and no notice says so | Low | S | firewall, third round |  | b5-firewall, seen; deliberate for guests; only the home zone's connections get networks behind them (NET-24) |
+| K-100 | A suggested line carries one value: "Skip ad block" from a device's row still needs the name server typed on first use | Low | S | pages, second half, part 2, to its end |  | b5-health, seen; `Action::Suggest` in `core/src/action.rs` takes one line |
+| K-101 | The old flag `--first-guard-anyway` is still taken: no page gives it any more | Low | S | install, third round |  | b5-docs needs 3; `server/src/cli.rs:359-370`; a test keeps the pages free of it |
+| K-102 | Four places in the documents are behind wave 5: a masked unit at install, the study's line on a program that will not die, the laptop's four tasks, and the glossary's "talk, door, change" | Low | S | docs, fourth round |  | the architect, at `5f335ec`: the glossary row still says talk is only counted, and it has a share of its own since RUN-13; b5-small needs 2 and 3 (`README.md:173-176`, `docs/engineering/working.md` section 11, word for word); b5-machine needs (`docs/research/hosting.md:240`, README "Try it on a laptop") |
+| K-103 | The reserved test ranges count as "on the internet" for every fetch wick makes (192.0.2/24, 198.51.100/24, 203.0.113/24, 198.18/15) | Low | S | shield and links, third round |  | SEC, the short look, "what no ticket covers"; b5-small, seen: one rule now lives in `fetch_pin` |
+| K-104 | The home network plans again when a form with an added network is sent a second time | Low | S | machine, third round | to be seen again first: the builder saw it once and did not chase it | b5-machine, seen, while walking the guest network on the lab |
 
 ## Backlog
 
 | id | Title | Severity or tier | Size | Lane | Waits for | Source |
 |---|---|---|---|---|---|---|
-| ARCH-4 | The board in a test has no module: one helper copied 33 times, 46 hand-made boards | Medium | L | second of three | every second round that works in a job's folder (it sweeps every way's tests; roads is merged); UI-21, which takes `simulated.rs` whole | ARCH; ARCH-1 is merged. It takes ARCH-1's left-over check with it: a board with three networks |
-| ARCH-2 | The monitor is eight files in three crates, put in order by the server's tick | Medium | M | third of three | ARCH-4; ARCH-13 with ARCH-9 (steady's part 2) | ARCH; the architect's M0; P-15 |
+| ARCH-2 | The monitor is eight files in three crates, put in order by the server's tick | Medium | M | third of three | ARCH-4; the last of ARCH-13 (two lines in other lanes' files) | ARCH; the architect's M0; P-15 |
 | F-67 | Two more kinds of network: things (home reaches it) and local (no internet) | T2 | M | networks | ARCH-1 | features 3.18, 3.28; the architect's N2; P-3, P-4 |
 | F-6 | More Wi-Fi names, each in its own network | T2 | M | networks | ARCH-1 | features 3.6, 4.18; the architect's N3; P-5; the second designs: a radio is a row too, so a name is given to a network on a radio (NET-16) |
 | F-3 | A plain cable port into a network; a card for each network | T2 | M | networks | ARCH-1 | features 2.3, 3.8; the architect's N4 |
 | F-8 | A speed limit for a whole network | T2 | S | networks | ARCH-1 | features 3.14; the architect's N10 |
-| ARCH-6 | Four ways to fill another job's form, each with its own types | Medium | M | networks | steady's second round, both parts (`pages.rs` and `server/src/dropin.rs` are its files, and ARCH-13 splits the first); it also changes `packages/router/src/dropin/` and `jobs/backup/`, the flow round's folders | ARCH; it goes before F-7; ARCH-1 is merged. It is what F-7's recipes, and with them the High UI-3, wait for beside the owner's OW-19 |
 | F-7 | Recipes: add a network in one go, and a guided path for a task that takes several plans | T2 | L | networks | ARCH-6, OW-19; its "add a network" recipe also F-67, F-6, F-3 | features 3.10; the architect's N5; P-7. The second designs move it up: its first recipes are the guest network and opening a door (UI-3), which need no new kind of network. A recipe keeps the owner's answers, not plans, and proposes each step when its turn comes |
 | UI-3 | Opening one port takes six plans on the out-of-box router; a guest network four pages; no guided path | High | M | networks | F-7 | UI; same root as F-7 (the recipes) and NW3-01 (why a door takes six plans); not fixed, as UI saw again in round 5: the door is still refused twice and the walk is still 6 plans |
 | F-68 | A pool of its own on every network: its range and lease | T2 | M | networks | ARCH-1, O25 | features 3.3; the architect's N6; P-6 |
@@ -470,7 +451,7 @@ starts when it merges.
 | F-27 | Tailscale: share home with it, as a recipe (the offer, the gatekeeper's switch, a name lookup line) | T2 | M | anywhere network | F-7, F-26; F-69 for a network in shared mode | features 7.25; the architect's T6 |
 | F-30 | Tailscale: install it from the Software page | T2 | S | links | ARCH-5 | features 7.22 |
 | F-93 | A public name kept at Cloudflare | T3 | M | links, second round | K-72: an address can be written into a request only once an approval binds a file by its shape | b3-links, its P-3; features 5.18. Its API needs the record's id from one request and the address written into a second |
-| NET-22 | The public name follows the home's address only on a timetable: no update when the address changes | Medium | M | links, second round | O19 (it is a change wick makes by itself); ARCH-12, one home for the standing approvals | NET, round 5; `jobs/hosting/mod.rs:25-30`; features 5.18 |
+| NET-22 | The public name follows the home's address only on a timetable: no update when the address changes | Medium | M | links, second round | the owner's O19 (it is a change wick makes by itself); ARCH-12 is merged | NET, round 5; `jobs/hosting/mod.rs:25-30`; features 5.18 |
 | F-23 | WireGuard: when each end last spoke, and its bytes | T2 | S | tunnel | ARCH-5 (it moves the folder); PC-2's netlink read, or `wg` | features 7.6 |
 | F-24 | WireGuard: bring in a provider's file; more than one tunnel | T2 | M | tunnel | ARCH-5 | features 7.7, 7.8 |
 | F-66 | An OpenVPN client | T2 | M | tunnel | OW-12 | features 7.10 |
@@ -486,7 +467,7 @@ starts when it merges.
 | F-40 | Wi-Fi bridge links (WDS, client bridge) on radios that can | T2 | M | relay | a board whose radio lists 4-address mode; OW-13 | features 9.3, 9.4; drop-in 8.1 #3 |
 | F-41 | Mesh, and more access points set up from one place | T3 | L | relay | a board whose radio lists mesh point; OW-13 | features 9.5, 9.6 |
 | F-43 | IPv6 passed down when the provider gives one small block | T3 | M | relay | O23 | features 9.18 |
-| O7 | wick's journal lines also go to the system log, so a log server carries them off the router | T3 | S | monitor | steady's second round, part 2 (`main.rs`); RUN-1 and RUN-2 seen mended, or a second writer doubles a leak | architecture O7 (rest); features 11.52; the architect's M7; P-19 |
+| O7 | wick's journal lines also go to the system log, so a log server carries them off the router | T3 | S | monitor | RUN-1 and RUN-2 were seen mended in round 5: it can start | architecture O7 (rest); features 11.52; the architect's M7; P-19; `main.rs` is free |
 | F-51 | The numbers door: a page of numbers for monitoring tools; which jobs are read on a timer | T3 | M | monitor | ARCH-2; BB-H1 and RUN-3 seen mended in round 5 (both in Testing) | features 11.23, 11.27, 11.46; the architect's M1; P-15 |
 | F-78 | Limits: a number may have a line it should not pass | T2 | M | monitor | ARCH-2 | features 11.37; the architect's M3; P-16; NET-3 went first (merged): a limit on speed alone misses a link that loses packets. Slow and lossy are two rules of one shape (a number, a window, a limit), so they can be rows like `WATCHED` (b2-health) |
 | F-46 | News told: a message when something is wrong, to a place the owner armed | T1 | L | monitor | ARCH-2, F-78, ARCH-3, OW-18 | features 11.35, 8.25; the architect's M4; P-17; its rating is reviewed by the security department before it merges (SEC-1's lesson) |
@@ -580,13 +561,8 @@ starts when it merges.
 | O1 | Who owns the radios on the board, settled job by job | T3 | S |  | O14 | architecture O1 |
 | O10 | Agent tokens that run out | T3 | S | door, later | O22 (a clock the board can trust) | architecture O10 (rest); features 14.12 |
 | F-83 | The state view: every table wick keeps in memory, on disk or reads from the machine, what each row means, and which step of the lifecycle reads and writes it (a page, an API, an MCP read) | T3 | L | state | its stories: ST-1 to ST-9; ARCH-17 for a row per question | the owner's bar; features 11.53; swarm-architect-2 1 |
-| ST-2 | The machine's tables, the twelve most asked: a declaration and a rows function beside each reader | T3 | M | state | ST-1 | swarm-architect-2 1.7; under F-83. It adds lines to seven files of `programs/`; ARCH-1 moves code out of three of them |
 | ST-3 | The other twelve machine tables | T3 | S | state | ST-2 | swarm-architect-2 1.7; under F-83 |
-| ST-5 | The disk tables: wickd's own files, and the files the ways declare | T3 | S | state | ST-4 | swarm-architect-2 1.7; under F-83; no file's text is in any answer |
-| ST-6 | The page `/state` and `/state/<table>`, in the menu beside Lifecycle and Concepts | T3 | M | state | ST-2, ST-4, ST-5 | swarm-architect-2 1.5 and 1.7; under F-83; P-22: the list asks the machine nothing, a machine table at most its one question. OW-24 says whether personal rows show at once; UX-3 (tables that break words) is merged, in Testing |
-| ST-7 | `GET /api/state` and `/api/state/<table>` | T3 | S | state | ST-6 | swarm-architect-2 1.7; under F-83; the send limit it waited for is merged (RUN-3, in Testing) |
 | ST-8 | The agent tool `state`, the eighth, with scope `read` | T3 | S | state | ST-6; OW-23 | swarm-architect-2 1.5 and 1.7; under F-83; nothing secret, no personal row, no other asker's plan, no journal line |
-| ST-9 | The ties: a job page's own state, each stage's state on `/lifecycle`, and `docs/state.md` made from the code | T3 | S | state | ST-6 | swarm-architect-2 1.6 and 1.7; under F-83 |
 | F-84 | Two memory scenarios: a small router within the 20 MB budget, and a machine with about 1 GB that is fast | T1 | L | scenarios | its stories: MS-1 and MS-4 to MS-8, with ARCH-16 and ARCH-19; the owner's Q1, Q3, Q5 and Q7 for four of them | the owner's bar; features 12.27, 12.28; swarm-architect-2 2; RUN-4, RUN-5 and O31 are its first numbers |
 | MS-1 | The switch: `profile` in `wickd.json` (`small` or `roomy`), the one table of roomy values, and where each value in use came from | T1 | M | scenarios | Q1 | swarm-architect-2 2.2 and 2.9; under F-84; P-25; one line in `main.rs` |
 | MS-4 | The rows of the roomy table, switched on one by one: plans, connections, the journal, names, answers; then the small defaults that change | T1 | S | scenarios | MS-1; ARCH-17 for the answers row; Q7 for the backups row | swarm-architect-2 2.3 and 2.9; under F-84; P-26. The mends its other rows waited for are merged, in Testing (RQ-H4, RUN-3, RUN-1, S-1). The numbers are the study's until the owner curates them (Q2, Q4, Q6, Q8, Q9) |
@@ -595,7 +571,7 @@ starts when it merges.
 | MS-8 | The installer writes the first profile and says why; the System page shows the machine's memory beside the profile in use | T1 | S | install | MS-1 (F-55 is merged) | swarm-architect-2 2.9; under F-84 |
 | ARCH-16 | A job's parameters are drawn, taken and checked by hand in 25 jobs; a way's are done by the concept | Low | M | the jobs' sweep | the window in which ARCH-1 and ARCH-4 hold the jobs' folders | ARCH; the architect's MS-2; P-30: it is also where the profile reaches a job's caps |
 | F-85 | The code rule: each concept related to the lifecycle, and "no spaghetti" measured in the gate | T3 | L | structure, then the sweeps | its stories: CR-1 and CR-2 are merged (in Testing), and ARCH-14 with them; ARCH-13, ARCH-15 and ARCH-18 are left; K-61 is proposed | the owner's bar; swarm-architect-2 3; the limits are the owner's to move (OW-25) |
-| K-61 | The structure test lets a known number that fell grow back to its listed value: a fourth way to fail ("FELL: write the new number") would hold it | T3 | S | structure, second round | the architect's word: it costs a row edit each time a long function shrinks | b2-structure, seen; a proposed story under F-85 |
+| K-61 | The structure test lets a known number that fell grow back to its listed value: a fourth way to fail ("FELL: write the new number") would hold it | T3 | S | structure, second round | the architect's word | b2-structure, seen; a proposed story under F-85 |
 | K-48 | Which jobs show who is at home is a list in the registry, not a fact each job declares | Low | M | the jobs' sweep | the window in which ARCH-1 and ARCH-4 hold the jobs' folders | b1-door, seen; `registry::SHOWS_PEOPLE`; 17 files' declarations change |
 | RS-02 | The `unwrap` ban reaches tests, so some tests can pass without testing | Medium | M | standards 1 | the feature waves | research-standards |
 | RS-07 | A thin lint table and gate | Low | S | standards 1 | the feature waves | research-standards |
@@ -617,6 +593,8 @@ starts when it merges.
 | K-57 | No rule or test says in which order wickd's locks may be taken: eight on `Wick`, eight more in the guard | Low | M | steady, second round | the architect to measure it first; then with ARCH-13, which moves `Wick` | swarm-architect-2 3.6, "what no ticket covers yet"; RQ-H2 and K-41 are cases of slow work under one lock; no case of two locks taken in the wrong order has been shown |
 | BB-19 | A field's `kind` is a string for some kinds and a one-key object for others | Low | S | door, second round | the design for BB-L3: it changes what an agent reads | BB, round 5; the rest of BB-L5; `/api/jobs/{id}` and the agent tool `look`; the type is in `core/src/field.rs` |
 | NET-21 | HTTPS (type 65) and other questions for a name blocked by the hosts file go upstream | Medium | M | shield, third round | the board first: `dig HTTPS` for a blocked name, by the shield builder's five steps (b4-shield). If dnsmasq forwards it, the builder's P-3: a switch that names its cost | NET, round 5; round 4's "could not test", answered from the manual and the code; `jobs/blocklist/dnsmasq_hosts.rs`. The board confirms (`dig HTTPS`); not done: the ticket's own fix would block every name under each of 150,000 exact names, and the manual does not say what dnsmasq answers |
+| F-65 | More admins; an account that may only look | T3 | M | door, third round | the owner (OW-28); the design is written (`docs/manual/admin-access.md`, "More than one admin") | features 14.7; not done by the door lane: its P-3 leaves the choice to the owner |
+| ARCH-28 | An import that moves the home network to other addresses cannot be finished while the pool holds a fixed address | Medium | M | flow, third round | ARCH-6: the import's order learns "before" as well as "after", on its shape | ARCH (`issues/ARCH.md`); b5-flow, seen: on the lab the Home network plan and the pool's each wait for the other. For the use department: the laptop's showcase always stops there; a router fresh from install does not. Decision A198's last sentence goes when it is built |
 
 ## Done
 
@@ -787,6 +765,20 @@ starts when it merges.
 | RQ-L4 | With the journal full, proposal lines are still written past its limit (Low); seen fixed by RUN in round 5 | `c6490d8` |
 | PC-1 | Every program wick starts is waited on for 10 ms too long (Medium); seen fixed by RUN in round 5 (its own gate test is RUN-15) | `dbd967d` |
 | S-1 | Block lists by reference: no list text in wickd's memory, a look or a plan (High); seen fixed by RUN in round 5 | `8e71689` |
+| SEC-9 | Root's `curl` reads its options from a file wickd controls, unchecked: a compromised wickd gets root's writes and reads past every content check (High); seen fixed by SEC in the short look after round 5 (end to end only on the board) | `a241d6c` |
+| SEC-10 | An agent that may apply can still turn the phishing or malware list off with no approval from the owner (Medium); seen fixed by SEC in the short look after round 5 | `cdd89bc` |
+| SEC-11 | The public name's update writes its answer into a folder the helper's sandbox keeps read-only: on the board the update should fail (Medium); seen fixed by SEC in the short look after round 5 (in the code; the board must show the update) | `a241d6c` |
+| SEC-12 | `wickd install` runs its root programs by bare name, through the `PATH` and environment it was started with (Low); seen fixed by SEC in the short look after round 5 | `a241d6c` |
+| SEC-13 | `wickd install` writes through a link planted beside the target, and gives the linked file the program's mode (Low); seen fixed by SEC in the short look after round 5 | `a241d6c` |
+| SEC-14 | A second `wickd install --apply` overwrites a unit or guard file the owner changed, with no copy and no word that it differs (Low); seen fixed by SEC in the short look after round 5 | `a241d6c` |
+| K-38 | A bug inside the auto check would leave it marked as running for good: nothing gives the turn back (Low); seen fixed by SEC in the short look after round 5 | `5a93cf5` |
+| K-76 | A held first guard does not stay held across a reboot: install holds the guard on a machine with no home bridge, and the boot stage loads it all the same once a password is set (High); seen fixed by SEC in the short look after round 5 (the helper cannot reach the guard's two starters) | `2cfa9e2` |
+| K-69 | A public name's update that the provider refuses with a status alone (401, 429) is tried again at every run: the status is not kept (Low); seen fixed by SEC in the short look after round 5 (security: a provider can only make wick stop or wait its own updates) | `a241d6c` |
+| K-27 | A full DD-WRT settings file can pass the 64 KiB request limit (a 200 KB file got 413) (Low); seen fixed by SEC and BB in the short look after round 5 (a file of exactly 1 MiB is taken, one byte more is 413) | `c6490d8`, `521ce78`, `2fe3ce8` |
+| K-58 | No token can be given the owner's word to see who is at home: the make-token form has no box for it, and `wickd token` has no `--people` (Medium); seen fixed by SEC and BB in the short look after round 5 (a token made with `--people` reads Devices and Usage, and each read is journaled) | `2fe3ce8` |
+| BB-13 | A request whose chunked body never ends is answered, and then its connection is kept for good: eight of them hang the pages for everyone (High); seen fixed by BB in the short look after round 5 | `5a93cf5` |
+| BB-14 | A client that never reads and reopens each time it is cut keeps other addresses out most of the time (Medium); seen fixed by BB in the short look after round 5 (its own case; whether an address that holds one connection can starve one that holds none needs three addresses: K-40's test has them) | `5a93cf5` |
+| BB-15 | Six refusals still come as plain text, an empty body or 200 (Low); seen fixed by BB in the short look after round 5 (in part: what is left is BB-21) | `5a93cf5` |
 
 ## Won't do
 
@@ -797,6 +789,7 @@ Decided against, with the reason. Do not file these again; argue with the reason
 | F-42 | Wake packets passed on from another network | the router's own page already wakes a device on whichever network it is on, so nothing needs passing on (swarm-architect 3.1) |
 | BB3-01 | `Host: localhost:<port>` is accepted | only on a loopback listener from a loopback peer; pinned by a test in round 3 |
 | BB3-02 | The pause after wrong passwords from one address holds out an owner who shares that address | by decision A110: it is temporary and counted before hashing, and the owner can log in from another address. BB-2, the global bucket, is a different thing and is open |
+| UX-38 | Job pages at a desk: the form starts 916 to 1,318 px down on 7 of 8 pages (Medium, the critic's round 5) | The lead's decision: the state comes first and the form is one tap away, by UX-1's own order. On Devices the state is the list itself, so no rule puts every form within 900 px without moving it above what the page is for (b5-look, its P-4). The critic may open it again with a measure of the task |
 
 [features.md](features.md) carries each of these rows, and the seven rows still marked †
 (decided against earlier, and asked about again in OW-12 and OW-13). Five rows left this table
@@ -836,8 +829,7 @@ same file. The shared files take **added lines only**: `registry.rs`, `jobs/mod.
 is one of them too, except while the machine lane holds it wholly.
 
 **How many side by side.** Six by rule. While Highs were open the lead ran nine in wave 1.
-Three run now, and three places are free: "The next lanes" says who takes them, and who
-follows as places free.
+Four run now, and the architect numbers the decisions: "The next lanes" says who follows.
 
 The order: what is Critical or High first; then what the owner named; then the standards pass,
 with renames last because they touch every file.
@@ -894,7 +886,7 @@ build round 5 tests: 2,017 tests, 8,301,344 bytes (69 % of the budget). The join
 gate, on its branch with everything merged in: 2,026 tests, 8,305,496 bytes; the lead's gate
 at `2fe3ce8` was running when this page was written.
 
-### Wave 4: nine lanes merged, three running
+### Wave 4: all merged
 
 The cut of 2026-12-01 gave nine lanes their files. Six have merged whole, and steady's and
 the lifecycle's first parts; install's second round was added, and merged too. Their records are `docs/judging/b4-<lane>.md`.
@@ -912,67 +904,82 @@ the lifecycle's first parts; install's second round was added, and merged too. T
 | install, second round | `2cfa9e2` | K-76 (a High: a held first guard stays held across a reboot, and one command each way switches it); F-87 (`wickd uninstall`); K-67's rest | nothing on a page says a guard is held (K-86); three places in the documents and the glossary name the old flag (K-87, K-83). Nothing ran on Linux |
 | roads | `8400749` | ARCH-18's other two pairs and the three uplink ways' order; NET-20; NET-28 | nine lines a file of the fourth pair; the kernel's own word for a link that is down (K-88); the HTB way's overhead (K-89). NET-20 must be shown on the board |
 
-**Three lanes run.** The lead's brief to each holds; the board's Doing column has their rows.
+Wave 4's last three merged after that: the lifecycle's part 2 (`a31cf96`), the pages lane's
+part 1 (`e86d931`) and steady's part 2 in four stops (`454ab73`, `55e2cba`, `f6cc787`,
+`58a95d8`). Their rows are in the next table.
 
-| Lane | Branch | Tickets, in order | Files |
+### Wave 5: sixteen merges, four lanes running
+
+The second cut gave each next lane its files. All of them are merged; their records are
+`docs/judging/b5-<lane>.md` (and `b4-lifecycle.md`, `b4-pages.md`, `b4-steady.md` for the three above).
+
+| Lane | Merged at | What it did | What is left, and where it went |
 |---|---|---|---|
-| steady, second round, part 2 | `dev/b4-steady` | K-77 (a known tuning key at the top of `wickd.json` no longer stops the start); ARCH-13 with ARCH-9; ST-4; MS-7; K-40 | as in part 1: `main.rs`, a new file for `Wick`, `config.rs`, `steady.rs`, `pages.rs`, `monitor.rs`, `graphs.rs`, `health.rs`, `auto_check.rs`, `backups.rs`, `dropin.rs`, `guard.rs` and the rest of its list |
-| lifecycle, second round, part 2 | `dev/b4-lifecycle` | ARCH-3, with the rest of RQ-M3 and RQ-M5's last place; ARCH-12, then K-72; W-4, K-52, K-71 with UI-28; BB-16 | `lifecycle.rs`, `lifecycle/`, `boot.rs`, `schedule.rs`, `look.rs`; `concept.rs`, `applier.rs`; `core/src/keep.rs`, `job.rs`, `plan.rs` |
-| pages, second half, part 1 | `dev/b4-pages` | UI-22, UI-23, UI-24, UI-30; K-42; K-73 with UX-31 (the tool is named "Lifecycle"); the tile's name in two lines (UX-45); UI-14's label; K-37's two parts in core; BB-L1, BB-L8; UI-16 | `html.rs`, `style.css`, `base.css`, `text.rs`, `new_end.rs`, `concepts.rs`, `skins/`; `core/src/field.rs`, `parameter.rs`, `screen.rs`, `node.rs`, `theme.rs`; `jobs/door_forwarding/` |
+| lifecycle, part 2 | `a31cf96` | the keeper holds the change in flight, and four of five places that wrote outside a plan go through one door (ARCH-3); a value for each job from the boot stage (RQ-M5); approvals in a module of their own (ARCH-12); BB-16, K-52, K-71 with UI-28, W-4 | the fifth place, loading the first guard at boot (ARCH-3, in part); K-72 waits for security's view |
+| pages, part 1 | `e86d931` | UI-22, UI-23, UI-24, UI-30; the tool is named "Lifecycle" (K-73, UX-31); K-42; K-37's two parts in core; BB-L1; UI-16; the swatch's rules (UX-44) | six secret fields not marked "empty keeps" (K-98, bits); two tiles hold a sentence (UX-45, the sweep) |
+| steady, part 2 | `454ab73`, `55e2cba`, `f6cc787`, `58a95d8` | `Wick` left `main.rs` and the circle fell from 26 modules to 5 (ARCH-13, ARCH-9); a tuning key at the top of the settings no longer stops the start (K-77); ST-4; RUN-12's two cuts; K-86; BB-20, BB-22; UI-27; three slow shapes cannot keep a second address out, and a soak in the gate (K-40); the memory ledger (MS-7) | two circles in other lanes' files (ARCH-13, in part); the memory runs and the ledger's 61.2 MiB (MS-7, in part; OW-27); what the framework answers before wick (BB-21's rest: it goes with BB-7) |
+| door, second round | `73c0ebd` | a login is good only from where it was made (ARCH-23); talk's own share of a full journal (RUN-13); BB-18; K-45 | K-35 is a ticket of its own (a look at the first byte before TLS); F-65 waits for the owner (OW-28) |
+| docs, third round | `9bf85c2` | 124 of the course's 137 lab steps marked (K-39); K-81; K-87; the board build's command in the documents (SEC-17's rest) | K-84's twin in the documents test (K-94); three lines behind wave 5 (K-102) |
+| firewall, second round | `1222865` | NET-24; NET-27; K-50; K-78; NET-30 | never through `nft -c`; a road behind a guest's connection is dropped with no word (K-99) |
+| machine, second round | `3270f8a` | the laptop's four tasks to the end (UI-21); ARCH-22; UI-18, BB-17, NET-26, K-66's half, K-30; RUN-15's test | a road typed without its connection is planned again (K-96, bits); the home network plans again once (K-104) |
+| flow, second round | `403b7b2` | UI-29 by its words; K-46; NET-25, K-43; a first reader for OpenWrt (F-61) | the reader has no page (K-91); a renumbering import can wait on itself (ARCH-28); the re-auth sentence (K-95) |
+| shield and links, small | `af9db91`, `cb82f2d` | SEC-18 (a masked unit is left alone, and a masked first guard is held at boot); K-85; K-82; SEC-15's rest as far as wick can know; RUN-15's other test | the reserved test ranges count as the internet (K-103); a timetable approved before must be approved again (K-79) |
+| wifi, second round | `66a000e` | NET-29; K-55; RUN-14; a channel chosen at start (NET-15, F-14); K-54; W-4's word | how old a survey is (W-3, in part); F-15 and F-16 not started; DD-WRT's automatic channel in the importer (K-97, bits) |
+| health, second round | `4445ff7` | a device's row can skip the ad block or suggest an open door (UI-17, F-82); a web check over HTTPS (F-53); K-66's other half | a suggested row cannot be edited (UI-17's rest: pages); the check reads the whole page (ARCH-27); a suggestion carries one value (K-100) |
+| the look, part 1 | `d13cf98` | UX-26, UX-27, UX-28, UX-30, UX-32 to UX-34, UX-37, K-15; parts of UX-29, UX-35, UX-36, UX-39 | the four rests (pages and the look's part 2); K-16 and the Lows (part 2); UX-38 decided against |
+| structure, second round | `50110b2` | rule 9 counts every way a program is started (SEC-16); the test of the layers reads to the end of a file (K-84) | K-61 waits for the architect |
+| bits | `e2acc3a` | a road typed without its connection plans nothing (K-96); a next hop is down on the kernel's word (K-88); HTB's overhead as CAKE's (K-89); a channel DD-WRT or OpenWrt chose itself comes across as chosen at start (K-97) | a refused plan shows a kept secret as going to none (K-98, the lifecycle's file) |
+| state, part 1 | `202aafd` | the state view has its page, `/state` and `/state/<table>`: 31 tables (9 in memory, 8 on disk, 14 on the machine) (ST-2, ST-5, ST-6) | part 2 runs: rows the list does not count (K-105), the API and the ties (ST-7, ST-9); the page in the menu (K-106, the look); an action for a server path (K-107, no lane) |
+| pages, part 2, step A | `0e054af` | a suggested line can be edited in its row (UI-17's rest); a job's page opened plainly lights the item for the whole job (UX-29); the applied page no longer repeats the Keep line (UX-39); the Status page went from 16.6 phone screens to 3.8 (UX-35) | on the lab the door's plan from Devices is refused for the laptop's known limit, so Apply and Keep were not walked: the use department's in round 6 |
 
-Four needs of merged lanes fall into running lanes' files and are on no list: the swatch's
-CSS (UX-44: the pages lane), the skin's refusal in `look.rs:108` and one sentence at
-`lifecycle.rs:1002` (BB-15 and UI-25: the lifecycle lane), time marks on the live graph
-(UX-43: `graphs.rs`, steady), and a banner that says the first guard is held (K-86: steady). The lead's word adds each, or it waits for that lane's next part.
+The architect numbered what these lanes built: **decisions A187 to A206** (`5f335ec`), with eight
+older rows amended; ARCH-20 to ARCH-28 have their text in [issues/ARCH.md](issues/ARCH.md).
+
+**Four lanes run.**
+
+| Lane | Branch | Tickets | Files |
+|---|---|---|---|
+| the look, second round, part 2 | `dev/b5-look` | UX-39's draining bar; UX-36's "Glass: off"; K-16; `/state` in the menu and its tables on a phone (K-106); the Lows (UX-40, UX-41, UX-46 to UX-50, K-14, K-17 to K-19, K-24, K-36) | `server/src/style.css`, `base.css`, `skins/`, `keep.js`, `html.rs` for the menu |
+| state, part 2 | `dev/b5-state` | an unknown row count (K-105); what the answers kept hold; ST-7; ST-9's parts outside the look's files | `server/src/state.rs`, `state/`, `core/src/state.rs`, `api.rs` |
+| ARCH-4 | `dev/b5-arch4` | the board in a test becomes a module; with it ARCH-1's check on a board with three networks | `packages/router/src/simulated.rs`, one line in each file of `programs/`, the tests of every way |
+| the pages builder's small follow-up | `dev/b5-pages` | a refused plan shows a kept secret as going to none (K-98); the two state routes in `pages.rs`' table of routes (K-92) | `server/src/lifecycle.rs` (one function), `pages.rs` |
+
+Round 6 runs on the head that has the look's part 2 and the state lane's part 2.
 
 ### The next lanes
 
-At most six at once. Three places are free now; the others open as the three merge. The order is
-by what moves the lowest of round 5's scores: the look 7.0, use 7.2, black box 7.4, documents
-7.5, security 7.6, networking 7.8, stability 8.3; code structure stands at round 4's 7.0. The
-brief for each is `scratchpad/board/plan/next-lanes-2.md`; this is its short form.
+At most six at once; two places are free. In order:
 
-| # | Lane | Tickets, in order | Files it owns | Starts when | Moves |
-|---|---|---|---|---|---|
-| 1 | **the look, second round** | UX-26, UX-27, UX-28 (High); UX-29, UX-30, UX-32 to UX-38; then the Lows UX-39 to UX-41, UX-47 to UX-50, and K-14 to K-19, K-24, K-36 | `style.css`, `base.css`, `skins/`, `html.rs`, `concepts.rs`, `core/src/screen.rs`, `theme.rs`: the pages lane's files | the pages lane's part 1 merges; that lane's part 2 (ARCH-10) follows it | the look 7.0 |
-| 2 | **machine, second round** | UI-21 (the lab, `simulated.rs` as a whole); ARCH-22; UI-18, BB-17; NET-26, K-66's half; RUN-15; K-30 | `packages/router/src/simulated.rs`, `linux.rs`; `jobs/address_pool/`, `jobs/name_lookup/`, `jobs/admin_access/` | **now** | use 7.2 |
-| 3 | **door, second round** | ARCH-23; RUN-13; BB-18; K-35, K-45; F-65 | `server/src/mcp.rs`, `api.rs`, `packages/router/src/journal.rs`; `guard.rs` for ARCH-23, once steady's part 2 has made its two changes there, or by the lead's word before | **now** | black box 7.4, security, stability |
-| 4 | **docs, third round** | K-39's rest (about 100 lab steps); K-81; K-87; UI-14's two words in the chapter; UI-25's sentence in lesson 16 | `docs/learn/`, `docs/engineering/`, the manual's chapters no other lane holds | **now** | documents 7.5 |
-| 5 | **firewall, second round** | NET-24; NET-27, K-50; K-78; NET-30 | `jobs/gatekeeper/`, `jobs/address_sharing/`, `jobs/road_map/`, `jobs/usage/`; `firewall.rs` | a place frees | networking 7.8 |
-| 6 | **flow, second round** | UI-29; NET-25, K-43; K-46; UI-25's sentence in the backup job; F-61 | `packages/router/src/dropin/`, `jobs/backup/` | a place frees | use, networking |
-| 7 | **wifi, second round** | NET-29; NET-15 with F-14; K-54; K-55; W-3's rest; RUN-14; F-15, F-16 | `jobs/wireless_network/` | a place frees | networking |
-| 8 | **shield and links, small** | K-85; SEC-15's rest; K-82; the blocklist's half of RUN-15 | `jobs/blocklist/`, `jobs/hosting/` | a place frees | security 7.6 |
-| 9 | **health, second round** | UI-17 with F-82; F-53; K-66's half | `jobs/devices/`, `jobs/health_checks/` but `drops.rs` | a place frees, before ARCH-2 | use |
-| 10 | **structure, second round** | SEC-16; K-84; K-61 if the architect agrees | the rules of `server/src/structure.rs`; one test in `registry.rs` | few lanes run: a new rule can fail another lane's gate | security, code structure |
-| 11 | **ARCH-4** | ARCH-4, and with it ARCH-1's check on a board with three networks | `simulated.rs`, one line in each file of `programs/`, the tests of every way | lanes 2, 5, 6, 7, 8 and 9 are merged (roads is): it sweeps every way's tests | code structure 7.0 |
-| 12 | **the jobs' sweep** | the order and names of ARCH-18; ARCH-16; K-48; "parsed at most once" (ARCH-17); the jobs' own words (UX-42, UX-45) | every job's folder | ARCH-4 is merged | code structure, the look |
+| # | Lane | Tickets | Starts when | What it needs |
+|---|---|---|---|---|
+| 1 | **the jobs' sweep** | the order and names of ARCH-18 (eight ways, twelve pages, nine checks); ARCH-16; K-48; "parsed at most once" (ARCH-17); the jobs' own words (UX-42, UX-45) | ARCH-4 merges (it runs now) | every job's folder, one builder a group of folders |
+| 2 | **pages, part 2, to its end** | K-23 with ARCH-8; K-13; K-100; O20; ARCH-10 last, which also ends one of the server's two circles (ARCH-13) | the pages builder's follow-up and the look's part 2 merge | `html.rs` and what it becomes |
+| 3 | **K-47's third part** | `registry::find_way` builds all 29 jobs to find one way | the lead's word: it is one changed line in a shared file | `packages/router/src/registry.rs:219-221`: ask `one(job)` where it calls `built()`; a test that every job's every way is found the same. The jobs' sweep can carry it |
+| 4 | **the small security lane** | K-108 (the gatekeeper's lists fetched from an address checked and pinned, decision A200); K-103 | ARCH-4 merges | `jobs/gatekeeper/` for its lists, `programs/fetch_pin.rs` |
+| 5 | **ARCH-6**, then the import's order and the recipes | ARCH-6; ARCH-28 on its shape (the flow lane); then F-7 with UI-3 and F-86 | the pages builder leaves `pages.rs`; the owner's OW-19 for the recipes | `packages/router/src/dropin/`, `jobs/backup/`, `jobs/home_network/mod.rs`, `server/src/dropin.rs`, `pages.rs` |
+| 6 | **ARCH-2** | the monitor as a module; K-60 with it | ARCH-4 merges | the monitor's eight files |
 
-Beside these, the two running builders have a next part each: steady's part 2 runs; the pages
-lane's part 2 (K-23 with ARCH-8, K-13, ARCH-10; O20 after ARCH-3) follows the look's round.
-**ARCH-2** goes last of the three that sweep, after ARCH-4 and ARCH-13.
+Small third rounds, each a day, as a place is free: **steady** (K-35, of size M: a look at the
+first byte before TLS; K-91, the OpenWrt page; K-95, decision A199's sentence; UX-43's time
+marks), **health** (ARCH-27: the HTTPS check's size cap and its time to the first byte),
+**install** (ARCH-3's fifth place, decision A188; K-101; ARCH-24 after the board's answer; MS-8
+after MS-1), **docs** (K-94, K-102), **wifi** (F-15, F-16; W-3 once its small design is
+agreed), **lifecycle** (K-72 after security's view), **machine** (K-90, before any job asks a
+drive; K-104, once seen again), **firewall** (K-99), **roads** (K-93), **shield** (NET-21 and
+F-34 after the board). K-107, an action for a server path, is core's and has no lane.
 
-**The look after the pages lane's part 1, before its ARCH-10: the order is right.** The
-look's round and the pages lane write the same files, so they cannot run together; ARCH-10
-only moves code, so it is cheapest once the look's changes have settled, and the three Highs
-do not wait for a move. Two notes. UX-31 is already with part 1 (the tool's name). And part
-of UX-35 (the Status page is 15 phone screens) is in steady's files: the look's round takes
-Concepts and the plan page, and the Status page waits for steady's part 2.
+**A reader of wick's own on each connection was judged not worth it** (the architect, on the
+steady builder's P-5: a second parser on every request's path). So BB-21's rest goes with
+BB-7, the owner's word on refusing a chunked body with 411; a slow header is closed; a
+malformed head stays the framework's, and decision A174 names the exception.
 
-**What must be merged before ARCH-4.** It changes how every way's test builds its board, so
-any lane that adds tests in a job's folder meets it on every file. Roads is merged; lanes 2
-and 5 to 9 work in fourteen folders; UI-21 takes `simulated.rs` whole. All of
-them first, then ARCH-4 alone in the jobs, then the sweep. Server lanes (steady, lifecycle,
-pages, door, the look) do not matter to it.
-
-**ARCH-6** is not in the list: ARCH-1 no longer holds it up, but it changes `pages.rs` and
-`server/src/dropin.rs`, which are steady's until its part 2 merges, and the flow round's
-folders. It goes after both. F-7's recipes, and with them the one old High (UI-3), wait for
-it and for the owner's OW-19.
+Wave 2's lanes follow as designed (networks, anywhere network, relay, monitor, scenarios; the
+state view's page is merged): each waits for the owner (OW-15, OW-19, O25, Q1) or for ARCH-2.
 
 ### What the builders asked of others
 
 Every "Needs from others", "Seen for other lanes or the architect" and proposal in the
-26 records was read: wave 1's nine, wave 1b's four, the install, pages, links and joins lanes', and wave 4's nine. What another
+42 records was read: wave 1's nine, wave 1b's four, the install, pages, links and joins lanes', wave 4's nine, and the sixteen of its end and wave 5. What another
 lane had already done is not listed (the firewall, wifi and shield lanes did the documents
 builder's needs; the flow and door lanes did the lifecycle builder's; the lead mended
 `architecture.md` and `GLOSSARY.md`, and made the machine builder's needs at its merge; the
@@ -981,58 +988,79 @@ parameters). The rest became tickets, each checked in the code or on the running
 
 | Ticket | What | From | Lane that holds the file | Column |
 |---|---|---|---|---|
-| K-41 | pictures are drawn while the monitor's lock is held, and the channel map runs `iw` there | wifi | mended by steady's part 1 | Testing |
+| K-41 | pictures are drawn while the monitor's lock is held, and the channel map runs `iw` there | wifi | steady, second round, part 1 (merged `5a93cf5`) | Testing |
 | BB-7 | refuse a chunked request body with 411 | steady (its P-2) | steady, second round (`steady.rs`), once the lead numbers the decision | Ready |
-| K-42 | "On this page" repeats a heading | wifi | pages, second half, part 1 (running) | Doing |
-| K-43 | the importer leaves out doors for chosen senders and the country | firewall, wifi | none: flow, second round (`packages/router/src/dropin/`) | Ready |
-| K-44 | the import says "High" where the tools say `high` | door | mended by the rest lane | Testing |
-| K-45 | two comments that are no longer true | door, the architect | door, second round (`mcp.rs`); one line is shield's (`helper.rs`) | Ready |
-| K-46 | a bad pasted backup gets two problems | flow | none: flow, second round (`jobs/backup/`) | Ready |
-| K-47 | three small costs: the layout copied, the chain check kept twice, 29 jobs built to find one | lifecycle, door | two parts mended by steady's part 1; the third is a changed function in the shared `registry.rs` | Testing |
+| K-42 | "On this page" repeats a heading | wifi | pages, second half, part 1 (merged `e86d931`) | Testing |
+| K-43 | the importer leaves out doors for chosen senders and the country | firewall, wifi | flow, second round (merged `403b7b2`) | Testing |
+| K-44 | the import says "High" where the tools say `high` | door | rest (merged `521ce78`) | Testing |
+| K-45 | two comments that are no longer true | door, the architect | door, second round (merged `73c0ebd`) | Testing |
+| K-46 | a bad pasted backup gets two problems | flow | flow, second round (merged `403b7b2`) | Testing |
+| K-47 | three small costs: the layout copied, the chain check kept twice, 29 jobs built to find one | lifecycle, door | steady, second round, part 1 (merged `5a93cf5`) | Testing |
 | K-48 | which jobs show who is at home is a list in the registry | door | the jobs' sweep | Backlog |
 | K-49 | one parsed ruleset is still 265 KB | firewall | standards 2 (`programs/nft.rs`) | Backlog |
-| K-50 | the gatekeeper's reader of its own table, and a set after a chain | firewall | firewall, second round (`jobs/gatekeeper/`) | Ready |
-| SEC-15 (was K-51) | a list of your own may resolve to the router or a home device | shield; the security department filed it in round 5 | mended by shield's second round but for three cases | Doing, in part |
-| K-52 | the older test that keeps the server out of the jobs never reads `main.rs` | shield | lifecycle, second round, part 2 (running) | Doing |
-| K-53 | glossary rows proposed and not added, or to be folded | steady, health | two rows added by the docs lane; the fold is the lead's | Doing, in part |
-| K-54 | two names drawn on top of each other on the channel map | wifi | wifi, second round | Ready |
-| K-55 | a job's folder reads a file by itself and names the machine | wifi, structure | wifi, second round: ARCH-17 is merged | Ready |
-| K-56 | a timetable's target jobs are planned from an old look | the architect | mended by the lifecycle's part 1 | Testing |
+| K-50 | the gatekeeper's reader of its own table, and a set after a chain | firewall | firewall, second round (merged `1222865`) | Testing |
+| SEC-15 (was K-51) | a list of your own may resolve to the router or a home device | shield; the security department filed it in round 5 | shield, second round, and small (merged `cdd89bc`, `af9db91`) | Testing |
+| K-52 | the older test that keeps the server out of the jobs never reads `main.rs` | shield | lifecycle, second round, part 2 (merged `a31cf96`) | Testing |
+| K-53 | glossary rows proposed and not added, or to be folded | steady, health | two rows added by the docs lane; the fold is the lead's | Doing |
+| K-54 | two names drawn on top of each other on the channel map | wifi | wifi, second round (merged `66a000e`) | Testing |
+| K-55 | a job's folder reads a file by itself and names the machine | wifi, structure | wifi, second round (merged `66a000e`) | Testing |
+| K-56 | a timetable's target jobs are planned from an old look | the architect | lifecycle, second round, part 1 (merged `ee02c86`) | Testing |
 | K-57 | no rule says in which order the locks are taken | the architect | steady, second round, after it is measured | Backlog |
-| K-58 | no token can be given the owner's word: the form has no box, `wickd token` no `--people` | door, rest | mended by the joins lane | Testing |
-| K-59 | loss is told as a slowdown, and has no lane of its own on the timeline | health | mended by the ux and joins lanes | Testing |
+| K-58 | no token can be given the owner's word: the form has no box, `wickd token` no `--people` | door, rest | seen fixed by its department | Done |
+| K-59 | loss is told as a slowdown, and has no lane of its own on the timeline | health | ux and joins (merged `16ff8a0`, `2fe3ce8`) | Testing |
 | K-60 | the health checks job reads the clock itself | structure | with ARCH-2, which moves the code | Backlog |
 | K-61 | a fourth way for the structure test to fail: a number that fell may not grow back | structure | structure, second round, on the architect's word | Backlog |
 | K-62 | `architecture.md` names the old home of a way's declared types | structure | the lead | Ready |
-| K-63 | `Reading::Microseconds`: an answer under 1 ms reads as 1 ms | steady, rest | mended by the joins lane; the graph's rounding is K-75 | Testing |
-| K-64 | no server test walks UI-4's check on the lab | machine | mended by the joins lane | Testing |
-| K-65 | the lab says on no page what it still pretends | machine | mended by the ux lane | Testing |
-| K-66 | a form saved unchanged still plans a step, on a router where wick has written nothing | rest | machine, second round (its half in name lookup); health, second round | Ready |
-| K-67 | nothing in the engineer's manual or the course points at `wickd install`; two more lines of documents | install | mended by the docs lane and install's second round | Testing |
-| K-68 | one rule written twice, in name lookup and in hosting | links | mended by the joins lane | Testing |
-| K-69 | a refusal by status alone does not stop a public name's updates | links (its P-4) | mended by the security lane | Testing |
-| K-70 | the Backup form states a limit no request can carry | pages (its need 8) | mended by the joins lane, by the field's words | Testing |
-| K-71 | a job cannot say its next step as a value | rest (its P-2) | lifecycle, second round, part 2 (running) | Doing |
-| K-72 | an approval binds a file by its whole text, so a request cannot carry a changing address | links (its P-2) | lifecycle, second round, part 2 (running), after ARCH-12 | Doing |
+| K-63 | `Reading::Microseconds`: an answer under 1 ms reads as 1 ms | steady, rest | joins (merged `2fe3ce8`) | Testing |
+| K-64 | no server test walks UI-4's check on the lab | machine | joins (merged `2fe3ce8`) | Testing |
+| K-65 | the lab says on no page what it still pretends | machine | ux (merged `16ff8a0`) | Testing |
+| K-66 | a form saved unchanged still plans a step, on a router where wick has written nothing | rest | machine and health (merged `3270f8a`, `4445ff7`) | Testing |
+| K-67 | nothing in the engineer's manual or the course points at `wickd install`; two more lines of documents | install | docs and install, second rounds (merged `5f07eb1`, `2cfa9e2`) | Testing |
+| K-68 | one rule written twice, in name lookup and in hosting | links | joins (merged `2fe3ce8`) | Testing |
+| K-69 | a refusal by status alone does not stop a public name's updates | links (its P-4) | seen fixed by its department | Done |
+| K-70 | the Backup form states a limit no request can carry | pages (its need 8) | joins (merged `2fe3ce8`) | Testing |
+| K-71 | a job cannot say its next step as a value | rest (its P-2) | lifecycle, second round, part 2 (merged `a31cf96`) | Testing |
+| K-72 | an approval binds a file by its whole text, so a request cannot carry a changing address | links (its P-2) | lifecycle, second round, part 2 (running), after ARCH-12 | Ready |
 | F-93 | a public name kept at Cloudflare | links (its P-3) | none: links, second round, after K-72 | Backlog |
-| K-73 | the fourth tool needs a short name for the phone's tab bar | ux (its P-1) | pages, second half, part 1 (running): the name is "Lifecycle" | Doing |
-| UX-42, UX-43, UX-45 (were K-74) | jobs' own words work against the look: muted first paragraphs, sentences in number tiles, a history's figures as a sentence | ux; the critic filed them in round 5 | the figures are tiles now (steady's part 1); the tile's name: pages; the words: the jobs' sweep | Doing, Ready |
-| F-87 | `wickd uninstall` | install (its proposed ticket) | mended by install's second round; not run on Linux | Testing |
-| K-76 | a held first guard did not stay held across a reboot (High) | docs, security | mended by install's second round; not run on Linux | Testing |
-| K-77 | a known tuning key at the top of `wickd.json` stops wickd from starting | steady (its P-1) | steady, second round, part 2 (running), first | Doing |
-| K-78 | the words "a door you opened" are written by the gatekeeper and read by hosting, each with its own copy | security | firewall, second round (`firewall.rs`) | Ready |
+| K-73 | the fourth tool needs a short name for the phone's tab bar | ux (its P-1) | pages, second half, part 1 (merged `e86d931`) | Testing |
+| UX-42, UX-43, UX-45 (were K-74) | jobs' own words work against the look: muted first paragraphs, sentences in number tiles, a history's figures as a sentence | ux; the critic filed them in round 5 | the figures are tiles now (steady's part 1); the tile's name: pages; the words: the jobs' sweep | Ready |
+| F-87 | `wickd uninstall` | install (its proposed ticket) | install, second round (merged `2cfa9e2`) | Testing |
+| K-76 | a held first guard did not stay held across a reboot (High) | docs, security | seen fixed by its department | Done |
+| K-77 | a known tuning key at the top of `wickd.json` stops wickd from starting | steady (its P-1) | steady, second round, part 2 (merged `454ab73`, `55e2cba`, `f6cc787`, `58a95d8`) | Testing |
+| K-78 | the words "a door you opened" are written by the gatekeeper and read by hosting, each with its own copy | security | firewall, second round (merged `1222865`) | Testing |
 | K-79 | a timetable approved before K-69 must be approved again, and nothing says so | security | the lead (the upgrade's note); the page's words with ARCH-12 | Ready |
-| K-80 | two bounds on what wickd keeps were constants | lifecycle | mended by steady's part 1 | Testing |
-| K-81 | five places in the engineer's manual still describe one look per job | lifecycle | docs, third round | Ready |
-| K-82 | a stale comment at the head of the hosting way | docs | shield and links, small | Ready |
+| K-80 | two bounds on what wickd keeps were constants | lifecycle | steady, second round, part 1 (merged `5a93cf5`) | Testing |
+| K-81 | five places in the engineer's manual still describe one look per job | lifecycle | docs, third round (merged `9bf85c2`) | Testing |
+| K-82 | a stale comment at the head of the hosting way | docs | shield and links, small (merged `af9db91`, `cb82f2d`) | Testing |
 | K-83 | seven places in the lead's documents are behind the merges | docs, ARCH-1, install | the lead | Ready |
-| K-84 | the test that no job imports another stops at a file's first `#[cfg(test)]` | ARCH-1 | structure, second round (`registry.rs`) | Ready |
-| K-85 | a public name's update server may resolve to the router or a home device | black box, shield (its P-2) | shield and links, small | Ready |
-| K-86 | nothing on a page says the first guard is held | install | steady, second round, part 2 (running): the lead's word | Ready |
-| K-87 | three places in the documents name the old way to turn the first guard on | install | docs, third round; two lines are the lead's | Ready |
-| K-88 | the load balancing page takes NetworkManager's word for a link that is down, not the kernel's | roads | roads, second round (`programs/ip.rs`) | Ready |
-| K-89 | the HTB way counts no overhead on an Ethernet line | roads | roads, second round | Ready |
-| K-75 | the answer-time graph still rounds each time up to a whole millisecond | joins | mended by steady's part 1 | Testing |
+| K-84 | the test that no job imports another stops at a file's first `#[cfg(test)]` | ARCH-1 | structure, second round (merged `50110b2`) | Testing |
+| K-85 | a public name's update server may resolve to the router or a home device | black box, shield (its P-2) | shield and links, small (merged `af9db91`, `cb82f2d`) | Testing |
+| K-86 | nothing on a page says the first guard is held | install | steady, second round, part 2 (merged `454ab73`, `55e2cba`, `f6cc787`, `58a95d8`) | Testing |
+| K-87 | three places in the documents name the old way to turn the first guard on | install | docs, third round (merged `9bf85c2`) | Testing |
+| K-88 | the load balancing page takes NetworkManager's word for a link that is down, not the kernel's | roads | bits (merged `e2acc3a`) | Testing |
+| K-89 | the HTB way counts no overhead on an Ethernet line | roads | bits (merged `e2acc3a`) | Testing |
+| K-75 | the answer-time graph still rounds each time up to a whole millisecond | joins | steady, second round, part 1 (merged `5a93cf5`) | Testing |
+| K-90 | the count of programs that will not end is of all programs together, not the asking way's own | the architect (decision A196 against the code) | machine, third round | Ready |
+| K-91 | the OpenWrt reader has no page | flow | steady, third round | Ready |
+| K-92 | the header table of `pages.rs` does not list the two state routes | state | the pages builder's follow-up (running) | Doing |
+| K-93 | on an Ethernet-framed device HTB's overhead counts 14 bytes more than the line | bits | roads, third round | Ready |
+| K-94 | the documents test cuts a file at its first `#[cfg(test)]` | structure | docs, fourth round | Ready |
+| K-95 | the page that asks the password again gives one reason for every high change | flow (its P-2) | steady, third round | Ready |
+| K-96 | a road typed without its connection is planned again at every Check | machine | mended by the bits lane | Testing |
+| K-97 | DD-WRT's automatic channel is imported as "no automatic channel" | wifi | mended by the bits lane | Testing |
+| K-98 | a refused plan shows a kept secret as going to none | bits (after pages) | the pages builder's follow-up (running) | Doing |
+| K-99 | a road behind a guest's connection is dropped as spoofed, with no word | firewall | firewall, third round | Ready |
+| K-100 | a suggested line carries one value | health | pages, part 2: the lead's word | Ready |
+| K-101 | the old flag `--first-guard-anyway` is still taken | docs | install, third round | Ready |
+| K-102 | three places in the documents are behind wave 5 | small, machine | docs, fourth round | Ready |
+| K-103 | the reserved test ranges count as on the internet for every fetch | security (the short look), small | shield and links, third round | Ready |
+| K-104 | the home network plans again when a form with an added network is sent twice | machine | machine, third round, once seen again | Ready |
+| K-105 | the state list shows 0 rows for a table whose rows it does not count | state | state, part 2 (running) | Doing |
+| K-106 | the State page is in no menu | state | the look, part 2 (running) | Doing |
+| K-107 | a page can link only to a job, not to a server path | state | core: no lane holds it | Ready |
+| K-108 | the gatekeeper's downloaded lists are fetched by name, not pinned | the architect (decision A200 against the code) | the small security lane, after ARCH-4 | Ready |
+| ARCH-27 | an HTTPS check reads the whole page on every round | health; the architect | health, third round | Ready |
+| ARCH-28 | an import that moves the home network cannot be finished while the pool holds a fixed address | flow; the architect | flow, third round, on ARCH-6's shape | Backlog |
 
 Needs that an existing ticket already carries: the firewall builder's three changes for UI-16;
 the lifecycle builder's two places outside a plan and the steady builder's typed `apply_kept`
@@ -1056,52 +1084,35 @@ Linux; the ST-1 builder's eight choices where the design was open. One more beca
 department's ticket: the blocklist's 10-second test that failed a gate at a load of 130 is
 RUN-15's.
 
-**Files nobody holds now** are the next lanes' own: see "The next lanes" above. Three
-folders have nothing waiting on the board: `jobs/software/`, `jobs/system/`, `jobs/schedules/`,
-with `jobs/diagnostics/`, `jobs/board/` and `jobs/road_rules/`. They need no lane before
-ARCH-4.
+### Later, and what each waits for
 
-### Later rounds, and what each waits for
-
-| Lane | Tickets | Waits for |
+| What | Tickets | Waits for |
 |---|---|---|
-| pages, second half, part 2 | K-23 with ARCH-8; K-13; ARCH-10; O20 | part 1, then the look's second round; O20 also ARCH-3 |
-| install, third round | ARCH-24; MS-8 after MS-1; F-56 after security's view | the board for ARCH-24's first step |
-| roads, second round | K-88, K-89 | a place; before ARCH-4 |
-| shield, third round | NET-21, then F-34 | the board: `dig HTTPS` for a blocked name |
-| links, second round | NET-22 after O19 and ARCH-12; F-93 after K-72; F-30 after ARCH-5 | the owner (O19), and the lifecycle's part 2 |
-| scenarios | ARCH-19; MS-1 and what follows it | steady's part 2 (`config.rs`); the owner's Q1, Q3, Q5, Q7 |
-| state | ST-2, ST-3; ST-5 to ST-9 | ST-4 (in steady's part 2) for all but ST-2 and ST-3, which can start |
-| ARCH-6, then the networks lane's recipes | ARCH-6; F-7 with UI-3 and F-86 | steady's part 2 and the flow round; the owner's OW-19 |
+| the board | NET-21 then F-34; ARCH-24; NET-15, NET-24 and NET-20 shown; SEC-9 and SEC-11 end to end; RUN-4, RUN-5; MS-7's memory runs | the owner's OW-7 |
+| the owner | F-65 (OW-28); the memory budgets (OW-27, Q1, Q2); NET-22 (O19); BB-7 with BB-21's rest (411 for a chunked body); the recipes (OW-19); storage and hosting (H1 to H15) | an answer |
+| a design | BB-L3 and BB-19 (the agents' schemas); W-3's age of a survey; K-61 (the architect's word) | the architect |
+| security's view | K-72 (an approval that binds a file by its shape); F-56 | the security department |
 
 ### The order from here
 
-1. **Now.** Three lanes run, and three places are free. They go to **machine's second
-   round** (`simulated.rs` for the laptop showcase, UI-21; a fault in today's code, ARCH-22;
-   four tickets that waited in ARCH-1's folders), **door's second round** (ARCH-23, RUN-13,
-   BB-18) and **the documents' third round** (the course's unmarked lab steps).
-2. **As places free**, in the order of "The next lanes": **the look's second round** as soon
-   as the pages lane's part 1 merges (three Highs, and the lowest score); then firewall,
-   flow, wifi, the small shield and links lane, health. Each is a day or two.
-3. **Then the two that still sweep the jobs**: ARCH-4 when those lanes are in, and
-   the jobs' sweep after it. **ARCH-2** goes last, after ARCH-4 and ARCH-13 (steady's part 2).
-   With ARCH-3, ARCH-13 and ARCH-4 the architect's shortest list for code structure is down
-   to ARCH-2, ARCH-5 and ARCH-6.
-4. **Wave 2, six lanes**, as designed: networks, anywhere network, relay, monitor, state and
-   scenarios. State's ST-2 and ST-3 can start now; the rest waits for the owner (OW-15, OW-19,
-   O25, Q1) or for ARCH-2.
-5. **Storage and hosting** after the owner's answers (H1 to H15), and after wave 2's networks
-   and anywhere network. Three of its tickets are faults in today's code and do not wait:
-   ARCH-22 (machine), ARCH-23 (door), ARCH-24 (a check on the board first).
-6. **Round 6** when the lanes of steps 1 and 2 are in: 59 tickets wait in Testing, most of
-   them merged after round 5's build. The board run comes whenever the owner answers OW-7.
+1. **Now.** Four lanes run: the look's part 2, the state lane's part 2, ARCH-4, and the pages
+   builder's small follow-up. Round 6 runs on the head that has the first two:
+   [round-6.md](round-6.md) has each department's list.
+2. **The jobs' sweep when ARCH-4 merges.** ARCH-4 runs alone in the jobs' tests until then.
+3. **The pages lane's part 2 to its end**, ARCH-10 last; with it the server's second circle
+   ends, and one line in the lifecycle's file ends the last (ARCH-13).
+4. **K-47's third part** is one changed line in a shared file: the lead's word, or the sweep.
+5. **ARCH-6, then ARCH-2.** ARCH-6 needs `pages.rs` back from the pages lane; ARCH-2 needs
+   ARCH-4. With them the architect's list for code structure is down to ARCH-5 (the owner's
+   OW-15).
+6. **Wave 2**, then **storage and hosting**: both wait for the owner's answers.
 
 The three that sweep, with what rides in their window:
 
 | Order | Ticket | What it does | Starts after |
 |---|---|---|---|
 | 1 | ARCH-1 (the architect's N1) | one module finds the inside networks; the jobs stop naming the main bridge | merged, `7c66ae7` |
-| 2 | ARCH-4 | the board in a test becomes a module; 33 copies of one helper go | every second round that works in a job's folder (it sweeps every way's tests; roads is merged) |
+| 2 | ARCH-4 | the board in a test becomes a module; 33 copies of one helper go | it runs now (`dev/b5-arch4`) |
 | 3 | ARCH-2 (the architect's M0) | the monitor becomes a module of its own; K-26 and K-60 are done with it | ARCH-4; ARCH-13 with ARCH-9 |
 | after 2 | ARCH-18 (CR-3), ARCH-16 (MS-2), K-48, UX-42 and UX-45 | pairs of blocks written twice move below both; eleven ways go into the trait's order, and the pages and checks get one name; the concept draws, takes and checks a job's parameters; each job declares whether it shows who is at home | after ARCH-4 merges; ARCH-18's four pairs are merged (ARCH-1, roads) |
 
@@ -1237,6 +1248,17 @@ nothing pays nothing (P-47). The whole table is in
 | install | P-5 | `wickd uninstall` shows its plan and takes `--apply`; it keeps the stores unless `--erase` and the typed word | **A185.** merged (F-87) |
 | roads | (its mend) | With sharing on, a road whose link is down is skipped | **A184.** merged (NET-20) |
 | roads | P-1 | A default for `check_file` in the `Job` trait would remove the forwarding every job writes alike | not built: for the architect; the last of ARCH-18's fourth pair |
+
+**Wave 4's end and wave 5.** The architect numbered what these lanes built: **A187 to A206**
+(`5f335ec`), and amended eight older rows (A58, A149, A151, A166, A167, A174, A176, A185). Where
+the code does not yet do what a decision says, there is a ticket: A188 (the boot stage still
+writes outside the one door: ARCH-3's rest), A196 (K-90), A199 (written as not built: K-95),
+A200 (K-108), and A166 and A198, each amended with a "not built" that ARCH-27 and ARCH-28 lift.
+Two proposals were turned down or left to the owner: the steady builder's P-5 (a reader of
+wick's own on each connection: not worth a second parser on every request's path) and the door
+builder's P-3 (more than one admin: OW-28). The steady builder's P-6 (RUN-12's two numbers) is
+what the memory ledger now questions (OW-27). The look builder's P-4 was decided by the lead:
+UX-38 is in Won't do.
 
 **The other builders.** Each is already in the merged code unless its last cell says otherwise.
 The lead has numbered ten of them since: A165 to A174. (A164 is the owner's own: storage and
@@ -1397,93 +1419,68 @@ added what they could not check. These go with the first run on the board:
 | The Pi page's way back from a lock-out, walked on a Pi with the guard enabled; a held first guard after a reboot | DOC-22, K-76 |
 | Whether dnsmasq forwards a question of another type for a blocked name: the shield builder's five steps with `dig` | NET-21: it decides whether there is anything to mend |
 | Whether `RestrictNamespaces=` holds on arm64 | ARCH-24 |
+| A channel chosen at start on a real radio: the radio's own choice, and never a radar channel | NET-15, F-14: nothing of the Wi-Fi lane ran on a radio |
+| A network behind a home device reaching the internet; every rule the firewall lane wrote, through `nft -c` | NET-24, NET-27, NET-30, K-50: there is no nft on the Mac, so `nft -c` never ran |
+| A masked first guard at boot; install and uninstall with a masked or linked unit | SEC-18, K-76, F-87: shown on the recorder only |
+| The memory ledger's lines against real memory | MS-7, OW-27: 61.2 MiB at the caps is a sum, not a measure |
 | A cable pulled with sharing on; `dig HTTPS` for a blocked name; an exempt device's IPv6 lookups in a home with only its own (ULA) addresses; whether the uplink's IPv6 address is a temporary one | NET-20, NET-21, NET-18, NET-23 |
 | A service name equal to one of the router's own names, on a machine that publishes them | K-4: round 5's lab publishes none |
 | Every Raspberry Pi claim | F-57, NET-8, DOC-2 |
 
 ---
 
-## Round 5's scope
+## Round 6
 
-Round 5 is whole: all seven departments tested `16ff8a0` and filed. It had three parts: what
-was merged and waited for a second look; what round 4 could not reach; and what only the board
-can show, which is under "With the owner", above.
+Round 6 tests what is merged at `21f0ca8`. **[round-6.md](round-6.md) has the lists**: for each
+department the tickets in Testing to check again, each with where its own steps are; the
+known-open ones not to file again; and what is new since round 5 that nobody has tried.
 
-### What round 5 said
-
-Each file is beside round 4's, as `issues/<department>-r5.md`.
-
-| Department | Score (round 4) | Checked again | New tickets | Its list to 9.5 |
+| Department | To check again | Known and open | Still in Doing | New, tried by nobody |
 |---|---|---|---|---|
-| security | 7.6 (8.4) | 11: ten fixed, SEC-1 in part | 9: SEC-9 (High), SEC-10 and SEC-11 (Medium), SEC-12 to SEC-17 (Low) | SEC-9; SEC-10; SEC-11; SEC-12 with SEC-13; K-38 |
-| networking | 7.8 (6.5) | 34: 31 fixed, NET-2 and NET-12 in part, K-4 not checkable in its lab | 13: NET-18 to NET-24 (Medium), NET-25 to NET-30 (Low) | NET-18 to NET-24; then NET-15 and NET-16 |
-| documents | 7.5 (6.5) | 23: 20 fixed, DOC-4, DOC-13 and DOC-19 in part | 11: DOC-22 and DOC-23 (High), DOC-24 to DOC-26 (Medium), DOC-27 to DOC-32 (Low) | DOC-22 to DOC-26, and K-39 |
-| use | 7.2 (6.5) | 23: 16 fixed, UI-4 and UI-12 in part, five not fixed (nothing was merged for them) | 10: UI-21 to UI-25 (Medium), UI-26 to UI-30 (Low) | UI-3; UI-21 to UI-25; then UI-18, UI-16, UI-28, UI-29, UI-27, UI-26 |
-| black box | 7.4 (7.0) | 27: 20 fixed, six in part, BB-7 waiting for a decision | 7: BB-13 (High), BB-14 (Medium), BB-15 to BB-19 (Low) | BB-13; BB-14; then BB-15 to BB-19, BB-7 and the rest of BB-L3 |
-| the look | 7.0 (5.5) | 27: 15 fixed, twelve in part | 25: UX-26 to UX-28 (High), UX-29 to UX-38 (Medium), UX-39 to UX-50 (Low) | UX-26 to UX-38, in the order a person meets them: UX-31 and UX-29, UX-30, UX-27, UX-26, UX-28, then UX-32 to UX-38 |
-| stability and speed | 8.3 (6.0) | 23: 17 fixed, RUN-6, RQ-M3 and RQ-M5 in part, RUN-4 and RUN-5 need the board | 4: RUN-12 and RUN-13 (Medium), RUN-14 and RUN-15 (Low) | RUN-12; RUN-13; RUN-4 and RUN-5 measured on the board; RQ-L7; K-40 |
+| stability and speed | 16 | 7 | 0 | 6 |
+| networking | 32 | 13 | 0 | 8 |
+| security | 9 | 7 | 0 | 6 |
+| documents | 19 | 5 | 1 | 4 |
+| black box | 12 | 5 | 0 | 5 |
+| use | 21 | 8 | 4 | 7 |
+| the look | 16 | 6 | 17 | 4 |
+| code structure (the architect, if it looks) | 11 | | 1 | |
 
-The round filed 79 tickets: 7 High, 30 Medium, 42 Low. Every score rose but security's,
-which fell although each round 4 ticket of its own is mended: its trouble was in code new
-since then (root's `curl` for the hosting job, and `wickd install`). Of the seven Highs four
-are merged already and wait in Testing (SEC-9, BB-13, DOC-22, DOC-23); the critic's three are
-open (UX-26: a change waiting for Keep goes out of sight; UX-27: tables; UX-28: nothing folds
-in Safari's engine).
+"Still in Doing" is what the four running lanes hold for that department: round 6 runs on the
+head that has the look's part 2 and the state lane's part 2, and each such ticket has one
+line in [round-6.md](round-6.md) to move up when its lane merges.
 
-145 tickets moved to Done on the seven files. A ticket fixed in part closed when its rest
-got an id of its own: 26 did, and the rests are among the new tickets (SEC-10; NET-18, NET-25;
-DOC-25, DOC-27, DOC-31; UI-21, UI-27; BB-14, BB-15, BB-16, BB-19; UX-27, UX-29, UX-31, UX-33,
-UX-35 to UX-38, UX-42 to UX-47). Two of the planner's rows were the same findings and went:
-K-51 is SEC-15, and K-74 is UX-42, UX-43 and UX-45.
+### What round 5 said, and the short looks after it
 
-**The lanes did not wait for the round.** Nine merged after its build: docs, shield,
-security, the lifecycle's part 1, ST-1, ARCH-1, steady's part 1, install's second round and
-roads. So 40 of the 79 new
-tickets are already merged and in Testing, or in a lane that runs.
+Round 5 tested `16ff8a0`, all seven departments on one build: 79 new tickets (7 High, 30
+Medium, 42 Low) and 145 seen fixed. Scores: stability 8.3 (it was 6.0), networking 7.8 (6.5),
+security 7.6 (8.4), documents 7.5 (6.5), black box 7.4 (7.0), use 7.2 (6.5), the look 7.0
+(5.5). Each department's file is `issues/<department>-r5.md`.
 
-### What is in Testing, and who looks again
+Two departments looked again at `ac55108`, after the first lanes of wave 4:
 
-59 tickets are in Testing. Fifteen more are merged in part and stay in Doing with no
-lane for the rest: ARCH-17, ARCH-1, ARCH-18, SEC-15, BB-15, UI-25, UI-26, UX-46, K-39, K-53, W-3, BB-L3, NET-17, RUN-4, RUN-5. The
-department that filed a ticket re-checks it by the ticket's own "Checks when fixed". An older id goes to the department whose
-point of view it is. A ticket seen mended moves to Done; one that is not goes back to Ready,
-with what was seen. Most of these merged after the round's build, and each waits for a look
-of its own: round 6, or a short look by its department before it.
-
-| Department | Its own tickets | Older ids it takes | Count | Also: a second point of view, or merged in part |
+| Department | Score | Checked again | New | What kept it under 9.5 |
 |---|---|---|---|---|
-| networking | NET-18, NET-19, NET-20, NET-23, NET-28 | K-4, K-6, K-59, K-68, K-69, O16 | 11 | **Filed: 7.8.** 31 of the 34 it checked are fixed, two in part (NET-2, NET-12), one it could not check (K-4). Still its own: K-4 on a machine that publishes admin names; K-59 and K-68, merged after the round's build; a form saved unchanged that still plans a step (K-66, to rate) |
-| security | SEC-9, SEC-10, SEC-11, SEC-12, SEC-13, SEC-14, SEC-17 | F-55, F-87, K-38, K-58, K-76 | 12 | it must read `server/src/install.rs`: as root it runs `groupadd`, `useradd`, `install`, `chown`, `chmod` and `systemctl` by bare name. Also the helper's new arm for `/etc/apt/` and its unit's new folder, and the hosting job's new curl files (the links builder lists them); the token's proof (BB-H1); a full journal still writing wrong passwords (BB-M5); the login buckets (BB-2); where a login goes back to (UI-11); the join code staying in the owner's page (F-12). **Filed: 7.6.** All of its own are fixed but SEC-1's rest (SEC-10); it saw BB-H1 and BB-2 fixed too. Still its own: F-55 until the installer's three are mended (SEC-12 to SEC-14); K-58, merged after the round's build |
-| black box | BB-13, BB-14 | K-27, K-44, K-70 | 5 | **Filed: 7.4.** 20 of the 27 it checked are fixed, six in part (BB-1, BB-5, BB-M1, BB-L3, BB-L4, BB-L5), and BB-7 waits for a decision. Still its own: K-27, K-70 and K-44. Before it filed: from outside: a look-only token gets no device list, and one made with the box ticked does (K-58, merged after the round's build); RUN-3 with its own BB-1; a big import sent with its length (K-27, after the build). In part: BB-L3 |
-| stability and speed | none | K-41, K-47, K-63, K-75, K-80, RQ-H2, RQ-L5, RQ-M4 | 8 | **Filed: 8.3.** 17 of the 23 it checked are fixed (two of them by reading), RUN-6, RQ-M3 and RQ-M5 in part, and RUN-4 and RUN-5 need the board. Still its own: the web lane's RQ-H2, RQ-M4 and RQ-L5; what steady's part 1 merged after the build (K-41, K-47, K-75, K-80) |
-| documents | DOC-22, DOC-23, DOC-24, DOC-25, DOC-26, DOC-27, DOC-28, DOC-29, DOC-30, DOC-31, DOC-32 | K-67, P-L1 | 13 | **Filed: 7.5.** 20 of the 23 it checked are fixed, three in part (DOC-4, DOC-13, DOC-19). Still its own: DOC-27 to DOC-29, which the lead mended after the round's build. Before it filed: the lab steps the machine lane changed (LN-2 to LN-6), walked in the course; a chapter heading with default, unit and range for each new option (F-10, F-12, F-18, F-21, F-31, F-32, the lossy limit, a web check's `expect`); the README's install steps against `wickd install` |
-| use | none | K-11, K-64 | 2 | **Filed: 7.2.** 16 of the 23 it checked are fixed, two in part (UI-4, UI-12), and five are as they were because nothing was merged for them (UI-3, UI-14, UI-16, UI-17, UI-18). Still its own: K-64, merged after the round's build. Before it filed: the new options as tasks (F-10, F-18, F-21, F-31); what the radio can do, on the page (K-6); `wickd install`'s words as a person reads them |
-| the look (the critic) | none | K-25, K-65, W-1 | 3 | **Filed: 7.0.** 13 of the 25 it checked are fixed and twelve in part; each rest is one of UX-26 to UX-50. Still its own: W-1 and K-65, and what merged after the build (K-25; the tiles, titles and swatch of steady's part 1) |
-| code structure (the architect) | ARCH-14 | CR-1, CR-2, K-56, ST-1 | 5 | no file in round 5: the architect wrote the third designs instead. Its own to see: ARCH-17 and ARCH-1 (each merged in part), ST-1, the structure test's rows |
+| security | 9.3 (7.6) | 15: all fixed, SEC-17 in part | SEC-18 (Low) | SEC-18, SEC-16 and SEC-17's rest: all three are merged since |
+| black box | 9.0 (7.4) | 6: five fixed, BB-15 in part | BB-20, BB-21, BB-22 (Low) | BB-21, then BB-20 and BB-22, and a gate test with each slow shape: all merged since but BB-21's rest |
 
-Round 5 also meets code no department has read: `wickd install`, which runs as root before any
-plan exists (`server/src/install.rs`); the two wickd commands that build the block lists in a
-process of their own, run through the root helper (`jobs/blocklist/build.rs`); a token known
-by a keyed proof after its first check; the journal's three kinds of line; the change's own
-page, `/plans/<plan>`, and how each plan ended (`server/src/lifecycle/endings.rs`); the Wi-Fi's
-country and the join code; loss judged apart from slowness; other name records; the lab that
-remembers what plans do; and the structure test itself (`server/src/structure.rs`).
+Fourteen tickets moved to Done on the two looks. Their files are `issues/SEC-r5b.md` and
+`issues/BB-r5b.md`.
 
-### What round 4 could not reach
+### What round 4 and round 5 could not reach
 
-Testing still owed stays in this table. What was work became a ticket.
+Testing still owed. What was work became a ticket.
 
-| Department | Not covered yet | Became a ticket |
-|---|---|---|
-| networking | Twelve jobs not swept: load balancing, road map, hosting, usage, devices, diagnostics, schedules, backup, software, admin access, system, This board. Traffic shaping, which could not be tested then because the lab had no answer for `modinfo`: it has one now (LN-6, in Testing). What dnsmasq answers for HTTPS (type 65) questions about a blocked name. DHCP after the uplink's network changes | LN-6 |
-| security | Logging in, TLS and the login limiter were not read again; the limiter changed in wave 1 (BB-2), so it must be read now. The release build. Whether a bug in the auto check stops it for good | K-38 (the auto check's turn is given back) |
-| black box | BB-1 at the default 256 connections from 32 real addresses. The 12-hour session limit, never waited out. A chunked request from each usual agent client, before BB-7's refusal merges | |
-| stability and speed | The monitor's history reaching its memory limit over hours. TLS under load. A real `systemctl stop`. How long a slow `iw` holds the monitor (K-41) | K-40 (no soak and no never-reading-client test in the gate) |
-| documents | The prose of 23 chapters, not read line by line | DOC-21 (in Testing), K-39 (no test keeps numbers in prose, or the course's lab steps, true) |
-| use | Typing the password again before a high-impact Apply. A real screen reader. The whole guest network walk. The three tasks of UI-4 on the lab, in apply mode | F-86 (a first-start path), tied to UI-3's guided path; K-64 (a server test of UI-4's walk) |
-| the look | Browsers other than Chromium. A real phone. Glass with no GPU compositor. Live graphs with traffic. The apply-mode banners | K-22 |
-| code structure | Which locks may be held together. The structure of the tests (28,481 lines) beyond repeated blocks. The scripts, and the pages' own JavaScript and stylesheet. Anything on the real board | K-57 (the order of the locks); F-85's stories for the rest |
-| features | The catalogue's names for Pi-hole, AdGuard Home, UniFi and pfSense were written from memory, and no user has read it. Whether devices on a second network show on the Devices page | |
+| Department | Not covered yet |
+|---|---|
+| networking | Twelve jobs not swept since round 4: load balancing, road map, hosting, usage, devices, diagnostics, schedules, backup, software, admin access, system, This board. How the router behaves when the uplink's network overlaps the home's. Whether road-map roads outlive a NetworkManager restart |
+| security | The release build's supply chain: cargo-deny and cargo-audit are not installed. Every file root's programs read from a folder wickd owns (`/etc/wick/dnsmasq/*`) |
+| black box | BB-14's second question: whether an address that holds one connection can starve one that holds none (three addresses). The 12-hour session limit, never waited out. A 503 for an answer over `answer_time_seconds` |
+| stability and speed | The monitor's history at its memory bound over hours (the lab keeps every results file, which drowns it). TLS under load. A real `systemctl stop` and a watchdog (O32) |
+| documents | Prose numbers outside the generated parts. The 13 lab steps that cannot be marked |
+| use | A real screen reader. The guest network walk on a router that has a second Wi-Fi name |
+| the look | Safari itself, a real phone, glass with no GPU, the first screen of a real router (no test banner) |
+| code structure | Which locks may be held together (K-57). The structure of the tests |
 
 ---
 
@@ -1496,20 +1493,20 @@ table after every round. The ticket and feature tables are printed by
 **Round 4's testing is complete.** Eight departments filed 132 tickets, seven of them with the
 architect's second designs: none Critical, 18 High, 52 Medium, 62 Low.
 
-**26 lanes are merged**: wave 1's nine, wave 1b's four, install, the first half of pages,
-links and joins; and, since round 5's build, docs, shield, security, the lifecycle's part 1,
-ST-1, ARCH-1, steady's part 1, install's second round and roads. Three run now.
+**46 merges of fixes are in**: wave 1's nine lanes, wave 1b's four, the third part's four, wave
+4's twelve and wave 5's thirteen, some in parts. Four lanes run.
 
-**Round 5 is whole.** Seven departments tested `16ff8a0`: security 7.6 (it was 8.4), networking
-7.8 (6.5), documents 7.5 (6.5), use 7.2 (6.5), black box 7.4 (7.0), the look 7.0 (5.5),
-stability 8.3 (6.0). They filed 79 tickets, 7 High, 30 Medium and 42 Low, and saw 145
-fixed. **Four Highs are open**: the critic's three (UX-26, UX-27, UX-28), which wait for the
-look's second round, and UI-3, which waits for the recipes and for the owner (OW-19). Five
-more are merged and wait in Testing: the round's other four (SEC-9, BB-13, DOC-22, DOC-23) and
-K-76, a held first guard that did not stay held across a reboot, which a builder found.
+**Round 5 is whole, and two short looks followed it.** Round 5's seven scores were 7.0 to
+8.3. Security and black box looked again at `ac55108` and scored 9.3 and 9.0. **One High is
+open: UI-3**, the guided path, which waits for ARCH-6, the recipes and the owner (OW-19). The
+critic's three Highs of round 5 are merged and in Testing (UX-26, UX-27, UX-28), like every
+other High since round 4. No department has seen them yet: round 6 does.
 
-**The hosting study and the architect's third designs are in.** Fifteen choices for the owner
-(H1 to H15), seven tickets and 35 stories: nothing of it is built before the answers.
+**Round 6 can start**: 136 tickets wait in Testing, and [round-6.md](round-6.md) has each
+department's list.
+
+**Storage and hosting** wait for the owner's fifteen choices (H1 to H15); nothing of it is
+built.
 
 ### Scores by area
 
@@ -1519,23 +1516,23 @@ The owner's line is **9.5** in every area. Rounds go on until no cell is under i
 |---|---|---|---|---|---|---|---|---|---|
 | Round 4 | 6.5 | 8.4 | 7.0 | 6.0 | 6.5 | 6.5 | 5.5 | 7.0 | 6.0 |
 | Round 5 | 7.8 | 7.6 | 7.4 | 8.3 | 7.5 | 7.2 | 7.0 | not scored again (7.0) | 6.5 |
+| The short look after round 5 (`ac55108`) | | 9.3 | 9.0 | | | | | | |
 
-No area is at the line. Each department's parts, the shortest list of tickets that reaches
-9.5, and where that list stands now. A ticket "in Testing" is merged and not yet seen mended
-by its department, so no score has moved for it yet. All seven departments scored again in
-round 5; the architect did not, and wrote the third designs.
+No area is at the line yet. What stands between each department and 9.5, as the planner
+reads its last file and what merged since. "Merged" means in Testing: no department has seen
+it, so no score has moved for it.
 
-| Area | Score | Its parts | The shortest list to 9.5 | Where that list stands at `2cfa9e2` |
-|---|---|---|---|---|
-| Security | 7.6 in round 5 (8.4) |  | round 5's list: SEC-9; SEC-10; SEC-11; SEC-12 with SEC-13; K-38. Round 4's was SEC-1 to SEC-7, and BB-M5 with SEC-8 | done: SEC-1, SEC-2, SEC-3, SEC-4, SEC-5, SEC-6, SEC-7, BB-M5, SEC-8; in Testing: SEC-9, SEC-10, SEC-11, SEC-12, SEC-13, K-38. Every ticket of round 4's list was seen fixed; SEC-1's rest is SEC-10. |
-| Black box | 7.4 in round 5 (7.0) |  | round 5's list: BB-13; BB-14; then BB-15 to BB-19, BB-7 and the rest of BB-L3. Round 4's was BB-1; BB-2; BB-3 with SEC-8; UI-2 with BB-10; BB-M1; BB-M4 | done: BB-1, BB-2, BB-3, SEC-8, UI-2, BB-10, BB-M1, BB-M4; in Testing: BB-13, BB-14; in Doing: BB-15, BB-16, BB-L3; ready: BB-17, BB-18, BB-7; waiting: BB-19. Round 4's list was seen fixed, two of its tickets in part. |
-| Networking | 7.8 in round 5 (6.5) |  | round 5's list: NET-18 to NET-24; then NET-15 and NET-16. Round 4's was NET-1, NET-14, NW3-01, NET-2 to NET-8, S-2 | done: NET-1, NET-14, NET-2, NET-3, NET-4, NET-5, NET-6, NET-7, NET-8, S-2; in Testing: NET-18, NET-19, NET-20, NET-23; ready: NET-24, NET-15; waiting: NET-21, NET-22, NET-16, NW3-01. Round 4's list was seen fixed but for NW3-01, which waits for the owner (O25). |
-| Documents | 7.5 in round 5 (6.5) | in round 4: manual chapters 6.5; the course 6.5; the engineer's manual 7.5; top-level pages 7.5 | round 5's list: DOC-22 to DOC-26, and K-39. Round 4's was DOC-1 to DOC-10 | done: DOC-1, DOC-2, DOC-3, DOC-4, DOC-5, DOC-6, DOC-7, DOC-8, DOC-9, DOC-10; in Testing: DOC-22, DOC-23, DOC-24, DOC-25, DOC-26; in Doing: K-39. Round 4's list was seen fixed. |
-| Use | 7.2 in round 5 (6.5) | in round 4: task flow 6.0; accessibility 8.0; DD-WRT and LuCI support 7.0 | round 5's list: UI-3; UI-21 to UI-25; then UI-18, UI-16, UI-28, UI-29, UI-27, UI-26. Round 4's was UI-1 to UI-10 | done: UI-1, UI-2, UI-4, UI-5, UI-6, UI-7, UI-8, UI-9, UI-10; in Doing: UI-22, UI-23, UI-24, UI-25, UI-16, UI-28, UI-26; ready: UI-21, UI-18, UI-29, UI-27; waiting: UI-3, UI-3. Round 4's list was seen fixed but for UI-3. |
-| Stability and speed | 8.3 in round 5 (6.0) | in round 4: answering under load 6.0; memory 6.0; start and stop 9.0 | round 5's list: RUN-12; RUN-13; RUN-4 and RUN-5 measured on the board; RQ-L7; K-40. Round 4's was RUN-1, RUN-2, RUN-3, RUN-6; RUN-4 on the board; O32 | done: RUN-1, RUN-2, RUN-3, RUN-6; in Doing: RUN-4, RUN-5, K-40; ready: RUN-12, RUN-13, O32; waiting: RQ-L7. Round 4's list was seen fixed but for RUN-4, which the board decides. |
-| The look | 7.0 in round 5 (5.5) | in round 4: the system 5.5, held down by the pages; a phone 4.5 | round 5's list: the three Highs and the ten Mediums, UX-26 to UX-38, in the order a person meets them: UX-31 and UX-29, UX-30, UX-27, UX-26, UX-28, then UX-32 to UX-38 | in Doing: UX-31; ready: UX-29, UX-30, UX-27, UX-26, UX-28, UX-32, UX-33, UX-34, UX-35, UX-36, UX-37, UX-38. UX-31 is with the pages lane (the tool is named Lifecycle); the others wait for that lane's part 1 to merge. |
-| Code structure | 7.0 | the jobs 9.0; the words 8.5; the programs' files 8.5; shared modules and the machine 7.0; the server 6.0 | twelve tickets and a gate (the architect's second record, 3.6): RQ-H4 and RQ-H3 in the shape of ARCH-17; ARCH-13 with ARCH-9; ARCH-3, which closes RQ-M3; ARCH-1, ARCH-4, ARCH-2; ARCH-5 and ARCH-6; RQ-M5; and CR-1, so that none of it grows back | done: RQ-H4, RQ-H3; in Testing: CR-1; in Doing: ARCH-17, ARCH-13, ARCH-9, ARCH-3, RQ-M3, ARCH-1, RQ-M5; waiting: ARCH-4, ARCH-2, ARCH-5, ARCH-6. Not scored again in round 5. ARCH-17 and ARCH-1 are merged, each in part; ARCH-3 and ARCH-13 with ARCH-9 run. The gate holds, and its rule is A161. |
-| Features | 6.5 at the end of round 5 (6.0) | of 60 features nearly everyone expects, 39 were built, 12 partly, 7 missing | F-32, UI-1, S-2, F-10 with NET-14, UI-8, DOC-1 with DOC-21; then F-55, F-35, NW3-01, F-7 with UI-3 and F-86, F-14, F-46, F-56, F-84; behind the owner or a board: F-11, F-57, F-58, F-59. That closes what nearly everyone expects; 9.5 also needs the common power user's rows of the five named areas (wave 2) | done: F-32, UI-1, S-2, F-10, NET-14, UI-8, DOC-1, DOC-21, F-35; in Testing: F-55; ready: F-14; waiting: NW3-01, F-7, UI-3, F-86, F-46, F-56, F-84, F-11, F-57, F-58, F-59. At `2cfa9e2` the count is 47 built, 5 partly, 6 missing: eleven gaps where round 4 had nineteen, so 6.5 by the same scale (the planner's own count; seven of the 47 were seen working in round 5). |
+| Area | Last score | Highs open | What stands between it and 9.5 |
+|---|---|---|---|
+| Security | 9.3 (the short look) | none | Its three were SEC-18, SEC-16 and SEC-17's rest: all merged, so round 6 can close the list. Then only what the board must show (SEC-9, SEC-11, install on Linux) and the owner's OW-23 |
+| Black box | 9.0 (the short look) | none | BB-20, BB-22 and the gate's slow shapes are merged. BB-21's rest goes with BB-7, the owner's word on a chunked body; a malformed head stays the framework's by decision A174. Then BB-16 to BB-19: two merged, BB-19 waits for a design |
+| Stability and speed | 8.3 (round 5) | none | RUN-12 and RUN-13 are merged, and so is K-40. Left: RUN-4 and RUN-5 on the board, RQ-L7, the HTTPS check's size (ARCH-27), and the memory ledger's 61.2 MiB against 48 (OW-27) |
+| Networking | 7.8 (round 5) | none | Of its seven Mediums five are merged (NET-18, 19, 20, 23, 24). NET-21 waits for the board, NET-22 for the owner (O19). Then NET-15 is merged and NET-16 needs a board with two radios |
+| Documents | 7.5 (round 5) | none | Its list (DOC-22 to DOC-26, K-39) is merged whole. Left are slips: K-94, K-102, and the lead's own lines (K-83) |
+| Use | 7.2 (round 5) | UI-3 | UI-3 waits for ARCH-6, the recipes and OW-19; ARCH-28 (an import that stops on a router in use) waits for ARCH-6 too. UI-21 to UI-25 and UI-17's rest are merged, and so are the Lows of its list |
+| The look | 7.0 (round 5) | none open; three in Testing | UX-26, UX-27, UX-28 and nine of the ten Mediums are merged, UX-29 and UX-35 with the pages lane's step. Parts of UX-36 and UX-39 are in the look's part 2; UX-38 was decided against. Then the twelve Lows, and Safari and a real phone, which nobody has seen |
+| Code structure | 7.0 (round 4) | none | ARCH-17, ARCH-1, ARCH-3 and ARCH-13 are merged, each with a small rest; the server's circle fell from 26 modules to 5. Left: ARCH-4 (next), ARCH-2, ARCH-6, and ARCH-5, which waits for the owner |
+| Features | 6.5 (the planner's count) | | Ten gaps among the 60 features nearly everyone expects: four partly, six missing. Five of the six wait for the owner or a board (two radios, wick updating itself, a first-start page, an image, a message when something is wrong); the sixth is the guided path (UI-3) |
 
 The features score is the planner's own count, by the same scale: a missing or partly feature
 that nearly everyone expects counts as a High.
@@ -1553,22 +1550,23 @@ agreed is a true finding. "Still open" is Owner, Backlog, Ready and Doing togeth
 | Sixteen lanes merged (wave 1's nine, wave 1b's four, install, pages, links) | `16ff8a0` | 7 more, with the architect's second designs (ARCH-13 to ARCH-19): 132 in the round | 132 placed; none turned down. Beside them: 34 from the builders' records and the architect's second one (K-41 to K-74), 17 stories of the second designs, and seven features (F-87 to F-93: an uninstall, the five epics of storage and hosting, one more provider of a public name) | 3 Done; 154 in Testing; 12 more merged in part | 269 | 0 | 2 | 23 | 89 | 111 (T1 16, T2 51, T3 44) | 44 |
 | The joins lane merged; round 5, five of seven departments | `2fe3ce8`; round 5 tests `16ff8a0` | 50: SEC-9 to SEC-17, NET-18 to NET-30, DOC-22 to DOC-32, UI-21 to UI-30, BB-13 to BB-19 | 50 placed; none turned down | 102 seen fixed in round 5, so 105 Done; 65 in Testing; 9 more merged in part | 306 | 0 | 6 | 39 | 106 | 111 (T1 16, T2 51, T3 44) | 44 |
 | Round 5 whole; 26 lanes merged; the hosting record placed | `2cfa9e2`; round 5 tested `16ff8a0` | 79 in the round: the critic's 25 (UX-26 to UX-50) and stability's 4 (RUN-12 to RUN-15) came last. 7 High, 30 Medium, 42 Low | 79 placed; none turned down. Two were the planner's rows already (K-51, K-74). Beside them: fourteen more from the builders' records (K-76 to K-89), and the third designs' 7 tickets and 35 stories | 145 seen fixed in round 5, so 148 Done; 59 in Testing; 15 more merged in part | 368 | 0 | 4 | 47 | 114 | 144 (T1 16, T2 85, T3 43) | 59 |
+| Wave 4's end and wave 5 merged; two short looks | `21f0ca8`; the looks tested `ac55108` | 4 in the short looks: SEC-18, BB-20, BB-21, BB-22 (Low) | 4 placed; none turned down. Beside them: 19 from the builders' records and the architect's reading of its decisions (K-90 to K-108), the architect's ARCH-27 and ARCH-28, and two questions for the owner (OW-27, OW-28) | 14 seen fixed in the short looks, so 179 Done; 136 in Testing for round 6; 18 more merged in part; 1 decided against (UX-38) | 303 | 0 | 1 | 24 | 80 | 137 (T1 15, T2 84, T3 38) | 61 |
 
 "Still open" rose in round 4 because the round filed 125 tickets, the architect's designs and
 the departments' gaps added seventeen feature tickets, and the owner's bar added three epics.
 
-At `2cfa9e2` it is 368, where round 4 ended at 343 and the count at `16ff8a0` was 269. That is
-more, not less, and nearly all of the rise is work that was asked for, not work that went
-wrong: the hosting record added 42 rows and the Owner list 15 (H1 to H15), all waiting for the
-owner; round 5 filed 79. Against that the 26 merged lanes took 201 tickets out of the open
-columns: 56 are in Testing and 145 are Done on round 5's word.
+At `21f0ca8` it is 303, where it was 368 at `2cfa9e2` and 343 at round 4's end. The twenty
+merges since moved 85 tickets from the open columns to Testing, and two more left them: BB-15
+closed with its rest filed as BB-21, and UX-38 was decided against. 136 tickets wait in Testing
+for round 6. 27 rows are new, 22 of them open: the short looks' four, nineteen for what the
+builders and the architect found, the architect's two tickets, and two questions for the owner.
 
-Without storage and hosting the count is 306: what is open of the router itself. Of that,
-31 tickets are in the three lanes that run, 15 are merged in part, and 44 are questions
-for the owner.
+Without storage and hosting (60 rows that wait for the owner's choices) the count is 243:
+what is open of the router itself. Of that, 23 tickets are in the four lanes that run, 15
+are merged in part with no lane for the rest, and 45 are questions for the owner.
 
-Four Highs are open at `2cfa9e2`: UX-26, UX-27 and UX-28, new in round 5, and UI-3, which waits
-for the recipes (F-7) and the owner's OW-19.
+One High is open at `21f0ca8`: UI-3, which waits for ARCH-6, the recipes (F-7) and the owner's
+OW-19.
 
 After five lanes merged, 14 Highs are open: UX-1 to UX-6 (ux), BB-1 with RUN-3 (steady), RUN-1, RUN-2
 and BB-H1 (door), UI-2 (flow), S-1 (shield, second pass), and UI-3, which waits for the recipes.
@@ -1580,51 +1578,47 @@ recipes (UI-3).
 
 | Column | Critical | High | Medium | Low | T1 | T2 | T3 | No level | All |
 |---|---|---|---|---|---|---|---|---|---|
-| Owner | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 59 | 59 |
-| Doing | 0 | 0 | 17 | 27 | 1 | 0 | 1 | 0 | 46 |
-| Testing | 0 | 6 | 14 | 33 | 1 | 2 | 3 | 0 | 59 |
-| Ready | 0 | 3 | 18 | 58 | 1 | 3 | 4 | 0 | 87 |
-| Backlog | 0 | 1 | 12 | 29 | 14 | 82 | 38 | 0 | 176 |
-| Done | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 165 | 165 |
-| Won't do | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 3 | 3 |
-| **Open** (Owner, Backlog, Ready, Doing) | 0 | 4 | 47 | 114 | 16 | 85 | 43 | 59 | 368 |
+| Owner | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 61 | 61 |
+| Doing | 0 | 0 | 9 | 26 | 1 | 0 | 2 | 0 | 38 |
+| Testing | 0 | 6 | 35 | 81 | 2 | 4 | 8 | 0 | 136 |
+| Ready | 0 | 0 | 4 | 25 | 0 | 2 | 2 | 0 | 33 |
+| Backlog | 0 | 1 | 11 | 29 | 14 | 82 | 34 | 0 | 171 |
+| Done | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 179 | 179 |
+| Won't do | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 4 | 4 |
+| **Open** (Owner, Backlog, Ready, Doing) | 0 | 1 | 24 | 80 | 15 | 84 | 38 | 61 | 303 |
 
-As counted at `2cfa9e2`, with round 5 whole and 26 lanes merged. Doing holds the three running
-lanes' tickets and fifteen that are merged in part with no lane for the rest. At `2fe3ce8`,
-with five departments filed, Testing held 65 and Done 122. At `16ff8a0` Testing held 154 and Done 20. At `705b380`,
-with five merged, Doing held 85 and Testing 56. At the planner's count for the round's end (`8437f28`) Doing held 138 and
-Testing 3.
+As counted at `21f0ca8`. Doing holds the four running lanes' tickets and what is merged in part.
+At `2cfa9e2` Testing held 59 and Done 165; at `16ff8a0`, 154 and 20.
 
 ### Open tickets by where they came from
 
 | From | Critical | High | Medium | Low | T1 | T2 | T3 | No level | All |
 |---|---|---|---|---|---|---|---|---|---|
-| `F` | 0 | 0 | 0 | 0 | 9 | 46 | 27 | 0 | 82 |
-| `K` | 0 | 0 | 4 | 47 | 0 | 1 | 2 | 0 | 54 |
-| `ARCH` | 0 | 0 | 12 | 13 | 0 | 0 | 0 | 0 | 25 |
-| `UX` | 0 | 3 | 10 | 12 | 0 | 0 | 0 | 0 | 25 |
-| `OW` | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 24 | 24 |
+| `F` | 0 | 0 | 0 | 0 | 8 | 44 | 26 | 0 | 78 |
+| `K` | 0 | 0 | 1 | 40 | 0 | 2 | 2 | 0 | 45 |
+| `OW` | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 26 | 26 |
+| `ARCH` | 0 | 0 | 12 | 11 | 0 | 0 | 0 | 0 | 23 |
 | `architecture's open rows (O)` | 0 | 0 | 1 | 2 | 0 | 2 | 4 | 11 | 20 |
-| `UI` | 0 | 1 | 5 | 9 | 0 | 0 | 0 | 0 | 15 |
 | `the hosting study's choices (H)` | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 15 | 15 |
 | `AD` | 0 | 0 | 0 | 0 | 0 | 12 | 0 | 0 | 12 |
-| `NET` | 0 | 0 | 6 | 5 | 0 | 0 | 0 | 0 | 11 |
+| `UX` | 0 | 0 | 1 | 11 | 0 | 0 | 0 | 0 | 12 |
 | `RS` | 0 | 0 | 3 | 6 | 0 | 0 | 0 | 0 | 9 |
 | `SR` | 0 | 0 | 0 | 0 | 0 | 9 | 0 | 0 | 9 |
 | `the space study's choices (Q)` | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 9 | 9 |
 | `RM` | 0 | 0 | 0 | 0 | 0 | 8 | 0 | 0 | 8 |
-| `ST` | 0 | 0 | 0 | 0 | 0 | 0 | 8 | 0 | 8 |
-| `BB` | 0 | 0 | 0 | 6 | 0 | 0 | 0 | 0 | 6 |
 | `MS` | 0 | 0 | 0 | 0 | 6 | 0 | 0 | 0 | 6 |
 | `RC` | 0 | 0 | 0 | 0 | 0 | 6 | 0 | 0 | 6 |
-| `RUN` | 0 | 0 | 4 | 2 | 0 | 0 | 0 | 0 | 6 |
-| `RQ` | 0 | 0 | 2 | 3 | 0 | 0 | 0 | 0 | 5 |
-| `W` | 0 | 0 | 0 | 2 | 0 | 0 | 1 | 0 | 3 |
-| `research black box (BB-H1, BB-M1…)` | 0 | 0 | 0 | 3 | 0 | 0 | 0 | 0 | 3 |
+| `NET` | 0 | 0 | 4 | 0 | 0 | 0 | 0 | 0 | 4 |
+| `ST` | 0 | 0 | 0 | 0 | 0 | 0 | 4 | 0 | 4 |
+| `BB` | 0 | 0 | 0 | 3 | 0 | 0 | 0 | 0 | 3 |
+| `RQ` | 0 | 0 | 0 | 3 | 0 | 0 | 0 | 0 | 3 |
 | `PC` | 0 | 0 | 0 | 0 | 0 | 1 | 1 | 0 | 2 |
-| `SEC` | 0 | 0 | 0 | 2 | 0 | 0 | 0 | 0 | 2 |
+| `RUN` | 0 | 0 | 2 | 0 | 0 | 0 | 0 | 0 | 2 |
+| `W` | 0 | 0 | 0 | 1 | 0 | 0 | 1 | 0 | 2 |
 | `networking judges (NW)` | 0 | 0 | 0 | 1 | 1 | 0 | 0 | 0 | 2 |
 | `P-E, P-L` | 0 | 0 | 0 | 1 | 0 | 0 | 0 | 0 | 1 |
+| `UI` | 0 | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 1 |
+| `research black box (BB-H1, BB-M1…)` | 0 | 0 | 0 | 1 | 0 | 0 | 0 | 0 | 1 |
 
 ### By department
 
@@ -1632,27 +1626,30 @@ Testing 3.
 |---|---|---|---|---|---|---|---|---|---|---|---|
 | Round 4 | 17 | 8 | 12 | 11 | 20 | 20 | 25 | 19 (7 with the second designs) | 132 | 132 placed; none turned down | 102 Done, 99 of them seen fixed in round 5; 1 of the 132 in Testing at `2cfa9e2` |
 | Round 5 | 13 | 9 | 7 | 4 | 11 | 10 | 25 | none: the third designs instead | 79 | 79 placed; none turned down | none Done yet: 25 are merged and in Testing |
+| The short looks after round 5 | | 1 | 3 | | | | | | 4 | 4 placed; none turned down | SEC-18, BB-20 and BB-22 are merged and in Testing; BB-21 is merged in part |
 
-Where each round's tickets are now, and how severe they were filed. A row whose name ends in `-r5` is that department's round 5 file:
+Where each round's tickets are now, and how severe they were filed. A row whose name ends in `-r5` is that department's round 5 file, and in `-r5b` its short look after it:
 
 | Department | Filed | Critical | High | Medium | Low | Done | Testing | Doing | Ready | Backlog | Won't do |
 |---|---|---|---|---|---|---|---|---|---|---|---|
-| ARCH | 19 | 0 | 0 | 8 | 11 | 0 | 1 | 7 | 4 | 7 | 0 |
-| BB-r5 | 7 | 0 | 1 | 1 | 5 | 0 | 2 | 2 | 2 | 1 | 0 |
+| ARCH | 28 | 0 | 0 | 14 | 14 | 0 | 5 | 6 | 7 | 10 | 0 |
+| BB-r5 | 7 | 0 | 1 | 1 | 5 | 3 | 3 | 0 | 0 | 1 | 0 |
+| BB-r5b | 3 | 0 | 0 | 0 | 3 | 0 | 2 | 1 | 0 | 0 | 0 |
 | BB | 12 | 0 | 1 | 2 | 9 | 11 | 0 | 0 | 1 | 0 | 0 |
 | DOC-r5 | 11 | 0 | 2 | 3 | 6 | 0 | 11 | 0 | 0 | 0 | 0 |
 | DOC | 20 | 0 | 3 | 7 | 10 | 20 | 0 | 0 | 0 | 0 | 0 |
-| NET-r5 | 13 | 0 | 0 | 7 | 6 | 0 | 5 | 0 | 6 | 2 | 0 |
-| NET | 17 | 0 | 2 | 10 | 5 | 14 | 0 | 1 | 1 | 1 | 0 |
-| RUN-r5 | 4 | 0 | 0 | 2 | 2 | 0 | 0 | 0 | 4 | 0 | 0 |
+| NET-r5 | 13 | 0 | 0 | 7 | 6 | 0 | 11 | 0 | 0 | 2 | 0 |
+| NET | 17 | 0 | 2 | 10 | 5 | 14 | 1 | 1 | 0 | 1 | 0 |
+| RUN-r5 | 4 | 0 | 0 | 2 | 2 | 0 | 4 | 0 | 0 | 0 | 0 |
 | RUN | 11 | 0 | 3 | 3 | 5 | 9 | 0 | 2 | 0 | 0 | 0 |
-| SEC-r5 | 9 | 0 | 1 | 2 | 6 | 0 | 7 | 1 | 1 | 0 | 0 |
+| SEC-r5 | 9 | 0 | 1 | 2 | 6 | 6 | 3 | 0 | 0 | 0 | 0 |
+| SEC-r5b | 1 | 0 | 0 | 0 | 1 | 0 | 1 | 0 | 0 | 0 | 0 |
 | SEC | 8 | 0 | 0 | 2 | 6 | 8 | 0 | 0 | 0 | 0 | 0 |
-| UI-r5 | 10 | 0 | 0 | 5 | 5 | 0 | 0 | 7 | 3 | 0 | 0 |
-| UI | 20 | 0 | 3 | 7 | 10 | 15 | 0 | 2 | 2 | 1 | 0 |
-| UX-r5 | 25 | 0 | 3 | 10 | 12 | 0 | 0 | 5 | 20 | 0 | 0 |
+| UI-r5 | 10 | 0 | 0 | 5 | 5 | 0 | 10 | 0 | 0 | 0 | 0 |
+| UI | 20 | 0 | 3 | 7 | 10 | 15 | 4 | 0 | 0 | 1 | 0 |
+| UX-r5 | 25 | 0 | 3 | 10 | 12 | 0 | 12 | 11 | 1 | 0 | 1 |
 | UX | 25 | 0 | 6 | 13 | 6 | 25 | 0 | 0 | 0 | 0 | 0 |
-| **All** | 211 | 0 | 25 | 82 | 104 | 102 | 26 | 27 | 44 | 12 | 0 |
+| **All** | 224 | 0 | 25 | 88 | 111 | 111 | 67 | 21 | 9 | 15 | 1 |
 
 ### The program
 
@@ -1667,6 +1664,7 @@ Where each round's tickets are now, and how severe they were filed. A row whose 
 | Wave 1 whole: sixteen lanes merged | `16ff8a0`, the build round 5 tests | 2,017 | 8,301,344 (69 %) | not measured again as a whole. The Status page answers 937 times a second at one client where it answered 194 (RUN-7, the rest builder) | 29 | 41 | not counted again |
 | The joins lane merged | `2fe3ce8` | 2,026 | 8,305,496 (69 %) | not measured again | 29 | 41 | wickd's own times are kept to the microsecond |
 | Nine more lanes merged (docs, shield, security, the lifecycle's part 1, ST-1, ARCH-1, steady's part 1, install's second round, roads) | `2cfa9e2`: **the lead fills this row from its gate** | the lanes' own gates: docs 2,032; shield 2,030; ARCH-1 2,040; lifecycle 2,043; security 2,045; ST-1 2,048; roads 2,071; steady 2,085, with most of the others merged in | the lanes' own: docs 8,307,288; shield 8,313,960; ARCH-1 8,316,472; ST-1 8,317,768; security 8,321,280; lifecycle 8,324,128; roads 8,344,656; steady 8,356,664 (70 %), with most of the others merged in | on the recorded board a full refresh keeps 137,761 bytes of the machine's answers where it kept 619,910, and runs 83 programs where it ran 192 (ARCH-17). RUN on `16ff8a0`, on the Mac: 15.1 MB after 632 pages where round 4 saw 21.3; 384 MB under 256 clients that never read (RUN-12) | 29 | 41 | three parameters more: `connections_kept_free`, `answers_kept_most_kib`, `survey_kept_minutes` |
+| Wave 4's end and wave 5 merged | `21f0ca8`: **the lead fills this row from its gate** | the structure lane's own gate, some merges before the head: 2,211, and a one-minute soak | the same gate: 8,555,008 (71 %) | the ledger: 61.2 MiB at today's caps, table by table (MS-7); a full refresh keeps 137,761 bytes of answers (ARCH-17). Not measured on the board | 29 | 41 | five parameters more since round 5: `connections_kept_free`, `answers_kept_most_kib`, `survey_kept_minutes`, `answer_send_crowded_seconds`, `answers_held_most_mib` |
 
 ### The code rule's nine numbers
 
@@ -1699,6 +1697,14 @@ limit: ARCH-1's two pairs took the lines written twice from 500 to 400, and the 
 mended the third pair and most of the fourth. The registry's own test of the layers reads no code below a file's first
 `#[cfg(test)]` (K-84).
 
+At `50110b2`, by the structure builder's print (the bits lane has since brought one function under its listed length): 10 functions over 100 lines (the longest 205),
+3 files over 1,500 (the largest 2,000), 7 nestings over six levels, a circle of 5 server
+modules where there were 26 and none in core or the router package, 356 lines written twice,
+8 ways out of the trait's order, 28 lines across a layer, and 1 file that still runs a command
+outside a plan (`boot.rs`, ARCH-3's fifth place). The list of known exceptions holds 51 rows
+where it held 71. Rule 9 counts every way a program is started now (SEC-16), and the layers'
+test reads a file to its end (K-84).
+
 ### Features ([features.md](features.md))
 
 | Round | Commit | Built | Partly | Missing | Not planned | Out of reach | All | Built or partly, of what is not decided against |
@@ -1707,6 +1713,7 @@ mended the third pair and most of the fourth. The registry's own test of the lay
 | Round 4 | `8437f28` | 155 | 49 | 90 | 41 | 2 | 337 | 61 % (179.5 of 294) |
 | Sixteen lanes merged; storage and hosting in scope | `16ff8a0` | 180 | 31 | 103 | 36 | 2 | 352 | 62 % (195.5 of 314) |
 | Round 5 whole; the hosting record's rows | `2cfa9e2` | 181 | 31 | 104 | 36 | 2 | 354 | 62 % (196.5 of 316) |
+| Wave 5 merged | `21f0ca8` | 185 | 30 | 101 | 36 | 2 | 354 | 63 % (200 of 316) |
 
 "Built" fell by eleven: the departments showed eleven built features to be only partly there.
 The web merge finished two more, and RUN then showed those two to be partly there as well.
@@ -1737,10 +1744,17 @@ more was built, and more is wanted. The architect's third designs added two rows
 backup server that a hijacked computer cannot empty, 13.27; the add-on catalogue, 13.28), and
 every row of storage and hosting names its stories now.
 
+Wave 5 changed six rows, by the builders' tests: a channel chosen at start (4.9), a web check
+over HTTPS (11.31) and trying wick on a laptop (14.25) are built, in Testing; settings from
+OpenWrt (12.9) have a reader and no page, and the state view (11.53) a page and no API, so
+both rows are partly; a device row's two actions (11.15) are built, in Testing, since the
+pages lane's step A. Of the 60 features nearly everyone expects,
+48 are built, 4 partly and 6 missing.
+
 | Named area | built | partly | missing | not planned | out of reach | All |
 |---|---|---|---|---|---|---|
 | Sub networks | 12 | 8 | 7 | 1 | 0 | 28 |
 | Tailscale | 7 | 3 | 11 | 1 | 0 | 22 |
 | Ad block | 16 | 0 | 4 | 1 | 0 | 21 |
 | Relays (every kind) | 5 | 1 | 11 | 6 | 0 | 23 |
-| Monitoring and observability | 24 | 3 | 17 | 2 | 0 | 46 |
+| Monitoring and observability | 26 | 3 | 15 | 2 | 0 | 46 |
