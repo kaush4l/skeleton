@@ -19,7 +19,7 @@
 
 use actix_web::http::StatusCode;
 use actix_web::{web, HttpRequest, HttpResponse};
-use wick_core::state::{Counted, Held, Row, Viewer};
+use wick_core::state::{At, Counted, Held, Row, Table, Viewer};
 use wick_core::{Action, Node};
 use wick_router::programs::TABLES;
 
@@ -144,6 +144,42 @@ pub fn table_screen(wick: &Wick, id: &str) -> Option<Node<Action>> {
         }
     };
     Some(screen(&found.counted, &found.rows, most, more))
+}
+
+/// For `/lifecycle` (ST-9): under each stage of a change, and wickd's own
+/// moments, the tables it writes and reads, each a link to its page. From
+/// the declarations alone: nothing is counted or asked.
+pub fn by_stage(wick: &Wick) -> Node<Action> {
+    let tables: Vec<&'static Table> = counts(wick).into_iter().map(|c| c.table).collect();
+    let moments = wick_core::Stage::ALL.into_iter().map(At::Stage).chain([At::Start, At::Tick, At::Request]);
+    let mut card = vec![
+        Node::heading("What each stage writes and reads"),
+        Node::muted("The tables of the state each stage touches, from their declarations; each opens its page on /state."),
+    ];
+    for at in moments {
+        let named = |writes: bool| {
+            let found: Vec<String> = tables
+                .iter()
+                .flat_map(|t| {
+                    t.steps
+                        .iter()
+                        .filter(move |s| s.at == at && s.writes == writes)
+                        .map(move |s| format!("[{}](/state/{}) (`{}`)", t.plain, t.id, s.function))
+                })
+                .collect();
+            if found.is_empty() {
+                "nothing".to_string()
+            } else {
+                found.join(", ")
+            }
+        };
+        let name = match at {
+            At::Stage(stage) => stage.name(),
+            other => other.word(),
+        };
+        card.push(Node::Markdown { text: format!("**{name}**: writes {}; reads {}.", named(true), named(false)) });
+    }
+    Node::card(card)
 }
 
 /// The renderer's page for the owner, with what this table adds and the
@@ -312,5 +348,27 @@ pub(crate) mod tests {
         assert!(!pages.contains(SECRET), "a secret was drawn");
         assert!(pages.contains(PERSONAL), "the owner sees a device's address");
         assert!(!journal.contains(SECRET) && !journal.contains(PERSONAL), "the journal holds neither");
+    }
+    /// ST-9: /lifecycle says under each stage which tables it writes and
+    /// reads, each a link to its page, and asks the machine nothing more
+    /// for it.
+    #[test]
+    fn the_lifecycle_page_names_each_stages_tables() {
+        let (wick, asked, folder) = counted_wick("state-lifecycle");
+        let (cookie, _) = crate::handler_tests::owner(&wick);
+        let body = actix_web::rt::System::new().block_on(async {
+            let app = init_service(crate::app(wick.clone(), 64 * 1024)).await;
+            asked.store(0, Ordering::SeqCst);
+            let page = call_service(&app, get("/lifecycle", &cookie).to_request()).await;
+            String::from_utf8_lossy(&read_body(page).await).to_string()
+        });
+        let _ = std::fs::remove_dir_all(folder);
+        assert!(body.contains("What each stage writes and reads"), "the card is on the page");
+        for (stage, link) in [("Look", "/state/answers"), ("Apply", "/state/journal"), ("Keep", "/state/settings-files")] {
+            let part = body.split(&format!("<strong>{stage}")).nth(1).unwrap_or_default();
+            let line = part.split("</p>").next().unwrap_or_default();
+            assert!(line.contains(&format!("href=\"{link}\"")), "{stage} names {link}: {line}");
+        }
+        assert_eq!(asked.load(Ordering::SeqCst), 0, "the stages' tables ask the machine nothing");
     }
 }

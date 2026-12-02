@@ -21,6 +21,8 @@
 //! Expert terms: introspection of in-memory state, per-part accounting.
 
 mod disk;
+#[cfg(test)]
+mod doc_tests;
 mod machine;
 pub mod page;
 
