@@ -368,7 +368,11 @@ fn table(columns: &[ColumnName], rows: &[Vec<Node<Action>>], pen: &mut Pen, out:
     out.push_str(&format!("<div class=\"table-wrap\"><table{class}><thead><tr>"));
     for (column, look) in columns.iter().zip(&looks) {
         let class = if look.is_empty() { String::new() } else { format!(" class=\"{look}\"") };
-        out.push_str(&format!("<th scope=\"col\"{class}>{}<small>{}</small></th>", escape(&column.plain), escape(&column.expert)));
+        // The expert word under the plain one, unless the plain one already
+        // says it ("driver / driver", "expert term / term": K-36).
+        let twice = column.plain.to_lowercase().contains(&column.expert.to_lowercase());
+        let expert = if twice { String::new() } else { format!("<small>{}</small>", escape(&column.expert)) };
+        out.push_str(&format!("<th scope=\"col\"{class}>{}{expert}</th>", escape(&column.plain)));
     }
     out.push_str("</tr></thead><tbody>");
     let was_in_cell = std::mem::replace(&mut pen.in_cell, true);
@@ -2808,6 +2812,21 @@ mod tests {
         assert!(out.contains("<form method=\"post\" action=\"/logout\" class=\"inline\" id=\"log-out\">"), "{out}");
         assert!(minify(STYLE).contains("@media (max-width: 719px){.account>form#log-out{display: none}}"));
         assert!(minify(STYLE).contains("@media (min-width: 720px){form.prefs button.log-out{display: none}}"));
+    }
+
+    /// K-36: a column's expert word is left out when its plain name already
+    /// says it; a word of its own stays.
+    #[test]
+    fn a_column_head_says_a_thing_once() {
+        let columns =
+            vec![ColumnName::new("driver", "driver"), ColumnName::new("expert term", "term"), ColumnName::new("address", "IP address")];
+        let out = draw(&Node::Table { columns, rows: vec![vec![Node::body("a"), Node::body("b"), Node::body("c")]] });
+        assert!(
+            out.contains(
+                "<th scope=\"col\">driver</th><th scope=\"col\">expert term</th><th scope=\"col\">address<small>IP address</small></th>"
+            ),
+            "{out}"
+        );
     }
 
     /// UX-12: under reduced motion a fold and a list change in place: the
