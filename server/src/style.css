@@ -372,8 +372,11 @@ header.top::before { background: var(--bar-rim) }
     border: 1px solid var(--bar-edge);
     border-radius: var(--radius-card);
     corner-shape: var(--corner);
-    /* 86 % solid: a blur under it would change nothing to see (UX-36). */
+    /* 94 % solid, and blurred, so the page's words under it never read
+       through it (UX-36's measure missed them; UX-49's picture showed them). */
     background: var(--bar-sheen), var(--sheet-fill);
+    -webkit-backdrop-filter: var(--bar-filter);
+    backdrop-filter: var(--bar-filter);
     box-shadow: var(--float-shadow);
     transform-origin: top right;
     opacity: 0;
@@ -425,6 +428,11 @@ form.prefs fieldset { margin: 0; padding: 0; border: 0; min-width: 0; display: g
 form.prefs legend { padding: 0; margin-bottom: 6px }
 form.prefs .segmented { width: 100% }
 form.prefs button.primary { width: 100% }
+/* Log out: in the bar from 720 px; on a phone the sheet's last row, so the
+   bar keeps one button and the page's title has the room (UX-49). */
+form.prefs button.log-out { width: 100% }
+@media (max-width: 719px) { .account > form#log-out { display: none } }
+@media (min-width: 720px) { form.prefs button.log-out { display: none } }
 
 /* The tools: Status, Guide, Concepts, Lifecycle, State. On a phone they float
    at the bottom as a tab bar, within reach of a thumb. */
@@ -759,7 +767,9 @@ nav.simple ul.after:empty { display: none }
       border-radius: var(--radius-sheet);
       corner-shape: var(--corner);
       background: var(--bar-sheen), var(--sheet-fill);
-      /* 86 % solid: a blur under it would change nothing to see (UX-36). */
+      /* 94 % solid, and blurred: the page's words never read through it. */
+      -webkit-backdrop-filter: var(--bar-filter);
+      backdrop-filter: var(--bar-filter);
       box-shadow: var(--float-shadow);
       opacity: 0;
       translate: 0 24px;
@@ -1479,7 +1489,10 @@ thead th { text-wrap: balance }
   100% { --fade-start: 24px; --fade-end: 0px }
 }
 
-/* A plan's "What changes": what goes, and what comes. */
+/* A plan's "What changes": what goes, and what comes, beside the name
+   (the table as wide as its words, not its card: UX-47). */
+table.diff { width: auto }
+table.diff tbody th { min-width: 0; max-width: 11rem }
 table.diff td :is(pre) { padding: 8px 10px }
 table.diff td.was pre { background: rgb(var(--muted-rgb) / .1); box-shadow: inset 2px 0 0 rgb(var(--muted-rgb) / .6), inset 0 0 0 1px var(--hairline) }
 table.diff td.will pre { background: rgb(var(--ok-rgb) / .1); box-shadow: inset 2px 0 0 var(--ok), inset 0 0 0 1px rgb(var(--ok-rgb) / .3) }
@@ -1714,23 +1727,23 @@ meter, progress { width: 100%; height: 8px; border-radius: 999px; accent-color: 
 @media (max-width: 559px) {
   /* A wider table scrolls sideways, every column still readable. */
   .table-wrap > table:not(.rows) :is(th, td) { min-width: 6.5em }
-  .card table:not(.rows, .diff):has(> thead > tr > th:nth-child(3):last-child) > thead {
+  .card table.three > thead {
     position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap;
   }
-  .card table:not(.rows, .diff):has(> thead > tr > th:nth-child(3):last-child),
-  .card table:not(.rows, .diff):has(> thead > tr > th:nth-child(3):last-child) > tbody { display: block; width: 100% }
-  .card table:not(.rows, .diff):has(> thead > tr > th:nth-child(3):last-child) > tbody > tr {
+  .card table.three,
+  .card table.three > tbody { display: block; width: 100% }
+  .card table.three > tbody > tr {
     display: grid;
     grid-template-columns: minmax(6.5em, 1fr) minmax(0, 1.25fr);
     column-gap: 12px;
     padding: 10px 0;
     border-bottom: 1px solid var(--hairline);
   }
-  .card table:not(.rows, .diff):has(> thead > tr > th:nth-child(3):last-child) > tbody > tr:last-child { border-bottom: 0 }
-  .card table:not(.rows, .diff):has(> thead > tr > th:nth-child(3):last-child) > tbody > tr > * { display: block; padding: 0; border: 0 }
-  .card table:not(.rows, .diff):has(> thead > tr > th:nth-child(3):last-child) > tbody > tr > :nth-child(2) { grid-row: 2; grid-column: 1; font-size: var(--caption) }
-  .card table:not(.rows, .diff):has(> thead > tr > th:nth-child(3):last-child) > tbody > tr > :nth-child(3) { grid-row: 1 / span 2; grid-column: 2; text-align: right }
-  .card table:not(.rows, .diff):has(> thead > tr > th:nth-child(3):last-child) > tbody > tr > :nth-child(3) .row { justify-content: flex-end }
+  .card table.three > tbody > tr:last-child { border-bottom: 0 }
+  .card table.three > tbody > tr > * { display: block; padding: 0; border: 0 }
+  .card table.three > tbody > tr > :nth-child(2) { grid-row: 2; grid-column: 1; font-size: var(--caption) }
+  .card table.three > tbody > tr > :nth-child(3) { grid-row: 1 / span 2; grid-column: 2; text-align: right }
+  .card table.three > tbody > tr > :nth-child(3) .row { justify-content: flex-end }
   /* A sentence in the third column starts on its own line under the
      name, flush left, the whole width (UX-27). */
   .card table:not(.rows, .diff) > tbody > tr:has(> :nth-child(3):last-child p:not(.nowrap)) > :nth-child(3) { grid-row: 3; grid-column: 1 / -1; margin-top: 4px; text-align: start }

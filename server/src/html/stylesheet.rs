@@ -35,9 +35,10 @@ pub(super) const BASE: &str = include_str!("../base.css");
 
 /// A page a skin draws, and a page it does not (`page` writes `data-skin`,
 /// or the class `wick`). Every rule of wick's look starts with the second,
-/// so it is short: `:root.wick` weighs what `:root:not([data-skin])` did.
+/// so it is short (`.wick`): it comes after the theme's `:root` tokens,
+/// so as much weight wins, and it sets none of the night tokens' names.
 pub(super) const SKINNED: &str = ":root[data-skin]";
-pub(super) const UNSKINNED: &str = ":root.wick";
+pub(super) const UNSKINNED: &str = ".wick";
 
 /// Every rule of (minified) `css`, kept to pages where `root` holds.
 /// `html` and `:root` become `root` itself, and a view transition's parts

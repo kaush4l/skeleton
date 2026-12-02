@@ -351,10 +351,13 @@ fn table(columns: &[ColumnName], rows: &[Vec<Node<Action>>], pen: &mut Pen, out:
     let numbers = looks.iter().filter(|look| **look == "num").count();
     let words = numbers * 2 < columns.len();
     let records = words && columns.len() >= FEWEST_RECORD_COLUMNS;
+    // A table of three columns reads as a list on a phone (style.css).
     let class = if looks.contains(&"was") && looks.contains(&"will") {
         " class=\"diff\""
     } else if pairs {
-        " class=\"pairs\""
+        " class=\"pairs three\""
+    } else if columns.len() == 3 {
+        " class=\"three\""
     } else if records && columns.len() < RECORD_COLUMNS {
         " class=\"records few\""
     } else if records {
@@ -1178,9 +1181,11 @@ fn header(title: &str, frame: &Frame, out: &mut String) {
             let checked = if frame.glass == on { " checked" } else { "" };
             out.push_str(&format!("<label><input type=\"radio\" name=\"glass\" value=\"{glass}\"{checked}><span>{glass}</span></label>"));
         }
-        out.push_str("</div></fieldset><button type=\"submit\" class=\"primary\">Use</button></form>");
+        // On a phone Log out is the sheet's last row (UX-49): it sends the
+        // bar's own log-out form, which a phone does not show.
+        out.push_str("</div></fieldset><button type=\"submit\" class=\"primary\">Use</button><button type=\"submit\" form=\"log-out\" class=\"secondary destructive log-out\">Log out</button></form>");
         out.push_str(&format!(
-            "<form method=\"post\" action=\"/logout\" class=\"inline\">{}<button type=\"submit\" class=\"secondary\">Log out</button></form></div>",
+            "<form method=\"post\" action=\"/logout\" class=\"inline\" id=\"log-out\">{}<button type=\"submit\" class=\"secondary\">Log out</button></form></div>",
             csrf_field(frame.csrf)
         ));
     }
@@ -1696,7 +1701,7 @@ mod tests {
 
     #[test]
     fn long_words_wrap_instead_of_pushing_the_page_sideways() {
-        let scope = ":where(:root.wick) ";
+        let scope = ":where(.wick) ";
         let selectors: Vec<String> = ["h1", "h2", "h3", "h4", "h5", "p", "li", "code", "label", "summary", ".field-name"]
             .iter()
             .map(|s| format!("{scope}{s}"))
@@ -1809,7 +1814,7 @@ mod tests {
     fn the_skins_base_and_wicks_look_never_reach_each_other() {
         let css = stylesheet();
         assert!(css.contains(":where(:root[data-skin]) .card{"), "the base reaches skinned pages only");
-        assert!(css.contains(":where(:root.wick) .card{"), "the glass reaches the other pages only");
+        assert!(css.contains(":where(.wick) .card{"), "the glass reaches the other pages only");
         let look = scoped(&minify(STYLE), UNSKINNED);
         for kept_out in [".glance", ".help-column", "skin-"] {
             assert!(!look.contains(kept_out), "wick's look leaves {kept_out} to the skins");
@@ -2204,7 +2209,7 @@ mod tests {
             columns: vec![ColumnName::new("what", "setting"), ColumnName::new("expert term", "term"), ColumnName::new("now", "value")],
             rows: vec![vec![Node::body("Network name"), Node::muted("SSID"), Node::body("home")]],
         };
-        assert!(draw_page(&pairs).contains("<table class=\"pairs\">"), "{}", draw_page(&pairs));
+        assert!(draw_page(&pairs).contains("<table class=\"pairs three\">"), "{}", draw_page(&pairs));
         let numbers = Node::Table {
             columns: vec![
                 ColumnName::new("connection", "interface"),
@@ -2682,9 +2687,13 @@ mod tests {
     /// do not.
     #[test]
     fn only_a_layer_with_something_under_it_blurs() {
-        for idle in [".frame.simple > nav.menu.simple", "form.prefs[popover]", "nav.menu.simple[popover]"] {
-            assert!(!rules_for(idle).contains("backdrop-filter"), "{idle} has no blur: {}", rules_for(idle));
+        assert!(!rules_for(".frame.simple > nav.menu.simple").contains("backdrop-filter"), "the rail has no blur");
+        // A sheet is blurred: at 94 % the page's words under it still read
+        // through it sharp without one, and it is open only a moment.
+        for sheet in ["form.prefs[popover]", "nav.menu.simple[popover]"] {
+            assert!(rules_for(sheet).contains("backdrop-filter: var(--bar-filter)"), "{sheet}: {}", rules_for(sheet));
         }
+        assert!(stylesheet().contains("--sheet-alpha:0.94;"));
         assert!(rules_for("nav.tools").contains("backdrop-filter: var(--bar-filter)"), "the tab bar keeps its glass");
     }
 
@@ -2706,7 +2715,7 @@ mod tests {
     #[test]
     fn every_action_of_a_record_is_in_sight() {
         let css = stylesheet();
-        assert!(css.contains("@container style(--list: 1){:where(:root.wick) .records>tbody"), "wick's records are wick's");
+        assert!(css.contains("@container style(--list: 1){:where(.wick) .records>tbody"), "wick's records are wick's");
         assert!(
             css.contains("@container (max-width:719px){:where(:root[data-skin]) table.records,"),
             "the skins list a narrow table of records"
@@ -2784,6 +2793,21 @@ mod tests {
         assert!(css.contains("@media (forced-colors: active){:root{--bar-filter: none;"), "no blur under forced colours");
         assert!(css.contains("form.prefs:popover-open{opacity: 0;scale: .6;"), "a sheet grows from its button");
         assert!(css.contains("animation: tab-thins linear both;animation-timeline: scroll(root)"));
+    }
+
+    /// UX-49: on a phone Log out is the sheet's last row, sending the bar's
+    /// own log-out form; the bar keeps one button.
+    #[test]
+    fn a_phone_logs_out_from_the_sheet() {
+        let layouts = wick_router::layout::built_in(&wick_router::registry::all_ids()).unwrap_or_default();
+        let out = page("Status", &simple_frame(&layouts, "/"), &Node::column(vec![Node::title("Status")]));
+        assert!(
+            out.contains("<button type=\"submit\" form=\"log-out\" class=\"secondary destructive log-out\">Log out</button></form>"),
+            "{out}"
+        );
+        assert!(out.contains("<form method=\"post\" action=\"/logout\" class=\"inline\" id=\"log-out\">"), "{out}");
+        assert!(minify(STYLE).contains("@media (max-width: 719px){.account>form#log-out{display: none}}"));
+        assert!(minify(STYLE).contains("@media (min-width: 720px){form.prefs button.log-out{display: none}}"));
     }
 
     /// UX-12: under reduced motion a fold and a list change in place: the
