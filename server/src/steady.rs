@@ -49,8 +49,9 @@
 //!    `answer_send_crowded_seconds` instead, so a reading client does not
 //!    wait out the never-reading ones; and while answers not taken hold
 //!    more than `answers_held_most_mib`, the connections whose answers
-//!    have stalled longest are cut (RUN-16) and the page is made; only
-//!    answers still being read beyond twice that limit refuse one: 503.
+//!    have stalled longest are cut (RUN-16) and the page is made; beyond
+//!    twice the limit the oldest untaken are cut however lately they
+//!    moved, and a page is refused (503) only if that is not enough.
 //!    An answer is held as pieces that own their bytes, so a stalled one
 //!    holds what is left of it, counted (RUN-12).
 //! 7. **A body never read.** A request that sent a body the guard did not
@@ -639,11 +640,7 @@ pub async fn steady(
     let sends_a_body = sends_a_body(req.headers());
     // Answers not taken hold too much: make no new page until they are
     // taken or cut (RUN-12). Static files are small and refusals need them.
-    // Untaken answers hold too much: the stalled ones are cut first (RUN-16);
-    // only what reading clients hold beyond twice the limit refuses a page.
-    let freed = if kind == Kind::Files { 0 } else { cut_the_stalled(&steady) };
-    let still = steady.held_bytes().saturating_sub(freed);
-    let too_busy = (kind != Kind::Files && still > steady.held_most.saturating_mul(2)).then_some(Refused::TooBusy);
+    let too_busy = (kind != Kind::Files).then(|| over_the_held_limit(&steady)).flatten();
     let answer = match steady.head_problem(&req).or(too_busy) {
         // Refused before anything else ran: an ordinary answer.
         Some(refused) => Ok(req.into_response(refused.answer_to(asker)).map_into_right_body()),
@@ -704,6 +701,19 @@ pub async fn steady(
 fn sends_a_body(headers: &header::HeaderMap) -> bool {
     let length = headers.get(header::CONTENT_LENGTH).and_then(|v| v.to_str().ok()).and_then(|v| v.trim().parse::<u64>().ok());
     headers.contains_key(header::TRANSFER_ENCODING) || length.is_some_and(|n| n > 0)
+}
+
+/// Untaken answers hold too much: the stalled ones are cut first (RUN-16),
+/// then, beyond twice the limit, the oldest untaken however lately they
+/// moved; a page is refused only when nothing could be cut, since what a
+/// cut lets go is gone as soon as the web server sees its connection end.
+fn over_the_held_limit(steady: &Steady) -> Option<Refused> {
+    let ceiling = steady.held_most.saturating_mul(2);
+    let mut freed = cut_the_stalled(steady, STALLED_AT_LEAST);
+    if answers_in_hand(Duration::ZERO) > ceiling {
+        freed += cut_the_stalled(steady, Duration::ZERO);
+    }
+    (freed == 0 && answers_in_hand(Duration::ZERO) > ceiling).then_some(Refused::TooBusy)
 }
 
 /// Sample how late this worker turns to its work, every `wait_every`, for
@@ -772,16 +782,9 @@ thread_local! {
 /// sooner than this (RUN-16).
 const STALLED_AT_LEAST: Duration = Duration::from_millis(250);
 
-/// While untaken answers hold more than `held_most`, cut this worker's
-/// connections whose answers have stalled longest, until what they hold is
-/// let go: a never-reading crowd loses its answers instead of every other
-/// client being refused (RUN-16). The bytes the cuts let go, counted now;
-/// the web server drops them as it sees each connection end.
-fn cut_the_stalled(steady: &Steady) -> usize {
-    let over = steady.held_bytes().saturating_sub(steady.held_most);
-    if over == 0 {
-        return 0;
-    }
+/// This worker's answers in hand (not cut), of those stalled at least
+/// `stalled_at_least`, oldest first.
+fn in_hand_stalled(stalled_at_least: Duration) -> Vec<(Instant, Rc<Connection>)> {
     let now = Instant::now();
     let mut stalled: Vec<(Instant, Rc<Connection>)> = IN_HAND.with(|list| {
         let mut list = list.borrow_mut();
@@ -789,17 +792,31 @@ fn cut_the_stalled(steady: &Steady) -> usize {
         list.iter()
             .filter_map(Weak::upgrade)
             .filter(|c| c.due.get().is_some() && c.holding.get() > 0)
-            .filter_map(|c| c.moved.get().filter(|moved| now.saturating_duration_since(*moved) >= STALLED_AT_LEAST).map(|moved| (moved, c)))
+            .filter_map(|c| c.moved.get().filter(|moved| now.saturating_duration_since(*moved) >= stalled_at_least).map(|moved| (moved, c)))
             .collect()
     });
     stalled.sort_by_key(|(moved, _)| *moved);
+    stalled
+}
+
+/// The bytes this worker's answers in hand hold, cut ones left out.
+fn answers_in_hand(stalled_at_least: Duration) -> usize {
+    in_hand_stalled(stalled_at_least).iter().map(|(_, c)| c.holding.get()).sum()
+}
+
+/// While untaken answers hold more than `held_most`, cut this worker's
+/// connections whose answers have stalled longest (at least `stalled_at_least`), until what they hold is
+/// let go: a never-reading crowd loses its answers instead of every other
+/// client being refused (RUN-16). The bytes the cuts let go, counted now;
+/// the web server drops them as it sees each connection end.
+fn cut_the_stalled(steady: &Steady, stalled_at_least: Duration) -> usize {
+    let over = answers_in_hand(Duration::ZERO).saturating_sub(steady.held_most);
     let mut freed = 0;
-    for (_, connection) in stalled {
+    for (_, connection) in in_hand_stalled(stalled_at_least) {
         if freed >= over {
             break;
         }
         freed += connection.holding.replace(0);
-        connection.due.set(None);
         connection.close();
     }
     freed
@@ -875,6 +892,8 @@ impl Connection {
     /// Close the connection both ways: the web server sees it end at its
     /// next write and drops it, with the answer it held.
     fn close(&self) {
+        // Its answer is let go: it is no longer one in hand to cut or count.
+        self.due.set(None);
         let _ = self.socket.shutdown(std::net::Shutdown::Both);
         self.steady.not_taken.fetch_add(1, Ordering::Relaxed);
     }
