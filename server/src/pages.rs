@@ -37,6 +37,7 @@
 //! | `GET /concepts` | every job with its ways, options and numbers (`concepts.rs`) |
 //! | `GET /lifecycle` | how a change happens, and which code does each stage |
 //! | `GET /state`, `GET /state/{table}` | the state view: every table wick keeps or reads, and one table's rows (`state/page.rs`, added from `api::routes`) |
+//! | `GET /api/state`, `GET /api/state/{table}` | the same tables as JSON, for an agent with read scope: counts, or one table's rows (`api.rs`) |
 //! | `GET/POST /login`, `POST /logout`, `POST /prefs` | login, and the layout and theme picker |
 //! | `GET /skins/{name}.css` | a layout's skin, after `/style.css` (`look.rs`) |
 //! | `POST /admin/...` | the owner's password, tokens and logins (`account.rs`) |
@@ -98,12 +99,21 @@ pub const GUIDE_PAGES: &[(&str, &str)] = &[
     ("glossary", include_str!("../../GLOSSARY.md")),
     ("moving-from-dd-wrt", include_str!("../../docs/manual/moving-from-dd-wrt.md")),
     ("course", include_str!("../../docs/learn/README.md")),
+    ("the-state", include_str!("../../docs/manual/the-state.md")),
 ];
+
+/// The guide's "Where to read" list, before the chapters.
+const GUIDE_INDEX: &str = "- [The glossary: every word these pages use](/guide/glossary)\n- [How a change happens](/lifecycle): the six stages, and the code that does each one.\n- [The state](/guide/the-state): every table wick keeps or reads, and what it means.\n- [Learn networking](/guide/course): a course for anyone aged about 10 to 14, with this router as the lab.\n- [Moving from DD-WRT](/guide/moving-from-dd-wrt): what comes across from a DD-WRT router, and what is not built yet.\n";
 
 /// Where each guide page's text lives in the project, so its relative
 /// links can be read ([`project_links`]).
-const GUIDE_FOLDERS: &[(&str, &str)] =
-    &[("how-to-read", "docs/manual"), ("glossary", ""), ("moving-from-dd-wrt", "docs/manual"), ("course", "docs/learn")];
+const GUIDE_FOLDERS: &[(&str, &str)] = &[
+    ("how-to-read", "docs/manual"),
+    ("glossary", ""),
+    ("moving-from-dd-wrt", "docs/manual"),
+    ("course", "docs/learn"),
+    ("the-state", "docs/manual"),
+];
 
 /// The files in the project the guide serves as its own pages.
 const SERVED: &[(&str, &str)] = &[
@@ -111,6 +121,7 @@ const SERVED: &[(&str, &str)] = &[
     ("GLOSSARY.md", "/guide/glossary"),
     ("docs/manual/moving-from-dd-wrt.md", "/guide/moving-from-dd-wrt"),
     ("docs/learn/README.md", "/guide/course"),
+    ("docs/manual/the-state.md", "/guide/the-state"),
 ];
 
 /// How long after a change was undone by itself the pages still say so
@@ -1445,7 +1456,7 @@ fn place_page(
 /// what is not as the program itself says it (so no count or list here can
 /// go stale, docs/judging CD3-04), and how to read the guide (UI3-12).
 async fn guide(req: HttpRequest, wick: web::Data<Wick>) -> HttpResponse {
-    let mut index = String::from("- [The glossary: every word these pages use](/guide/glossary)\n- [How a change happens](/lifecycle): the six stages, and the code that does each one.\n- [Learn networking](/guide/course): a course for anyone aged about 10 to 14, with this router as the lab.\n- [Moving from DD-WRT](/guide/moving-from-dd-wrt): what comes across from a DD-WRT router, and what is not built yet.\n");
+    let mut index = String::from(GUIDE_INDEX);
     for layout in wick.layouts.iter().filter(|l| l.follows.is_some() && l.not_planned_count() > 0) {
         let product = layout.follows.clone().unwrap_or_default();
         index.push_str(&format!("- [{product} menu items wick-router does not do, and why](/old/{})\n", layout.id));
@@ -1584,6 +1595,7 @@ async fn guide_page(req: HttpRequest, wick: web::Data<Wick>, page: web::Path<Str
         "glossary" => ("Glossary", "The words, plain first and expert beside"),
         "moving-from-dd-wrt" => ("Moving from DD-WRT", "What you can do now, in order, and what is not built yet"),
         "course" => ("Learn networking", "The course: its lessons, in order"),
+        "the-state" => ("The state", "Every table wick keeps or reads, and what it means"),
         _ => ("How to read this guide", "How each chapter is laid out, and the words it uses"),
     };
     let folder = GUIDE_FOLDERS.iter().find(|(n, _)| *n == name).map_or("", |(_, f)| *f);
@@ -2368,6 +2380,12 @@ mod tests {
     fn the_guide_pages_are_built_in() {
         assert!(GUIDE_PAGES.iter().any(|(name, text)| *name == "how-to-read" && text.contains("# How to read this manual")));
         assert!(GUIDE_PAGES.iter().any(|(name, text)| *name == "glossary" && text.contains("| **job** |")));
+        // The state lane's need: its chapter is a guide page, listed in the index.
+        assert!(GUIDE_PAGES.iter().any(|(name, _)| *name == "the-state"));
+        assert!(SERVED.iter().any(|(file, at)| *file == "docs/manual/the-state.md" && *at == "/guide/the-state"));
+        assert!(GUIDE_INDEX.contains("- [The state](/guide/the-state): every table wick keeps or reads, and what it means."));
+        let table: String = include_str!("pages.rs").lines().take_while(|l| l.starts_with("//!")).collect::<Vec<_>>().join("\n");
+        assert!(table.contains("`GET /api/state`") && table.contains("`GET /api/state/{table}`"), "the route table names the state's API");
     }
 
     #[test]
