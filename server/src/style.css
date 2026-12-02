@@ -992,6 +992,9 @@ dl.metrics .problem dd { color: var(--problem) }
    stay for screen readers, and why is written once under the tiles. */
 dl.metrics .warning dd { font-size: 0 }
 dl.metrics .warning dd::before { content: "—" / ""; font-size: var(--heading-lg); color: var(--muted) }
+/* A value that is a sentence is said under the tiles (UX-45). */
+dl.metrics .said dd { font-size: 0 }
+dl.metrics .said dd::before { content: "said below" / ""; font-size: var(--small); letter-spacing: var(--small-tracking); color: var(--muted) }
 dl.metrics .metric:is(.ok, .problem, .warning) dt .name::before { content: ""; display: inline-block; width: 7px; height: 7px; margin-right: 6px; border-radius: 50%; background: var(--m); vertical-align: 1px }
 dl.metrics .ok { --m: var(--ok) }
 dl.metrics .problem { --m: var(--problem) }

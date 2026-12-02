@@ -238,6 +238,9 @@ pub fn draw(n: &Node<Action>, pen: &mut Pen, out: &mut String) {
 fn metrics(items: &[wick_core::Metric], out: &mut String) {
     out.push_str("<dl class=\"metrics\">");
     let mut unknown: Vec<(&str, Vec<&str>)> = Vec::new();
+    // A value that is a sentence is said under the tiles, in the card's
+    // words; its tile says so (UX-45: a tile holds a figure).
+    let mut said: Vec<(&str, String)> = Vec::new();
     for metric in items {
         if let wick_core::metric::Reading::Unknown(why) = &metric.reading {
             match unknown.iter_mut().find(|(reason, _)| reason == why) {
@@ -247,11 +250,19 @@ fn metrics(items: &[wick_core::Metric], out: &mut String) {
         }
         let (status, term, plain, value) =
             (status_class(metric.status()), escape(&metric.term), escape(&metric.plain), escape(&metric.reading.text()));
+        let sentence = matches!(&metric.reading, wick_core::metric::Reading::State { words, .. } if words.chars().count() > SHORT_VALUE);
+        if sentence {
+            said.push((&metric.plain, metric.reading.text()));
+        }
+        let status = if sentence { format!("{status} said") } else { status.to_string() };
         out.push_str(&format!(
             "<div class=\"metric {status}\"><dt title=\"{plain}: {term}\"><span class=\"name\">{plain}</span> <small>{term}</small></dt><dd>{value}</dd></div>"
         ));
     }
     out.push_str("</dl>");
+    for (name, words) in said {
+        out.push_str(&format!("<p>{}: {}</p>", escape(name), escape(&words)));
+    }
     for (why, names) in unknown {
         out.push_str(&format!("<p class=\"muted\">— {}: not known: {}</p>", escape(&names.join(", ")), escape(why)));
     }
@@ -1156,6 +1167,28 @@ mod tests {
             "{card}"
         );
         assert!(!card.contains("6px 6px 6px 22px"));
+    }
+
+    /// UX-45: a tile holds a figure; a value that is a sentence is said
+    /// under the tiles, its tile saying so (its words kept for a screen
+    /// reader).
+    #[test]
+    fn a_sentence_is_said_under_the_tiles_not_in_one() {
+        use wick_core::metric::Reading;
+        let items = vec![
+            wick_core::Metric::new(
+                "best",
+                "A better channel",
+                "advice",
+                Reading::State { words: "stay on channel 149 at 80 MHz".into(), good: Some(true) },
+            ),
+            wick_core::Metric::new("on", "Wi-Fi", "state", Reading::State { words: "on".into(), good: Some(true) }),
+        ];
+        let out = draw(&Node::Metrics { items });
+        assert!(out.contains("<div class=\"metric ok said\">"), "{out}");
+        assert!(out.contains("</dl><p>A better channel: stay on channel 149 at 80 MHz</p>"), "{out}");
+        assert!(out.contains("<div class=\"metric ok\"><dt title=\"Wi-Fi: state\">"), "a short value stays a figure: {out}");
+        assert!(rules_for("dl.metrics .said dd").contains("font-size: 0"));
     }
 
     fn rules_for(selector: &str) -> String {
