@@ -121,9 +121,9 @@ pub const LARGEST_DOWNLOAD: Parameter = Parameter {
 pub const MOST_LIST_TEXT: Parameter = Parameter {
     key: "most_list_text_kib",
     label: "Most list text held",
-    help: "The most the chosen lists may come to together, as downloaded (before a download, as the catalogue says they usually are). The default is the same as the largest download, so every list this page offers can be chosen on its own (the biggest, Phishing Army, is about 3,100 KiB). wickd itself never holds the lists: a short summary and the build read them, each in a process of its own that ends when it is done, and this limit bounds what those read at once. A list you turn off has its download removed.",
+    help: "The most the chosen lists may come to together, as downloaded (before a download, as the catalogue says they usually are). The default fits every list this page offers chosen together (about 9,800 KiB; the biggest, Phishing Army, is about 3,100 KiB). wickd itself never holds the lists: a short summary and the build read them, each in a process of its own that ends when it is done, and this limit bounds what those read at once. A list you turn off has its download removed.",
     unit: "KiB",
-    default: 4096,
+    default: 12_288,
     min: 256,
     max: 65_536,
 };
@@ -141,9 +141,9 @@ pub const FETCH_TIME: Parameter = Parameter {
 pub const MOST_NAMES: Parameter = Parameter {
     key: "most_blocked_names",
     label: "Most blocked names",
-    help: "The most names the blocklist may hold. dnsmasq keeps every name in its own memory (each about 24 bytes in each of the two files it reads, one for IPv4 answers and one for IPv6); about 150,000 names fit every list this page offers on its own.",
+    help: "The most names the blocklist may hold, counted after the chosen lists are joined: a name on two lists counts once, and a name a wildcard list already covers with its parent is left out. dnsmasq keeps every name in its own memory, about 24 bytes in each of the two files it reads (one for IPv4 answers, one for IPv6): 500,000 names take about 24 MB of dnsmasq's memory, 2,000,000 about 96 MB. The default fits every list this page offers chosen together (about 457,000 names before joining).",
     unit: "names",
-    default: 150_000,
+    default: 500_000,
     min: 1_000,
     max: 2_000_000,
 };
@@ -464,6 +464,10 @@ pub struct Seen {
     /// When the pause in the exemption table's file ends (seconds since
     /// 1970), if it holds one.
     pub paused_until: Option<u64>,
+    /// The downloaded lists of each kind joined, as the summary counted
+    /// them: exact names, and names with everything under them.
+    pub joined_exact: Option<build::JoinedLists>,
+    pub joined_wildcard: Option<build::JoinedLists>,
     pub source: String,
     pub notes: Vec<String>,
 }
@@ -1039,6 +1043,11 @@ fn draw_page(s: &Settings, seen: &Seen) -> Node<Action> {
     for note in &seen.notes {
         now.push(Node::row(vec![Node::badge("could not read", Status::Warning), Node::body(note.clone())]));
     }
+    for (kind, joined) in [("Exact lists", &seen.joined_exact), ("Wildcard lists", &seen.joined_wildcard)] {
+        if let Some(joined) = joined.as_ref().filter(|j| j.counts.from_lists > 0) {
+            now.push(Node::row(vec![Node::body(format!("{kind} joined")), Node::body(format!("{}.", joined.counts.words()))]));
+        }
+    }
     if let Some(Ok(counted)) = &seen.turned_away {
         now.push(Node::body(format!("Questions turned away today: {}.", counted.questions)));
     }
@@ -1411,8 +1420,11 @@ mod tests {
     fn the_chosen_lists_text_must_fit_what_wickd_may_hold() {
         let choose = |ids: &[&str]| Settings { lists: ids.iter().map(|id| ListChoice(id.to_string())).collect(), ..Settings::default() };
         let seen = Seen::default();
-        assert!(check_text_held(&choose(&["hagezi-light", "hagezi-fake", "hagezi-doh"]), &seen).is_empty(), "about 1,854 KiB fits 4,096");
-        let big = check_text_held(&choose(&["stevenblack", "phishing-army"]), &seen);
+        let every: Vec<&str> = CATALOGUE.iter().map(|l| l.id).collect();
+        assert!(check_text_held(&choose(&every), &seen).is_empty(), "every list together (about 9,774 KiB) fits the default");
+        let mut small = choose(&["stevenblack", "phishing-army"]);
+        small.tuning.apply(&changes(&[("most_list_text_kib", "4096")]), ABOUT.parameters);
+        let big = check_text_held(&small, &seen);
         assert!(big.iter().any(|p| p.says.contains("about 5526 KiB") && p.setting.as_deref() == Some("most_list_text_kib")), "{big:?}");
         let mut raised = choose(&["stevenblack", "phishing-army"]);
         raised.tuning.apply(&changes(&[("most_list_text_kib", "8192")]), ABOUT.parameters);

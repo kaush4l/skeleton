@@ -181,12 +181,14 @@ wickd's memory):
 
 ```rust
 pub const HOSTS_FILES: [(&str, &str); 2] = [(HOSTS_FILE, "0.0.0.0"), (HOSTS6_FILE, "::")];
-    for chunk in names.chunks(NAMES_PER_LINE) {
-        text.push_str(address);
+        if index % NAMES_PER_LINE == 0 {
+            text.push_str(address);
 ```
 
 Every name is written twice, in two files: once after `0.0.0.0`, once after `::`, a
-few names to a line. That is the sinkhole in three lines.
+few names to a line. That is the sinkhole in three lines. Before that, every chosen
+list's names go into one joined set (`Joined`), so a name on two lists is written
+once, and a name a wildcard list already covers with its parent is left out.
 
 ## What it cannot stop
 
