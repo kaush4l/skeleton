@@ -841,11 +841,12 @@ fn a_reading_client_is_answered_while_clients_that_never_read_hold_nearly_every_
     let _ = std::fs::remove_dir_all(folder);
 }
 
-/// RUN-12: while answers not taken hold more than `answers_held_most_mib`,
-/// a new page is refused 503 before it is made, so the bytes held stay
-/// within the limit and one answer more.
+/// RUN-12 and RUN-16: while answers not taken hold more than
+/// `answers_held_most_mib`, the stalled ones are cut when a page is asked
+/// for, and the page is made: the bytes held come back under the limit,
+/// and no reading client is refused.
 #[test]
-fn while_answers_not_taken_hold_too_much_no_new_page_is_made() {
+fn while_answers_not_taken_hold_too_much_the_stalled_ones_are_let_go() {
     let mut steady = Steady::new(&wick_core::Tuning::default());
     steady.held_most = 1024 * 1024;
     let (wick, folder) = wick_with("web-held", steady);
@@ -858,8 +859,13 @@ fn while_answers_not_taken_hold_too_much_no_new_page_is_made() {
     // Every answer let through before the limit was passed has been counted.
     let held = settled(|| wick.steady.held_bytes(), patient);
     let mut asking = connect(running.address);
-    assert_eq!(ask(&mut asking, &target, "/c/system"), Some(503), "no new page while they hold too much");
-    assert!(wick.steady.held_bytes() <= held, "and none was made");
+    // Stalled: no piece of theirs has gone for longer than a reading
+    // client ever waits between pieces.
+    std::thread::sleep(Duration::from_millis(400));
+    assert_eq!(ask(&mut asking, &target, "/c/system"), Some(200), "the page is made");
+    let under = || wick.steady.held_bytes() <= 1024 * 1024;
+    assert!(wait_until(patient, under), "the stalled answers are let go: {}", wick.steady.held_bytes());
+    assert!(held <= 2 * 1024 * 1024 || wick.steady.not_taken() >= 1, "by cutting them: {held}");
     drop(never_reading);
     let let_go = || wick.steady.held_bytes() == 0;
     assert!(wait_until(patient, let_go), "a closed connection's answer is let go: {}", wick.steady.held_bytes());
@@ -1081,4 +1087,31 @@ fn the_ledger_of_wickds_memory_at_its_caps_holds() {
     let bounded_otherwise = ["plans", "auto-check-reports", "graph-readings", "wrong-passwords"];
     assert!(not_in_bytes.iter().all(|id| bounded_otherwise.contains(id)), "a table without its bytes at the cap: {not_in_bytes:?}");
     assert!(sum < LEDGER_TODAY_MOST, "the ledger at today's caps: {} KiB", sum / 1024);
+}
+
+/// RUN-16: a crowd that never reads, well under `crowded_at`, whose
+/// untaken answers pass `answers_held_most_mib`, does not make a reading
+/// client's page 503: the oldest stalled answers are cut instead, and the
+/// page is made.
+#[test]
+fn a_crowd_holding_answers_over_the_limit_is_cut_and_a_reading_client_gets_its_page() {
+    let mut steady = Steady::new(&wick_core::Tuning::default());
+    steady.held_most = 1024 * 1024;
+    let (wick, folder) = wick_with("web-held-cut", steady);
+    let running = start(&wick, limits(), 64);
+    let target = target(running.address, &wick);
+    let crowd = load::never_read(&target, "/test/big?kib=512", 24, 8);
+    std::thread::sleep(Duration::from_millis(600));
+    assert!(wick.steady.held_bytes() > 1024 * 1024 || wick.steady.not_taken() > 0, "the crowd's answers passed the limit");
+    let mut statuses = Vec::new();
+    for _ in 0..5 {
+        let mut reading = connect(running.address);
+        statuses.push(ask(&mut reading, &target, "/c/system"));
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(statuses.iter().all(|s| *s == Some(200)), "every page is made: {statuses:?}");
+    assert!(wick.steady.not_taken() >= 1, "by cutting stalled answers");
+    drop(crowd);
+    stop(running);
+    let _ = std::fs::remove_dir_all(folder);
 }
