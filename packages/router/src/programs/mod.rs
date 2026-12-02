@@ -493,7 +493,7 @@ mod tables {
         ("nm-devices", "nmcli-devices.txt"),
         ("radios", "iw-dev.txt"),
         ("stations", "iw-wlp3s0-station-dump.txt"),
-        ("doors", "ss-tuanp.txt"),
+        ("listening", "ss-tuanp.txt"),
         ("name-servers", "resolvectl.txt"),
         ("queues", "tc-qdisc.json"),
     ];
@@ -544,9 +544,9 @@ mod tables {
         assert!(has(&rows("road-rules", "ip-rule.json"), "mark", "0x80000/0xff0000"));
         assert_eq!(rows("neighbours", "ip-neigh.json").len(), 5);
         assert!(has(&rows("radios", "iw-dev.txt"), "kind", "AP"));
-        assert!(has(&rows("doors", "ss-tuanp.txt"), "door", "22"));
+        assert!(has(&rows("listening", "ss-tuanp.txt"), "door", "22"));
         assert!(has(&rows("name-servers", "resolvectl.txt"), "link", "Global"));
-        let doors = rows("doors", "ss-tuanp.txt");
+        let doors = rows("listening", "ss-tuanp.txt");
         assert!(doors.iter().all(|r| !r.iter().any(|(k, _)| k == "peer")), "who talks to a door is never copied out");
     }
 }

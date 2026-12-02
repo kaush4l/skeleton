@@ -123,6 +123,10 @@ pub struct Step {
     /// when the plan becomes a proposal (`Proposal::from_way`); high until
     /// then. A way cannot set it.
     pub(crate) impact: Impact,
+    /// Why it is high impact, in its declaration's own words (the `does`
+    /// of the high change that allows it, finishing "it ..."): set with
+    /// `impact`, by core. `None` for a low step (UI-39, A199).
+    pub(crate) reason: Option<&'static str>,
     /// The way whose declaration this step runs and is undone under, when
     /// it is not the plan's own way: in a handover plan, the old way's stop
     /// steps run as the old way (`Proposal::handover`). `None`: the plan's
@@ -133,12 +137,27 @@ pub struct Step {
 
 impl Step {
     pub fn new(says: impl Into<String>) -> Step {
-        Step { says: says.into(), commands: Vec::new(), undo: Vec::new(), notice: None, impact: Impact::High, way: None }
+        Step { says: says.into(), commands: Vec::new(), undo: Vec::new(), notice: None, impact: Impact::High, reason: None, way: None }
     }
 
     /// How much harm this step could do (see [`Impact`]).
     pub fn impact(&self) -> Impact {
         self.impact
+    }
+
+    /// Why this step is high impact, in its declaration's words, if it is.
+    pub fn reason(&self) -> Option<&'static str> {
+        self.reason
+    }
+
+    /// The step's impact as a person reads it: its own reason when it is
+    /// high ("high impact: it seals every secret ..."), else the general
+    /// sentence (UI-39).
+    pub fn impact_words(&self) -> String {
+        match (self.impact, self.reason) {
+            (Impact::High, Some(does)) => format!("high impact: it {does}"),
+            (impact, _) => impact.says().to_string(),
+        }
     }
 
     /// The way this step runs as, when it is not the plan's own way (the

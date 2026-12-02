@@ -280,6 +280,9 @@ pub struct Station {
     pub rx_bytes: Option<u64>,
     /// Bytes the access point sent to this device.
     pub tx_bytes: Option<u64>,
+    /// How long ago the access point last heard it, in milliseconds
+    /// (`inactive time`).
+    pub inactive_ms: Option<u64>,
 }
 
 pub fn parse_devices(text: &str) -> Vec<Radio> {
@@ -595,6 +598,7 @@ pub fn parse_stations(text: &str) -> Vec<Station> {
             "connected time" => station.connected_seconds = first_number(value).map(u64::from),
             "rx bytes" => station.rx_bytes = value.trim().parse().ok(),
             "tx bytes" => station.tx_bytes = value.trim().parse().ok(),
+            "inactive time" => station.inactive_ms = first_number(value).map(u64::from),
             _ => {}
         }
     }
@@ -1250,6 +1254,7 @@ mod tests {
             connected_seconds: Some(394),
             rx_bytes: Some(3_222_855),
             tx_bytes: Some(106_843_693),
+            inactive_ms: Some(9_982),
         };
         assert_eq!(stations, [expected]);
     }

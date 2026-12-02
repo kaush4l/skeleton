@@ -13,6 +13,20 @@ and speaker on the home network, and for each one it tells you a few things.
   serial number. Some phones make up a new hardware address for each
   network they join, so they are harder to follow from place to place. The
   page marks those as **private**.
+- For a device on the Wi-Fi: how much it **got and sent** since it joined,
+  how **fast** it is downloading and uploading **now**, how long it has been
+  **joined**, and when the router **last heard** it. Under the table, the
+  whole house on the Wi-Fi added up.
+
+**When names are missing.** A device's name is written in one place: the
+address pool's lease file. On the board that file sits in a folder only
+root may open, so wickd can read it only through its root helper, which
+comes with wickd installed as the service (`sudo wickd install`, then
+`sudo wickd install --apply`). When wickd runs on its own, the page says so
+in a yellow **Names are missing** line, and asks the home network's own
+name server instead: it answers who an address belongs to with the name
+the device gave. Any name found that way is shown, and the line says how
+many came from there.
 
 This page mostly looks. Beside each device are five buttons. **Wake**
 writes the device into this page's "Wake these devices now" box: apply it,
@@ -36,14 +50,36 @@ address:
   (RFC 4861 §7: address resolution and neighbour unreachability detection).
   Read with `ip -j neigh`.
 - **The station list** of each access point: which devices are joined to the
-  Wi-Fi, their signal (in dBm, received signal strength) and how long they
-  have been connected. Read with `iw dev <radio> station dump`.
+  Wi-Fi, their signal (in dBm, received signal strength), how long they
+  have been connected (`connected time`), how long ago the access point last
+  heard each (`inactive time`), and the bytes it handed each (`tx bytes`,
+  the device's download) and got from each (`rx bytes`, its upload) since
+  it joined. Read with `iw dev <radio> station dump`, which needs no root.
 - **The lease file** of the address pool: the address each device was lent,
   until when, and the host name it gave (DHCP option 12, RFC 2132 §3.14). On the board:
   `/var/lib/NetworkManager/dnsmasq-br-wick.leases` (NetworkManager's shared
   mode), or `/var/lib/wick-dnsmasq/br-wick.leases` (the address pool's own
   dnsmasq); both are asked, and the one that does not exist shows as "no such
-  file".
+  file". NetworkManager's folder is root's own (mode 0700), so without the
+  root helper it cannot be read.
+- **The home name server**, only when no lease file could be read: for each
+  device with no name and an IPv4 address, one DNS question for the name of
+  its address (a PTR record, RFC 1035 §3.5: `203.0.77.10.in-addr.arpa`),
+  sent by wickd itself to port 53 of the home network's own address. The
+  dnsmasq that lends the addresses also answers in DNS with the names the
+  devices gave. At most 16 questions a look (`MOST_NAMES_ASKED`), each
+  waiting at most 300 ms (`NAME_WAIT_MS`): the server is the router itself.
+  Not yet seen answering on the board itself: if it does not, the line says
+  the name server did not know them either.
+
+**Speed now.** The station list's counts are totals since the device
+joined. Two looks a little apart give the speed: the bytes between them
+times 8, over the joined seconds between them (`connected time`, the
+access point's own clock, so the router's clock is not asked). The first
+look of the page has no speed yet; the next has. The same answer read
+twice keeps the speed it had; a device that joined again starts afresh.
+Devices on a cable have no station list: the Usage page counts every
+device, on a cable too, when its counting table is loaded.
 
 A MAC address whose first byte has the second-lowest bit set is "locally
 administered" (an IEEE 802 rule; RFC 7042 §2.1 explains the bit): it was
@@ -65,7 +101,9 @@ may be missing until it talks again.
 - Needs: `ip` (`apt install iproute2`) and `iw` (`apt install iw`).
 - Reads: `ip -j neigh`, `ip -j addr`, `iw dev`, then (once the access
   points and home networks are known) `iw dev <radio> station dump` and the
-  lease file of each home network.
+  lease file of each home network, then, only when no lease file could be
+  read, `probe name <home address>:53 <device address>` for each unnamed
+  device.
 - Changes: only a wake-up packet, when asked: `/usr/local/bin/wickd wake
   <MAC> <broadcast>`, rated low (one packet cannot cut anyone off).
 
@@ -99,6 +137,10 @@ the first number is only the devices really there.
 | how | link | "Wi-Fi (wlp3s0)", "cable or other (br-wick)", or "not seen now (address still lent)" |
 | signal | RSSI | strong, ok or weak, beside the number in dBm |
 | hardware address | MAC address | With a **private** badge when made up |
+| got / sent | station tx / rx bytes | Bytes the access point handed it and got from it since it joined, as `106.8 MB / 3.2 MB`; `-` on a cable |
+| now (down / up) | throughput | Its speed from the last two looks, as `10.0 Mbit/s / 1.0 Mbit/s`; `-` on the first look |
+| joined for | connected time | How long it has been on the Wi-Fi |
+| last heard | inactive time | `10 s ago` on the Wi-Fi; on a cable, the neighbour table's word: "answering now" or "a while ago" |
 | address lent until | lease expiry (UTC) | When the lease runs out |
 | on other pages | actions | **Wake**, **Pause**, **Skip ad block** and, when it has an IPv4 address, **Fixed address** and **Open a door** |
 
@@ -119,7 +161,8 @@ last six digits of its hardware address when it gave no usable name.
 Nothing changes until you press "Check and show the plan" there and apply
 it: one job never changes another job's settings.
 
-Below the table: what a private address means, how many neighbours on other
+Below the table: the whole house on the Wi-Fi, "got 106.8 MB, sent 3.2 MB;
+now 10.0 Mbit/s down, 1.0 Mbit/s up"; what a private address means, how many neighbours on other
 networks were left out, where the facts came from, and anything that could
 not be read. If there are very many devices, only the first are listed (see
 "Most devices listed").
@@ -146,6 +189,10 @@ recorded board.
 | `devices_named` | That gave a name | DHCP host names | count |
 | `weakest_signal` | Weakest Wi-Fi signal | lowest station RSSI | dBm |
 | `neighbours_elsewhere` | Neighbours on other networks | neighbours not on a home bridge (uplink, containers) | count |
+| `house_down` | Got by the Wi-Fi devices | sum of station tx bytes since each joined | bytes |
+| `house_up` | Sent by the Wi-Fi devices | sum of station rx bytes since each joined | bytes |
+| `house_down_rate` | Download now | sum of station tx throughput | not known on the recorded board: a speed needs two looks of the access point's list; the next look has one |
+| `house_up_rate` | Upload now | sum of station rx throughput | not known on the recorded board: a speed needs two looks of the access point's list; the next look has one |
 <!-- end of the numbers -->
 
 Beside them, the page shows these facts: how many devices are connected now, how many more still hold a lent address, and each Wi-Fi device's signal in dBm.

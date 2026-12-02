@@ -531,7 +531,8 @@ fn field(f: &Field, pen: &mut Pen, out: &mut String) {
         .map(|(_, part)| format!("{id}-{part}"))
         .collect();
     let invalid = if f.problem.is_some() { " aria-invalid=\"true\"" } else { "" };
-    let focus = if f.autofocus { " autofocus" } else { "" };
+    // Rows put the focus on their own first cell to fill (`rows::draw`).
+    let focus = if f.autofocus && f.columns.is_empty() { " autofocus" } else { "" };
     let tied = if described.is_empty() { String::new() } else { format!(" aria-describedby=\"{}\"", described.join(" ")) };
     let extra = format!("{tied}{invalid}{focus}");
     let as_rows = matches!(f.kind, FieldKind::Lines { .. }) && !f.columns.is_empty();
@@ -588,7 +589,7 @@ fn field(f: &Field, pen: &mut Pen, out: &mut String) {
             out.push_str("</div>");
         }
         FieldKind::Choice { options } => {
-            out.push_str(&format!("<select id=\"{id}\" name=\"{name}\"{extra}><button><selectedcontent></selectedcontent></button>"));
+            out.push_str(&format!("<select id=\"{id}\" name=\"{name}\"{extra}><button type=\"button\"><selectedcontent></selectedcontent></button>"));
             for option in options {
                 let selected = if option.value == f.value { " selected" } else { "" };
                 out.push_str(&format!("<option value=\"{}\"{selected}>{}</option>", escape(&option.value), escape(&option.label)));
@@ -599,7 +600,7 @@ fn field(f: &Field, pen: &mut Pen, out: &mut String) {
         FieldKind::Lines { max_lines, .. } if as_rows => {
             rows::draw(f, &id, &described, *max_lines, out);
             out.push_str(&format!(
-                "<details class=\"lines\"><summary>Type the lines instead</summary><div class=\"folded\"><textarea id=\"{id}-lines\" name=\"{name}\" rows=\"5\" spellcheck=\"false\" aria-labelledby=\"{id}-name\"{extra}>{}</textarea></div></details>",
+                "<details class=\"lines\"><summary>Type the lines instead</summary><div class=\"folded\"><textarea id=\"{id}-lines\" name=\"{name}\" rows=\"5\" spellcheck=\"false\" aria-labelledby=\"{id}-name\"{tied}>{}</textarea></div></details>",
                 escape(&f.value)
             ));
         }
@@ -794,6 +795,21 @@ mod tests {
     }
 
     #[test]
+    fn an_unfilled_cell_is_empty_with_its_mark_and_a_suggested_row_takes_the_focus() {
+        let lines = FieldKind::Lines { example: "game tcp 25565 10.77.0.50".into(), max_lines: 9 };
+        let doors = Field::new("doors", "Doors", "", "help", lines, "web tcp 80 10.77.0.2\nprinter tcp ? 10.77.0.150")
+            .rows(&["name", "tcp, udp or both", "outside door", "device address"])
+            .autofocus();
+        let out = draw(&Node::Form { on_submit: Action::Keep, fields: vec![doors], submit: "Go".into() });
+        assert!(
+            out.contains("<input type=\"text\" name=\"doors.1.2\" value=\"\" placeholder=\"?\" aria-label=\"outside door, row 2\""),
+            "{out}"
+        );
+        assert_eq!(out.matches("autofocus").count(), 1, "{out}");
+        assert!(out.contains("aria-label=\"outside door, row 2\" aria-describedby=\"f-doors-note\" autofocus>"), "{out}");
+    }
+
+    #[test]
     fn a_problem_in_a_list_drawn_as_rows_is_tied_to_the_rows_and_marks_the_line_it_names() {
         let lines = FieldKind::Lines { example: "tv 02:00:00:00:00:01".into(), max_lines: 9 };
         let mut fixed =
@@ -818,6 +834,9 @@ mod tests {
         let out = draw(&Node::Form { on_submit: Action::Keep, fields: vec![doors], submit: "Go".into() });
         let table = out.split("</table>").next().unwrap_or("");
         assert_eq!(table.matches("aria-invalid=\"true\"").count(), 1, "one cell of the rows: {out}");
+        // UI-33: the folded box of lines is not marked too; the cell says it.
+        let folded = out.split("<textarea").nth(1).and_then(|t| t.split('>').next()).unwrap_or("");
+        assert!(!folded.contains("aria-invalid"), "{folded}");
         assert!(out.contains("name=\"doors.0.3\" value=\"10.77.0.999\" aria-label=\"device address, row 1\" aria-describedby=\"f-doors-note f-doors-problem\" aria-invalid=\"true\""), "{out}");
         assert!(out.contains("<select name=\"doors.0.1\" aria-label=\"tcp, udp or both, row 1\" aria-describedby=\"f-doors-note f-doors-problem\"><option value=\"\"></option><option value=\"tcp\" selected>tcp</option><option value=\"udp\">udp</option><option value=\"both\">both</option></select>"), "{out}");
         assert_eq!(
@@ -1511,6 +1530,18 @@ mod tests {
                 }
             }
         }
+        // UI-36: a banner's quiet line is the banner's ink, not the page's grey.
+        for (night, ink) in values(side, "db-ink").into_iter().enumerate() {
+            for ground in ["db-note-top", "db-note-bottom"] {
+                if let Some(on) = values(side, ground).get(night) {
+                    read(ink, *on, &format!("a banner's quiet line on {ground} ({night})"));
+                }
+            }
+        }
+        assert!(
+            side.contains("aside.banners .card p.muted { color: var(--db-ink); }"),
+            "the side menu's banners read their quiet line in ink"
+        );
         for (night, undo) in values(side, "db-undo").into_iter().enumerate() {
             for ground in ["db-page", "db-panel"] {
                 if let Some(on) = values(side, ground).get(night) {
@@ -1559,6 +1590,19 @@ mod tests {
             ] {
                 assert!(narrow.contains(&rule), "{rule}");
             }
+        }
+    }
+
+    /// UI-41 (WCAG 2.5.8): at a desk too, the Side menu's bar tools, a
+    /// banner's or card's own links, the parts and the "?" are 24 px.
+    #[test]
+    fn the_side_menus_targets_are_24_px_at_every_width() {
+        let wide = Skin::DarkBar.css().split("@media (max-width: 720px) {").next().unwrap_or("");
+        for rule in [
+            ".skin-dark-bar header.top nav.tools a, .skin-dark-bar main .row > a, .skin-dark-bar main .card > a, .skin-dark-bar nav.menu ul.parts a { display: inline-flex; align-items: center; min-block-size: 24px; }",
+            ".skin-dark-bar main details.help > summary { width: 24px; height: 24px; line-height: 22px; box-sizing: border-box; }",
+        ] {
+            assert!(wide.contains(rule), "{rule}");
         }
     }
 
@@ -1874,7 +1918,8 @@ mod tests {
         let mut pen = Pen::new("t");
         let mut out = String::new();
         super::draw(&Node::Form { on_submit: Action::Keep, fields: vec![security], submit: "Go".into() }, &mut pen, &mut out);
-        assert!(out.contains("name=\"security\"><button><selectedcontent></selectedcontent></button><option"), "{out}");
+        // UI-34: a select's own button is no submit button, so Enter in a field sends the form by its Check.
+        assert!(out.contains("name=\"security\"><button type=\"button\"><selectedcontent></selectedcontent></button><option"), "{out}");
         let list = rules_for("::picker(select)");
         for wanted in [
             "var(--sheet-fill)",

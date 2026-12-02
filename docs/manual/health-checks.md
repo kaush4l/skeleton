@@ -283,15 +283,17 @@ wifi service hostapd@wlp3s0
   would need a lookup that could itself fail), and optionally the interface
   the test leaves through.
 - `tcp <address>:<port>`: IPv6 as `[fd00::1]:22`.
-- `http <address>:<port> <host> [<path>] [expect <status>]`: the `Host`
+- `http <address>[:<port>] <host> [<path>] [expect <status>]`: port 80 when left out; the `Host`
   the request names and the path (`/` when left out). Plain HTTP only. It
   is up on any 2xx status; with `expect 204` (three digits, 100 to 599)
   only on that one. A page made to answer "no content", such as
   `/generate_204`, should say `expect 204`: a portal that answers it with
   its own page (200) is then caught too. A site that always redirects
   (`http` to `https`) needs `expect 301` to count as up.
-- `https <address>:<port> <host> [<path>] [expect <status>]`: the same,
-  over HTTPS, asked by curl (see below).
+- `https <address>[:<port>] <host> [<path>] [expect <status>]`: the same,
+  over HTTPS, asked by curl (see below); port 443 when left out. The line
+  names the site's address as well as its name, so no name lookup can move
+  the test: find the address with the name lookup on the Diagnostics page.
 - `dns <server>[:<port>] <name>`: port 53 when left out.
 - `service <unit>`: a systemd unit; `.service` is added when left out.
 

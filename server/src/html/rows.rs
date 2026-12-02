@@ -2,6 +2,7 @@
 //! per word, a remove box per row and blank rows to add, with the rows a
 //! problem names marked wrong. Part of the renderer (`html.rs`).
 
+use wick_core::field::UNFILLED;
 use wick_core::Field;
 
 use super::escape;
@@ -30,6 +31,8 @@ pub(super) fn draw(f: &Field, id: &str, described: &[String], max_lines: usize, 
         out.push_str(&format!("<th scope=\"col\">{}</th>", escape(column)));
     }
     out.push_str("<th scope=\"col\">remove</th></tr></thead><tbody>");
+    // A suggested line's page opens on the first cell left to fill (UI-34).
+    let mut focus = f.autofocus;
     for (row, line) in lines.iter().copied().chain(std::iter::repeat_n("", blank)).enumerate() {
         let words = split_words(line, f.columns.len());
         out.push_str("<tr>");
@@ -37,18 +40,24 @@ pub(super) fn draw(f: &Field, id: &str, described: &[String], max_lines: usize, 
             let invalid =
                 if wrong.iter().any(|(r, c)| *r == row + 1 && c.is_none_or(|c| c == word)) { " aria-invalid=\"true\"" } else { "" };
             let value = words.get(word).map(String::as_str).unwrap_or("");
+            let unfilled = value == UNFILLED;
+            let here = if focus && unfilled { " autofocus" } else { "" };
+            focus &= here.is_empty();
             let named = format!("name=\"{key}.{row}.{word}\"");
-            let label = format!("aria-label=\"{}, row {}\"{tied}{invalid}", escape(column), row + 1);
+            let label = format!("aria-label=\"{}, row {}\"{tied}{invalid}{here}", escape(column), row + 1);
             match f.column_choices.iter().find(|(at, _)| *at == word) {
                 Some((_, choices)) => {
                     out.push_str(&format!("<td><select {named} {label}><option value=\"\"></option>"));
                     // A word typed by hand that is not a choice stays, so it is not lost.
-                    let typed = (!value.is_empty() && !choices.iter().any(|c| c == value)).then_some(value);
+                    let typed = (!value.is_empty() && !unfilled && !choices.iter().any(|c| c == value)).then_some(value);
                     for choice in choices.iter().map(String::as_str).chain(typed) {
                         let selected = if choice == value { " selected" } else { "" };
                         out.push_str(&format!("<option value=\"{0}\"{selected}>{0}</option>", escape(choice)));
                     }
                     out.push_str("</select></td>");
+                }
+                None if unfilled => {
+                    out.push_str(&format!("<td><input type=\"text\" {named} value=\"\" placeholder=\"{UNFILLED}\" {label}></td>"))
                 }
                 None => out.push_str(&format!("<td><input type=\"text\" {named} value=\"{}\" {label}></td>", escape(value))),
             }

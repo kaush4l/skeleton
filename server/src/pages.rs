@@ -20,6 +20,7 @@
 //! | `POST /c/{job}` | check the settings form and make a plan, then show it; with problems, the form again as typed, each problem under its field |
 //! | `GET /plans/{plan}` | a plan: what changes (old to new), then the steps and commands; once applied, the state of its change ("Applied: waiting for Keep", "Kept", "Undone" and why) |
 //! | `POST /plans/{plan}/apply` | apply it (refused in observe mode); a high-impact plan asks for the password again unless the login is fresh |
+//! | `GET /plans/{plan}/confirm` | "Is it you?": the password again before a high-impact Apply or approval, reached by a 303 from the POST (UI-38) |
 //! | `POST /plans/{plan}/approve` | the owner approves an agent's waiting plan (the password again, the same way) |
 //! | `POST /plans/{plan}/decline` | the owner turns down an agent's waiting plan: dropped and journaled, nothing runs (no password: saying no changes nothing) |
 //! | `POST /keep`, `POST /undo` | keep or undo the change in flight |
@@ -86,7 +87,9 @@ use crate::lifecycle::{Actor, Ended, How, Lifecycle, UNKNOWN_PLAN};
 use crate::wick::Wick;
 use crate::{schedule, secrets};
 
+pub(crate) mod confirm;
 mod status;
+use confirm::{confirm, to_confirm};
 use status::{after_waiting, held_guard_card, status_tiles, status_tree};
 
 /// This file, for the lifecycle view.
@@ -143,6 +146,7 @@ pub fn routes(config: &mut web::ServiceConfig) {
         .route("/c/{job}", web::get().to(job_page))
         .route("/c/{job}", web::post().to(propose))
         .route("/plans/{plan}", web::get().to(plan_page))
+        .route("/plans/{plan}/confirm", web::get().to(confirm))
         .route("/plans/{plan}/apply", web::post().to(apply))
         .route("/plans/{plan}/approve", web::post().to(approve))
         .route("/plans/{plan}/decline", web::post().to(decline))
@@ -715,6 +719,12 @@ fn suggested(mut body: Node<Action>, job: &str, key: &str, line: &str) -> Node<A
             }
             added_to = Some(field.label.clone());
         }
+        // The page opens on the one thing left to type (UI-34): a field the
+        // list needs that is still empty, else the list (its cell marked "?").
+        let needed = fields.iter().position(|f| f.needed_with.as_deref() == Some(key) && f.value.is_empty());
+        if let Some(at) = needed.or_else(|| added_to.as_ref().and_then(|_| fields.iter().position(|f| f.key == key))) {
+            fields[at].autofocus = true;
+        }
     });
     let Some(label) = added_to else { return body };
     let card = Node::card(vec![
@@ -841,10 +851,19 @@ struct TypedRow {
 }
 
 impl TypedRow {
-    /// The row as one line: its words in order, joined by spaces.
+    /// The row as one line: its words in order, joined by spaces. A cell
+    /// left empty before the row's last filled one is sent as
+    /// [`UNFILLED`](wick_core::field::UNFILLED), so the job names that column
+    /// (UI-33); empty cells at the end (an optional column) are left out.
     fn line(mut self) -> String {
         self.words.sort_by_key(|(place, _)| *place);
-        self.words.into_iter().map(|(_, word)| word).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ")
+        let filled = self.words.iter().rposition(|(_, word)| !word.is_empty()).map_or(0, |last| last + 1);
+        let words = self
+            .words
+            .into_iter()
+            .take(filled)
+            .map(|(_, word)| if word.is_empty() { wick_core::field::UNFILLED.to_string() } else { word });
+        words.collect::<Vec<_>>().join(" ")
     }
 }
 
@@ -1176,7 +1195,7 @@ async fn act(req: &HttpRequest, wick: &web::Data<Wick>, form: &Form, step: Step)
         if high && !wick.guard.fresh(session) {
             let password = form.iter().rev().find(|(k, _)| k == "password").map(|(_, v)| v.clone()).unwrap_or_default();
             if password.is_empty() {
-                return confirm_page(wick, req, &step, None).await;
+                return to_confirm(&step, "");
             }
             let source = req.peer_addr().map(|a| a.ip()).unwrap_or(IpAddr::from([0, 0, 0, 0]));
             let (shared, session) = (wick.clone(), session.clone());
@@ -1187,10 +1206,10 @@ async fn act(req: &HttpRequest, wick: &web::Data<Wick>, form: &Form, step: Step)
                 }
                 Login::Wrong => {
                     crate::wick::wrong_password_off(wick, source, " (asked again before a high-impact change)").await;
-                    return confirm_page(wick, req, &step, Some("That password is not right.")).await;
+                    return to_confirm(&step, "&said=wrong");
                 }
                 Login::Paused { seconds, .. } | Login::Busy { seconds, .. } => {
-                    return confirm_page(wick, req, &step, Some(&format!("Too many wrong passwords. Try again in {seconds} s."))).await;
+                    return to_confirm(&step, &format!("&said=paused&seconds={seconds}"));
                 }
             }
         }
@@ -1236,50 +1255,6 @@ async fn act(req: &HttpRequest, wick: &web::Data<Wick>, form: &Form, step: Step)
 /// 303 to a change's own page.
 fn see(plan: &str) -> HttpResponse {
     HttpResponse::SeeOther().insert_header((header::LOCATION, format!("/plans/{}", html::query_value(plan)))).finish()
-}
-
-/// "Is it you?": the password again before a high-impact change runs. It
-/// names the change it confirms (the job, in the title too, and what
-/// changes), so a person with two tabs knows which one, and leads back to
-/// the plan (UI-26).
-async fn confirm_page(wick: &web::Data<Wick>, req: &HttpRequest, step: &Step, problem: Option<&str>) -> HttpResponse {
-    let (on_submit, plan) = match step {
-        Step::Apply(plan) => (Action::Apply { plan: plan.clone() }, plan.clone()),
-        Step::Approve(plan) => (Action::Approve { plan: plan.clone() }, plan.clone()),
-        _ => (Action::open(""), String::new()),
-    };
-    let (shared, asked) = (wick.clone(), plan.clone());
-    let (job, changes) = blocking(move || {
-        let life = shared.life();
-        let job = life.plan(&asked).map(|p| p.job.clone()).unwrap_or_default();
-        (job, life.setting_changes(&asked))
-    })
-    .await
-    .unwrap_or_default();
-    let title = wick.about(&job).map_or_else(|| "the plan".to_string(), |a| a.title.to_string());
-    let field = Field::new(
-        "password",
-        "Your password",
-        "re-authentication: the password again before a high-impact change, once the login is older than the reauth_window_minutes parameter",
-        "This change is high impact and your login is not fresh, so the password is asked again.",
-        FieldKind::Secret { max_len: 256 },
-        "",
-    )
-    .current_password()
-    .without_guide()
-    .autofocus();
-    let mut field = field;
-    field.problem = problem.map(|p| format!("Not applied: {p}"));
-    let card = vec![
-        Node::heading("Is it you?"),
-        Node::body(format!(
-            "The change to {title} is high impact: it could cut someone off or open the router up. Type your password to apply it."
-        )),
-        Node::Form { on_submit, fields: vec![field], submit: "Confirm and apply".into() },
-        Node::link("Back to the plan", Action::OpenPlan { plan }),
-    ];
-    let screen = vec![Node::title(format!("Confirm the change to {title}")), changes_card(&changes, &[]), Node::card(card)];
-    show(wick, req, &format!("Confirm: {title}"), None, Node::column(screen)).await
 }
 
 /// Every old menu item this layout lists that wick-router does not do,
@@ -2175,6 +2150,23 @@ mod tests {
         }
     }
 
+    /// UI-33: a cell left empty inside a row (the protocol not chosen) is
+    /// sent as "?", so the job's reader names that column instead of
+    /// reading the line one word short; empty cells at the row's end
+    /// (an optional last column) are left out as before.
+    #[test]
+    fn an_empty_cell_inside_a_row_is_sent_as_unfilled() {
+        let typed = pairs(&[
+            ("rules.0.0", "cam"),
+            ("rules.0.1", ""),
+            ("rules.0.2", "always"),
+            ("rules.1.0", "tv"),
+            ("rules.1.1", "02:00:00:00:00:01"),
+            ("rules.1.2", ""),
+        ]);
+        assert_eq!(rows_to_lines(typed, &rows_field()), pairs(&[("rules", "cam ? always\ntv 02:00:00:00:00:01")]));
+    }
+
     #[test]
     fn a_problem_that_names_another_page_links_to_it() {
         let pages: Vec<About> = registry::built().iter().map(|c| c.about()).collect();
@@ -2208,6 +2200,17 @@ mod tests {
         let mut rules = None;
         page.each_form(&mut |_, fields| rules = fields.iter().find(|f| f.key == "rules").map(|f| f.value.clone()));
         assert_eq!(rules.as_deref(), Some("pixel-9 02:00:00:00:00:0d always"));
+        // UI-34: the list it filled takes the focus when the page opens.
+        let mut focused = false;
+        page.each_form(&mut |_, fields| focused |= fields.iter().any(|f| f.key == "rules" && f.autofocus));
+        assert!(focused, "the suggested list is focused");
+        // A field the list needs, still empty, is the one thing left to type:
+        // the blocklist's server for the devices that skip it.
+        let screen = t.life.screen_with("blocklist", Duration::ZERO, None).unwrap_or_else(|| Node::column(Vec::new()));
+        let mut blocked = suggested(screen, "blocklist", "exempt", "02:00:00:00:00:0d");
+        let mut focus = Vec::new();
+        blocked.each_form(&mut |_, fields| focus.extend(fields.iter().filter(|f| f.autofocus).map(|f| f.key.clone())));
+        assert_eq!(focus, ["exempt_server"]);
         assert!(page.labels().iter().any(|l| l.contains("One line was added to")));
         // The rows say what they were drawn with, suggestion and all.
         let mut html = String::new();
