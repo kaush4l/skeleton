@@ -1191,6 +1191,30 @@ mod tests {
         assert!(rules_for("dl.metrics .said dd").contains("font-size: 0"));
     }
 
+    /// UX-50's rest: a sheet's outline flows out of its button (a clip from
+    /// the button's capsule to the whole sheet, opening and closing); the
+    /// light caught at a floating layer's edge is drawn still, and is none
+    /// in every calm mode.
+    #[test]
+    fn a_sheet_flows_out_of_its_button_and_the_glass_catches_light() {
+        let css = minify(STYLE);
+        assert!(
+            css.contains("form.prefs[popover]{clip-path: inset(0 0 calc(100% - var(--btn-height)) calc(100% - 11rem) round 999px)}"),
+            "the desk sheet starts as its button"
+        );
+        assert!(css.contains("form.prefs:popover-open{clip-path: inset(0 round var(--radius-card))}"));
+        assert!(
+            css.contains("nav.menu.simple[popover]{clip-path: inset(calc(100% - 56px) 0 0 calc(100% - 72px) round 999px)}"),
+            "the menu starts as its tab"
+        );
+        assert!(rules_for("header.top::before").contains("background: var(--glint),var(--bar-rim)"));
+        assert!(!css.contains("glint-slides"), "the light does not travel: it would repaint the glass every frame");
+        for calm in ["@media (prefers-reduced-transparency: reduce)", "@media (prefers-contrast: more)", ":root[data-glass=off]"] {
+            let at = css.find(calm);
+            assert!(at.is_some_and(|at| css[at..].contains("--glint: none;--glint-in: none")), "{calm}");
+        }
+    }
+
     fn rules_for(selector: &str) -> String {
         fn walk(css: &str, selector: &str, out: &mut String) {
             let mut rest = css;

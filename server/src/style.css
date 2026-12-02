@@ -62,6 +62,13 @@
   --bar-filter: blur(var(--bar-blur)) saturate(var(--bar-saturate));
   --bar-edge: rgb(var(--text-rgb) / calc(var(--hairline-alpha) * .8));
   --bar-rim: var(--rim);
+  /* Light caught where a floating layer's edge bends it, at the top left
+     where the light falls (UX-50), and the same light soft through the
+     glass beside it. It does not travel with the scroll: repainting the
+     glass each frame halved the frame rate with no GPU. None where the rim
+     is none. */
+  --glint: linear-gradient(100deg, transparent 6%, rgb(255 255 255 / .9) 14%, transparent 26%) 0 0 / 100% 100% no-repeat;
+  --glint-in: linear-gradient(100deg, transparent 2%, rgb(255 255 255 / .07) 14%, transparent 30%) 0 0 / 100% 100% no-repeat;
   --bar-sheen: var(--sheen);
   --bar-shadow: var(--shadow-bar);
   --bar-radius: var(--radius-bar);
@@ -282,12 +289,12 @@ header.top {
   padding: 10px 10px 10px 14px;
   border-radius: var(--bar-radius);
   corner-shape: var(--corner);
-  background: var(--bar-sheen), var(--bar-fill);
+  background: var(--glint-in), var(--bar-sheen), var(--bar-fill);
   border: 1px solid var(--bar-edge);
   box-shadow: var(--bar-shadow);
   z-index: 20;
 }
-header.top::before { background: var(--bar-rim) }
+header.top::before { background: var(--glint), var(--bar-rim) }
 
 .brand {
   grid-area: brand;
@@ -381,17 +388,22 @@ header.top::before { background: var(--bar-rim) }
     transform-origin: top right;
     opacity: 0;
     scale: .96;
-    transition: opacity var(--exit-ms) var(--ease-out), scale var(--exit-ms) var(--ease-out), translate var(--exit-ms) var(--ease-out), display var(--exit-ms) allow-discrete, overlay var(--exit-ms) allow-discrete;
+    transition: opacity var(--exit-ms) var(--ease-out), scale var(--exit-ms) var(--ease-out), translate var(--exit-ms) var(--ease-out), clip-path var(--exit-ms) var(--ease-out), display var(--exit-ms) allow-discrete, overlay var(--exit-ms) allow-discrete;
   }
   form.prefs:popover-open {
     display: grid;
     opacity: 1;
     scale: 1;
-    transition: opacity var(--hover-ms) var(--ease-out), scale var(--spring-bounce-ms) var(--spring-bounce), translate var(--spring-ms) var(--spring);
+    transition: opacity var(--hover-ms) var(--ease-out), scale var(--spring-bounce-ms) var(--spring-bounce), translate var(--spring-ms) var(--spring), clip-path var(--spring-ms) var(--spring);
   }
   /* It grows out of its button's corner, as a drop would (UX-50). */
+  /* Its outline flows out of its button: a capsule at its top right
+     corner the size of the button, opening to the whole sheet, and back
+     into it when it goes (UX-50). */
+  form.prefs[popover] { clip-path: inset(0 0 calc(100% - var(--btn-height)) calc(100% - 11rem) round 999px) }
+  form.prefs:popover-open { clip-path: inset(0 round var(--radius-card)) }
   @starting-style {
-    form.prefs:popover-open { opacity: 0; scale: .6; translate: 0 -6px }
+    form.prefs:popover-open { opacity: 0; scale: .6; translate: 0 -6px; clip-path: inset(0 0 calc(100% - var(--btn-height)) calc(100% - 11rem) round 999px) }
   }
   @supports (anchor-name: --a) {
     form.prefs[popover] { position-anchor: --layout-theme; inset: auto; top: anchor(bottom); right: anchor(right); margin-top: 10px }
@@ -410,16 +422,18 @@ header.top::before { background: var(--bar-rim) }
       scale: 1;
       translate: 0 24px;
     }
-    form.prefs:popover-open { translate: 0 0; transition: opacity var(--hover-ms) var(--ease-out), translate var(--spring-bounce-ms) var(--spring-bounce), scale var(--spring-bounce-ms) var(--spring-bounce) }
+    form.prefs:popover-open { translate: 0 0; transition: opacity var(--hover-ms) var(--ease-out), translate var(--spring-bounce-ms) var(--spring-bounce), scale var(--spring-bounce-ms) var(--spring-bounce), clip-path var(--spring-ms) var(--spring) }
+    form.prefs[popover] { clip-path: inset(calc(100% - 56px) 35% 0 35% round 999px) }
+    form.prefs:popover-open { clip-path: inset(0 round var(--radius-sheet)) }
     @starting-style {
-      form.prefs:popover-open { opacity: 0; scale: .6; translate: 0 24px }
+      form.prefs:popover-open { opacity: 0; scale: .6; translate: 0 24px; clip-path: inset(calc(100% - 56px) 35% 0 35% round 999px) }
     }
     /* A handle at its top says it is a sheet. */
     form.prefs[popover]::after { content: ""; position: absolute; top: 8px; left: calc(50% - 18px); width: 36px; height: 5px; border-radius: 999px; background: rgb(var(--text-rgb) / .2) }
   }
 }
 form.prefs::backdrop, nav.menu.simple::backdrop { background: rgb(0 0 0 / var(--scrim, .32)) }
-form.prefs::before { background: var(--bar-rim) }
+form.prefs::before { background: var(--glint), var(--bar-rim) }
 /* The names of the two choices are small and quiet; the choices themselves
    are the form's own segments, in the text colour (UX-34). */
 form.prefs > label, form.prefs legend { display: grid; gap: 6px; font-weight: 600; font-size: var(--small); color: var(--muted) }
@@ -447,13 +461,13 @@ nav.tools {
   padding: 4px;
   max-width: calc(100vw - 20px);
   border-radius: 999px;
-  background: var(--bar-sheen), var(--bar-fill);
+  background: var(--glint-in), var(--bar-sheen), var(--bar-fill);
   -webkit-backdrop-filter: var(--bar-filter);
   backdrop-filter: var(--bar-filter);
   border: 1px solid var(--bar-edge);
   box-shadow: var(--float-shadow);
 }
-nav.tools::before { background: var(--bar-rim) }
+nav.tools::before { background: var(--glint), var(--bar-rim) }
 nav.tools :is(a, .menu-tab), .tabbar a, .subtabs a, .pace a {
   position: relative;
   display: inline-flex;
@@ -773,13 +787,16 @@ nav.simple ul.after:empty { display: none }
       box-shadow: var(--float-shadow);
       opacity: 0;
       translate: 0 24px;
-      transition: opacity var(--exit-ms) var(--ease-out), translate var(--exit-ms) var(--ease-out), display var(--exit-ms) allow-discrete, overlay var(--exit-ms) allow-discrete;
+      transition: opacity var(--exit-ms) var(--ease-out), translate var(--exit-ms) var(--ease-out), clip-path var(--exit-ms) var(--ease-out), display var(--exit-ms) allow-discrete, overlay var(--exit-ms) allow-discrete;
     }
-    nav.menu.simple:popover-open { opacity: 1; translate: 0 0; transition: opacity var(--hover-ms) var(--ease-out), translate var(--spring-bounce-ms) var(--spring-bounce), scale var(--spring-bounce-ms) var(--spring-bounce) }
+    nav.menu.simple:popover-open { opacity: 1; translate: 0 0; transition: opacity var(--hover-ms) var(--ease-out), translate var(--spring-bounce-ms) var(--spring-bounce), scale var(--spring-bounce-ms) var(--spring-bounce), clip-path var(--spring-ms) var(--spring) }
     /* It grows out of the Menu tab, at the bar's right end (UX-50). */
     nav.menu.simple[popover] { transform-origin: bottom right }
+    /* It flows out of the Menu tab, a capsule at its bottom right corner. */
+    nav.menu.simple[popover] { clip-path: inset(calc(100% - 56px) 0 0 calc(100% - 72px) round 999px) }
+    nav.menu.simple:popover-open { clip-path: inset(0 round var(--radius-sheet)) }
     @starting-style {
-      nav.menu.simple:popover-open { opacity: 0; scale: .6; translate: 0 24px }
+      nav.menu.simple:popover-open { opacity: 0; scale: .6; translate: 0 24px; clip-path: inset(calc(100% - 56px) 0 0 calc(100% - 72px) round 999px) }
     }
     /* A handle at its top says it is a sheet. */
     nav.menu.simple[popover]::after { content: ""; position: absolute; top: 8px; left: calc(50% - 18px); width: 36px; height: 5px; border-radius: 999px; background: rgb(var(--text-rgb) / .2) }
@@ -2032,6 +2049,8 @@ main h1 { view-transition-name: wick-title }
 /* Less see-through: every layer solid, the air plain. */
 @media (prefers-reduced-transparency: reduce) {
   :root {
+    --glint: none;
+    --glint-in: none;
     --air: none;
     --air-rings: none;
     --card-fill: var(--surface);
@@ -2048,6 +2067,8 @@ main h1 { view-transition-name: wick-title }
 /* Glass off, chosen in Layout and theme (UX-36): the same solid look, for
    a reader whose machine draws blur slowly or who wants it calm. */
 :root[data-glass=off] {
+  --glint: none;
+  --glint-in: none;
   --air: none;
   --air-rings: none;
   --card-fill: var(--surface);
@@ -2063,6 +2084,8 @@ main h1 { view-transition-name: wick-title }
 /* More contrast: solid layers, every edge drawn in the control colour. */
 @media (prefers-contrast: more) {
   :root {
+    --glint: none;
+    --glint-in: none;
     --air: none;
     --air-rings: none;
     --card-fill: var(--surface);
