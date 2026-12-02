@@ -561,6 +561,10 @@ fn apply_keep_and_undo_answer_with_the_changes_own_page_and_a_refusal_is_409() {
         let shown = String::from_utf8_lossy(&read_body(shown).await).into_owned();
         assert!(shown.contains("<title>Applied: waiting for Keep"), "not titled Done: {shown}");
         assert!(shown.contains("keep.js"), "the countdown runs on the page read by GET");
+        assert!(
+            !shown.contains("press Keep within") && shown.matches("every step is undone").count() == 1,
+            "the card does not repeat the Keep banner (UX-39): {shown}"
+        );
         let again = call_service(&app, form(&apply, format!("csrf={csrf}"))).await;
         assert_eq!((again.status(), location(&again)), (StatusCode::SEE_OTHER, plan_page.clone()), "a second Apply shows the same change");
         let kept = call_service(&app, form("/keep", format!("csrf={csrf}"))).await;

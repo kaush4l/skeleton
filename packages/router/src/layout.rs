@@ -79,6 +79,10 @@ pub const SKINS: &[&str] = &["blue-tabs", "dark-bar"];
 /// the checks passing, is the gatekeeper on.
 pub const DEFAULT_HOME: &[&str] = &["uplink", "wireless-network", "devices", "home-network", "health-checks", "gatekeeper"];
 
+/// The Status page's tiles (UX-35): a home job, and what its tile is
+/// called. Each tile reads the job's first card; the server names no job.
+pub const STATUS_TILES: [(&str, &str); 3] = [("uplink", "The internet"), ("wireless-network", "Wi-Fi"), ("devices", "Devices")];
+
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Layout {
@@ -269,14 +273,18 @@ impl Layout {
 
     /// Which menu item a job's page belongs to: the item the visitor came
     /// from (`at`), when it holds this job; else the first item that opens
-    /// the job; else the first that holds it.
+    /// the whole job (no section, UX-29); else the first that opens it at
+    /// all; else the first that holds it.
     pub fn place_of(&self, job: &str, at: Option<usize>) -> Option<usize> {
         if let Some((_, page)) = at.and_then(|n| self.item(n)) {
             if page.holds(job) {
                 return at;
             }
         }
-        let opens = self.items().find(|(_, _, p)| p.job.as_deref() == Some(job));
+        let opens = self
+            .items()
+            .find(|(_, _, p)| p.job.as_deref() == Some(job) && p.section.is_none())
+            .or_else(|| self.items().find(|(_, _, p)| p.job.as_deref() == Some(job)));
         opens.or_else(|| self.items().find(|(_, _, p)| p.holds(job))).map(|(n, _, _)| n)
     }
 
@@ -653,6 +661,16 @@ mod tests {
         let first = tabs.items().find(|(_, _, p)| p.job.as_deref() == Some("uplink")).map(|(n, _, _)| n);
         assert_eq!(tabs.place_of("uplink", None), first);
         assert_eq!(tabs.place_of("uplink", Some(9999)), first, "a stale item number is ignored");
+    }
+
+    /// UX-29: a job's page opened plainly belongs to the item that opens the
+    /// whole job, not to one that opens a section of it ("Hardening presets").
+    #[test]
+    fn a_page_opened_plainly_belongs_to_the_item_for_the_whole_job() {
+        let layouts = built_in(&all_ids()).unwrap_or_default();
+        let simple = layouts.iter().find(|l| l.id == "simple").unwrap_or(&layouts[0]);
+        let place = simple.place_of("gatekeeper", None).and_then(|n| simple.item(n)).map(|(_, p)| p.label.as_str());
+        assert_eq!(place, Some("Gatekeeper (firewall)"));
     }
 
     #[test]
