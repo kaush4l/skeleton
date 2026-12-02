@@ -2457,10 +2457,16 @@ mod tests {
     fn a_refused_plan_never_says_a_kept_secret_goes_to_none() {
         let mut t = start_with("secret-refused", guard_rules(), Box::new(Simulated::new()));
         let on = t.life.propose("gatekeeper", &typed(&[("on", "on")]), Actor::Owner, secs(1)).unwrap_or_default();
-        assert!(matches!(t.life.apply(&on, Actor::Owner, secs(2)), Ok(Outcome::Applied { .. })) && t.life.keep(Actor::Owner, secs(3)).is_ok());
-        let kept = t.life.propose("wireless-network", &typed(&[("password", "Canary0SecretXyzzy42")]), Actor::Owner, secs(4)).unwrap_or_default();
-        assert!(matches!(t.life.apply(&kept, Actor::Owner, secs(5)), Ok(Outcome::Applied { .. })) && t.life.keep(Actor::Owner, secs(6)).is_ok());
-        let refused = t.life.propose("wireless-network", &typed(&[("password", ""), ("channel", "999")]), Actor::Owner, secs(7)).unwrap_or_default();
+        assert!(
+            matches!(t.life.apply(&on, Actor::Owner, secs(2)), Ok(Outcome::Applied { .. })) && t.life.keep(Actor::Owner, secs(3)).is_ok()
+        );
+        let kept =
+            t.life.propose("wireless-network", &typed(&[("password", "Canary0SecretXyzzy42")]), Actor::Owner, secs(4)).unwrap_or_default();
+        assert!(
+            matches!(t.life.apply(&kept, Actor::Owner, secs(5)), Ok(Outcome::Applied { .. })) && t.life.keep(Actor::Owner, secs(6)).is_ok()
+        );
+        let refused =
+            t.life.propose("wireless-network", &typed(&[("password", ""), ("channel", "999")]), Actor::Owner, secs(7)).unwrap_or_default();
         assert!(t.life.plan(&refused).is_some_and(|p| !p.proposal.is_ready()), "the channel is refused");
         let rows = t.life.setting_changes(&refused);
         assert!(!rows.iter().any(|r| r.after == "(none)"), "{rows:?}");
