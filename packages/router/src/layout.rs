@@ -79,6 +79,10 @@ pub const SKINS: &[&str] = &["blue-tabs", "dark-bar"];
 /// the checks passing, is the gatekeeper on.
 pub const DEFAULT_HOME: &[&str] = &["uplink", "wireless-network", "devices", "home-network", "health-checks", "gatekeeper"];
 
+/// The Status page's tiles (UX-35): a home job, and what its tile is
+/// called. Each tile reads the job's first card; the server names no job.
+pub const STATUS_TILES: [(&str, &str); 3] = [("uplink", "The internet"), ("wireless-network", "Wi-Fi"), ("devices", "Devices")];
+
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Layout {
