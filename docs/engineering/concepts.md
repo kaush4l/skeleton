@@ -199,11 +199,8 @@ Every value here is passed in by the caller and returned by value or by borrow.
 | schedules runner | runs a due timetable line the owner approved, as the clock | `schedule::tick`, `schedule::lines`, `Runner` | `server/src/schedule.rs` |
 | health tick | asks the armed health checks' probes when due, counts them, writes the results file | `health::health_forever`, `health::round`, `Monitor` | `server/src/health.rs` |
 | live graphs | the speed page, read only while someone watches | `/graphs`, `graphs::rate` | `server/src/graphs.rs` |
-<<<<<<< HEAD
 | live page | the dashboard read in two seconds: internet, devices now, the router, what waits; JSON for its script | `/live`, `/api/live`, `/live.js`, `live::gather` | `server/src/live.rs` |
-=======
 | pacing a connection's reads | each accepted connection is read through a pacer: a step of 4 KiB while it waits for a request, a body's length while the guard reads it, nothing while a request is answered or its answer not yet taken, so pipelined requests are not read ahead (RUN-21) | `Paced`, `Pace`, `READ_STEP`, `reading::stream_of` | `server/src/reading.rs` |
->>>>>>> dev/b6-steady2
 | steady answers | the outermost layer around every request: refuses too big a head, cuts a late answer (503), turns a panic into a 500, times each answer by kind; `/api/wickd` gives those times (A147) | `steady::steady`, `Steady`, `steady::watch_worker`, `steady::on_connect`, `steady::watch_panics` | `server/src/steady.rs` |
 | auto check | runs the fixed list of read-only checks for the owner, an agent or the health tick; keeps the newest reports | `Wick::run_auto_check`, `auto_check::Reports` | `server/src/auto_check.rs` |
 | monitor | the Status page's cards of how the network has been, and the owner's "run the auto check" button | `monitor::status_cards`, `/admin/auto-check` | `server/src/monitor.rs` |
