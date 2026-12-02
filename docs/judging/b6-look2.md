@@ -82,3 +82,16 @@ None.
 `packages/router/src/jobs/wireless_network/channel_map.rs`: `TYPE_PX`, `LETTER_PX` 6 → 7,
 `LINE_PX` 12 → 14, every `font-size` from those, `fn ticks` (the label loop, moved out of `svg`),
 one test, and K-54's test reading the constants.
+
+## After merging `dev/firmware` 53cd1ae (the live dashboard)
+
+The merge put the stylesheet at 101,189 bytes (its test asks under 98,304) and a sixth tool, Live,
+in the bar: the brand wrapped at 1280 and the page's title was cut at 1024 (107 px of 134) and
+1280 (89). Mended in `a later commit` of this branch:
+
+- **P-19.** Wick's own look is scoped by `.wick` plainly (`.wick x`, not `:where(.wick) x`): every
+  rule of the look gains the same one class, so their order is as written, and nothing outside the
+  look competes with them; the skins keep `:where()`. 95,277 bytes.
+- The brand stays on one line; Layout and theme is its sign alone up to 1439 px; from 1024 to
+  1279 the bar's gaps and the tools' padding are 10 px. `r5-title.js`: the title whole at all 12
+  widths; `r5-bar.js`: nothing cut, one row of 62 px from 1024.
