@@ -893,7 +893,7 @@ mod tests {
 
     #[test]
     fn long_words_wrap_instead_of_pushing_the_page_sideways() {
-        let scope = ":where(.wick) ";
+        let scope = ".wick ";
         let selectors: Vec<String> = ["h1", "h2", "h3", "h4", "h5", "p", "li", "code", "label", "summary", ".field-name"]
             .iter()
             .map(|s| format!("{scope}{s}"))
@@ -1025,7 +1025,7 @@ mod tests {
     fn the_skins_base_and_wicks_look_never_reach_each_other() {
         let css = stylesheet();
         assert!(css.contains(":where(:root[data-skin]) .card{"), "the base reaches skinned pages only");
-        assert!(css.contains(":where(.wick) .card{"), "the glass reaches the other pages only");
+        assert!(css.contains(".wick .card{"), "the glass reaches the other pages only");
         let look = scoped(&minify(STYLE), UNSKINNED);
         for kept_out in [".glance", ".help-column", "skin-"] {
             assert!(!look.contains(kept_out), "wick's look leaves {kept_out} to the skins");
@@ -2043,7 +2043,7 @@ mod tests {
     #[test]
     fn every_action_of_a_record_is_in_sight() {
         let css = stylesheet();
-        assert!(css.contains("@container style(--list: 1){:where(.wick) .records>tbody"), "wick's records are wick's");
+        assert!(css.contains("@container style(--list: 1){.wick .records>tbody"), "wick's records are wick's");
         assert!(
             css.contains("@container (max-width:719px){:where(:root[data-skin]) table.records,"),
             "the skins list a narrow table of records"

@@ -309,6 +309,8 @@ header.top::before { background: var(--glint), var(--bar-rim) }
   font-size: var(--heading);
   letter-spacing: var(--heading-tracking);
   justify-self: start;
+  /* One line always: with six tools at a desk its cell is narrow. */
+  white-space: nowrap;
 }
 /* The mark: a lit dot with two rings of signal, on a small glass tile. */
 :is(.brand, .frame.login) .mark {
@@ -356,9 +358,9 @@ header.top::before { background: var(--glint), var(--bar-rim) }
     radial-gradient(circle, currentColor 0 2.2px, transparent 2.6px) 8px 5.5px / 6px 6px no-repeat;
 }
 .display-tab:has(+ form.prefs:popover-open) { background: rgb(var(--accent-rgb) / .14); color: var(--accent) }
-/* Below 1280 px the button is its sign alone (the tools and the page's
+/* Below 1440 px the button is its sign alone (six tools and the page's
    title need the room); its words stay for screen readers. */
-@media (max-width: 1279px) {
+@media (max-width: 1439px) {
   .display-tab { width: var(--btn-height); padding: 0 }
   .display-tab > span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap }
 }
@@ -1955,6 +1957,7 @@ meter, progress { width: 100%; height: 8px; border-radius: 999px; accent-color: 
 @media (min-width: 1024px) {
   :root { --bar-h: 62px; --bar-bottom: 72px; --sticky-top: 88px }
   header.top { grid-template-columns: minmax(0, 1fr) auto auto minmax(max-content, 1fr); grid-template-areas: "brand modes tools account" }
+  @media (max-width: 1279px) { header.top { column-gap: 10px } nav.tools :is(a, .menu-tab) { padding-inline: 10px } }
   .modes { flex-wrap: nowrap }
 }
 @media (min-width: 1440px) {

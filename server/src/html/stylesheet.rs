@@ -42,8 +42,11 @@ pub(super) const UNSKINNED: &str = ".wick";
 
 /// Every rule of (minified) `css`, kept to pages where `root` holds.
 /// `html` and `:root` become `root` itself, and a view transition's parts
-/// hang on it; every other selector is looked for inside it, through
-/// `:where()`, so no rule gets stronger than it was written. `@media`,
+/// hang on it; every other selector is looked for inside it. Inside a
+/// skin's root through `:where()`, so no rule gets stronger than the skin's
+/// files were written against; inside wick's own (`.wick`) plainly: every
+/// rule of the look gains the same one class, so their order is as written,
+/// and it saves 8 bytes on each of some 800 selectors. `@media`,
 /// `@supports` and `@starting-style` are walked into; any other at-rule
 /// (`@keyframes`, `@view-transition`) is kept as it is.
 pub(super) fn scoped(css: &str, root: &str) -> String {
@@ -120,6 +123,8 @@ pub(super) fn scope_selector(selector: &str, root: &str) -> String {
         format!("{root}{rest}")
     } else if selector.starts_with("::view-transition") {
         format!("{root}{selector}")
+    } else if root == UNSKINNED {
+        format!("{root} {selector}")
     } else {
         format!(":where({root}) {selector}")
     }
