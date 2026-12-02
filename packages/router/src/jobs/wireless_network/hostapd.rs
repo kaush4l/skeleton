@@ -2027,6 +2027,22 @@ mod tests {
         assert!(back.settings().replace(' ', "").contains("\"channel_auto\":false"), "a number is a fixed channel again");
     }
 
+    /// NET-31: "Chosen at start" on the other band is one plan: the kept
+    /// 5 GHz number is only a fallback, never checked against 2.4 GHz.
+    #[test]
+    fn a_channel_chosen_at_start_on_the_other_band_is_one_plan() {
+        let proposal = propose(&adopted(this_job()), &[("band", "2.4"), ("width", "20"), ("channel", "auto")]);
+        assert!(proposal.problems().iter().all(|p| !p.says.contains("149")), "{:?}", proposal.problems());
+        assert!(proposal.is_ready(), "{:?}", proposal.problems());
+        let file = written_file(&proposal);
+        for line in ["hw_mode=g\n", "channel=acs_survey\n", "acs_exclude_dfs=1\n"] {
+            assert!(file.contains(line), "{line} in {file}");
+        }
+        assert!(!file.contains("[HT40"), "20 MHz names no 40 MHz pair: {file}");
+        let notice = proposal.plan().steps.iter().filter_map(|step| step.notice.clone()).collect::<Vec<_>>().join(" ");
+        assert!(notice.contains("each 2.4 GHz channel"), "{notice}");
+    }
+
     #[test]
     fn a_channel_chosen_at_start_needs_the_radios_survey_and_its_rules() {
         let uncounted =
