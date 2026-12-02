@@ -1538,7 +1538,10 @@ mod tests {
                 }
             }
         }
-        assert!(side.contains("aside.banners .card p.muted { color: var(--db-ink); }"), "the side menu's banners read their quiet line in ink");
+        assert!(
+            side.contains("aside.banners .card p.muted { color: var(--db-ink); }"),
+            "the side menu's banners read their quiet line in ink"
+        );
         for (night, undo) in values(side, "db-undo").into_iter().enumerate() {
             for ground in ["db-page", "db-panel"] {
                 if let Some(on) = values(side, ground).get(night) {
