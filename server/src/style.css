@@ -816,11 +816,14 @@ summary { list-style: none }
    animates as Chromium does, by the same spring. */
 details::details-content {
   display: grid;
+  /* One column no wider than the card: a wide table, a code well or the
+     channel map scrolls inside its own wrap, never the page (UX-51). */
+  grid-template-columns: minmax(0, 1fr);
   grid-template-rows: 0fr;
   transition: grid-template-rows var(--spring-ms) var(--spring), content-visibility var(--spring-ms) allow-discrete;
 }
 details[open]::details-content { grid-template-rows: 1fr }
-details > :not(summary) { min-height: 0; overflow-y: clip; overflow-clip-margin: 6px }
+details > :not(summary) { min-height: 0; min-width: 0; overflow-y: clip; overflow-clip-margin: 6px }
 /* Safari's engine hides a fold's slot the moment it shuts (it cannot hold
    content-visibility for the motion): there the slot stays drawn and the
    shut child is hidden by visibility, after the motion, so it still leaves
@@ -1458,7 +1461,7 @@ thead th { text-wrap: balance }
     color: var(--muted);
   }
   .records .num { text-align: start }
-  .records tr > td:is(:has(> p:not(.nowrap):not(.muted)), :has(> .column > p:not(.nowrap):not(.muted))) { grid-column: span 2 }
+  .records tr > td.wide { grid-column: span 2 }
   .records tr > :is(th, td) > .column { gap: 2px }
   /* A record's actions: a row of their own under its facts, at every
      width, wrapping rather than scrolling: an action out of sight is one
@@ -1528,8 +1531,13 @@ body:has(.keep) { padding-bottom: calc(160px + env(safe-area-inset-bottom)) }
 aside.keep > .card {
   --card-edge: var(--bar-edge);
   --card-rim: var(--bar-rim);
-  padding: 8px 8px 8px 18px;
-  border-radius: var(--radius-sheet);
+  /* One inset all round, and a corner concentric with the buttons'
+     (theirs plus the inset): the words, Keep and Undo sit the same
+     distance in (UX-54). */
+  --keep-inset: 9px;
+  --keep-radius: calc(var(--btn-height) / 2 + var(--keep-inset));
+  padding: var(--keep-inset);
+  border-radius: var(--keep-radius);
   background: var(--bar-sheen), var(--bar-fill);
   -webkit-backdrop-filter: var(--bar-filter);
   backdrop-filter: var(--bar-filter);
@@ -1544,7 +1552,7 @@ aside.keep > .card > p { position: absolute; width: 1px; height: 1px; overflow: 
 @media (min-width: 720px) {
   aside.keep { position: sticky; inset: auto; top: calc(var(--bar-bottom) + 8px) }
   body:has(.keep) { padding-bottom: 0 }
-  aside.keep > .card { padding: 6px 6px 6px 22px; border-radius: 999px; box-shadow: var(--shadow-card) }
+  aside.keep > .card { border-radius: 999px; box-shadow: var(--shadow-card) }
   aside.keep .row > p { font-size: var(--body) }
   /* The job's page, where the line has room for it beside the seconds. */
   @media (min-width: 1024px) { aside.keep .row > a:not(.button) { display: inline; flex: none; white-space: nowrap } }
@@ -1562,7 +1570,7 @@ aside.keep > .card > p { position: absolute; width: 1px; height: 1px; overflow: 
 aside.keep > .card::after {
   content: "";
   position: absolute;
-  inset: auto 22px 3px;
+  inset: auto var(--keep-radius) 3px;
   height: 2px;
   border-radius: 999px;
   background: var(--accent);

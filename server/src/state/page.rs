@@ -20,7 +20,7 @@
 use actix_web::http::StatusCode;
 use actix_web::{web, HttpRequest, HttpResponse};
 use wick_core::state::{At, Counted, Held, Row, Table, Viewer};
-use wick_core::{Action, Node};
+use wick_core::{Action, ColumnName, Node};
 use wick_router::programs::TABLES;
 
 use super::{disk, machine, memory};
@@ -75,7 +75,7 @@ pub fn counts(wick: &Wick) -> Vec<Counted> {
 
 /// The list: every table, with what the list costs.
 pub fn list_screen(wick: &Wick) -> Node<Action> {
-    let drawn = links_as_markdown(wick_core::state::list(&counts(wick), &|t| format!("/state/{}", t.id)));
+    let drawn = links_as_markdown(rows_as_folds(wick_core::state::list(&counts(wick), &|t| format!("/state/{}", t.id))));
     let about = Node::card(vec![Node::body(ABOUT), Node::muted(COST)]);
     match drawn {
         Node::Column { gap, mut children } => {
@@ -196,6 +196,58 @@ fn screen(counted: &Counted, rows: &[Row], most: usize, more: Node<Action>) -> N
     }
 }
 
+/// Each table of the list as a shut row named by its title, its rows and
+/// its size (UX-55: the list was 15.6 phone screens of full records); open,
+/// its facts as names and values and the link to its page. A fact nobody
+/// has read yet says so ("none yet"), not a bare dash.
+fn rows_as_folds(node: Node<String>) -> Node<String> {
+    match node {
+        Node::Column { gap, children } => Node::Column { gap, children: children.into_iter().map(rows_as_folds).collect() },
+        Node::Card { children } => Node::Card {
+            children: children
+                .into_iter()
+                .flat_map(|child| match child {
+                    Node::Table { columns, rows } => rows.into_iter().map(|row| table_row_as_fold(&columns, row)).collect(),
+                    other => vec![other],
+                })
+                .collect(),
+        },
+        other => other,
+    }
+}
+
+/// One table's row of the list as a fold (`rows_as_folds`).
+fn table_row_as_fold(columns: &[ColumnName], row: Vec<Node<String>>) -> Node<String> {
+    let words = |cell: Option<&Node<String>>| match cell {
+        Some(Node::Text { text, .. }) => text.clone(),
+        _ => String::new(),
+    };
+    let mut cells = row.into_iter();
+    let (mut name, mut opens) = (Vec::new(), Vec::new());
+    if let Some(Node::Column { children, .. }) = cells.next() {
+        for child in children {
+            match child {
+                Node::Link { label, to } => {
+                    name.push(label.clone());
+                    opens.push(Node::Link { label: format!("Open {label}"), to });
+                }
+                other => opens.push(other),
+            }
+        }
+    }
+    let facts: Vec<Node<String>> = cells.collect();
+    let line = format!("{}: {} rows, {}", name.join(" "), words(facts.get(1)), words(facts.get(2)));
+    let said = |cell: Node<String>| match cell {
+        Node::Text { text, .. } if text == "-" => Node::muted("none yet"),
+        other => other,
+    };
+    let rows = columns.iter().skip(1).zip(facts).map(|(column, cell)| vec![Node::body(column.plain.clone()), said(cell)]).collect();
+    let table = Node::Table { columns: vec![ColumnName::new("Fact", "fact"), ColumnName::new("Now", "now")], rows };
+    let mut children = vec![table];
+    children.push(Node::Row { gap: wick_core::Gap::Sm, children: opens });
+    Node::Fold { summary: line, children }
+}
+
 /// The renderer's links (a path each) as the Markdown links pages draw:
 /// `Action` has no kind for a path of the server's own (ST-1, choice 8).
 fn links_as_markdown(node: Node<String>) -> Node<Action> {
@@ -295,6 +347,33 @@ pub(crate) mod tests {
     /// ST-6: the list asks the machine nothing; a machine table asks at
     /// most its one question (the devices on the Wi-Fi: one an access
     /// point, and the radios'); every table answers 200 for the owner.
+    /// UX-55: each table of the list is a shut row named by its title, its
+    /// rows and its size; an age nobody has read says "none yet".
+    #[test]
+    fn each_table_of_the_list_is_a_shut_row() {
+        let columns = vec![
+            ColumnName::new("Table", "id"),
+            ColumnName::new("One row is", "row"),
+            ColumnName::new("Rows", "count"),
+            ColumnName::new("Size", "bytes"),
+            ColumnName::new("Age", "of the kept answer"),
+        ];
+        let row = vec![
+            Node::column(vec![Node::link("Address leases", "/state/leases".to_string()), Node::muted("DHCP leases")]),
+            Node::body("one lease"),
+            Node::body("3"),
+            Node::body("120 B"),
+            Node::body("-"),
+        ];
+        let folded =
+            rows_as_folds(Node::column(vec![Node::card(vec![Node::heading("On disk"), Node::Table { columns, rows: vec![row] }])]));
+        let mut html = String::new();
+        crate::html::node(&links_as_markdown(folded), "t", &mut html);
+        assert!(html.contains("<details class=\"fold\"><summary>Address leases: 3 rows, 120 B</summary>"), "{html}");
+        assert!(html.contains("<p class=\"muted nowrap\">none yet</p>"), "{html}");
+        assert!(html.contains("[Open Address leases]") || html.contains("href=\"/state/leases\">Open Address leases</a>"), "{html}");
+    }
+
     #[test]
     fn the_list_asks_nothing_and_a_machine_table_at_most_its_question() {
         let (wick, asked, folder) = counted_wick("state-page-count");

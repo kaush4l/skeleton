@@ -335,6 +335,10 @@ fn table(columns: &[ColumnName], rows: &[Vec<Node<Action>>], pen: &mut Pen, out:
     let numbers = looks.iter().filter(|look| **look == "num").count();
     let words = numbers * 2 < columns.len();
     let records = words && columns.len() >= FEWEST_RECORD_COLUMNS;
+    // In a list of records a column that holds a sentence in any row is
+    // wide in every row, so each fact sits in one place in every record
+    // (UX-53).
+    let wide: Vec<bool> = (0..columns.len()).map(|index| records && rows.iter().any(|row| row.get(index).is_some_and(sentence))).collect();
     // A table of three columns reads as a list on a phone (style.css).
     let class = if looks.contains(&"was") && looks.contains(&"will") {
         " class=\"diff\""
@@ -365,6 +369,7 @@ fn table(columns: &[ColumnName], rows: &[Vec<Node<Action>>], pen: &mut Pen, out:
         for (index, cell) in row.iter().enumerate() {
             // The first cell names the row: a header for screen readers.
             let look = looks.get(index).copied().unwrap_or("");
+            let look = if wide.get(index).copied().unwrap_or(false) { format!("{look} wide").trim().to_string() } else { look.to_string() };
             let mut class = if look.is_empty() { String::new() } else { format!(" class=\"{look}\"") };
             if let Some(column) = columns.get(index).filter(|_| records) {
                 class.push_str(&format!(" data-label=\"{}\"", escape(&column.plain)));
@@ -383,6 +388,16 @@ fn table(columns: &[ColumnName], rows: &[Vec<Node<Action>>], pen: &mut Pen, out:
     }
     pen.in_cell = was_in_cell;
     out.push_str("</tbody></table></div>");
+}
+
+/// Does this cell hold words longer than a short value (a sentence, or a
+/// column of them)?
+fn sentence(cell: &Node<Action>) -> bool {
+    match cell {
+        Node::Text { text, .. } => text.chars().count() > SHORT_VALUE,
+        Node::Column { children, .. } => children.iter().any(sentence),
+        _ => false,
+    }
 }
 
 /// Is every filled cell of this column a moment written as ISO 8601
@@ -1106,6 +1121,41 @@ mod tests {
         assert!(minify(STYLE).replace(' ', "").contains("--btn-primary-fill:var(--primary);"));
         let primary = rules_for(".primary").replace(' ', "");
         assert!(primary.contains("box-shadow:inset01px0rgb(255255255/.28),01px2pxrgb(var(--shadow)/.18)"), "{primary}");
+    }
+
+    /// UX-51: a fold's slot has one column no wider than its card, so a
+    /// wide table or code well scrolls inside its wrap, never the page.
+    #[test]
+    fn an_open_fold_never_widens_the_page() {
+        assert!(rules_for("details::details-content").contains("grid-template-columns: minmax(0,1fr)"));
+        assert!(rules_for("details > :not(summary)").contains("min-width: 0"));
+    }
+
+    /// UX-53: in a list of records a column that holds a sentence in any
+    /// row is wide in every row, so each fact sits in one place.
+    #[test]
+    fn a_records_facts_line_up_from_record_to_record() {
+        let names = ["name", "address", "how", "signal", "hardware address", "until"];
+        let columns: Vec<ColumnName> = names.iter().map(|n| ColumnName::new(n, n)).collect();
+        let row = |how: &str| vec![Node::body("a"), Node::body("b"), Node::body(how), Node::body("d"), Node::body("e"), Node::body("f")];
+        let out = draw(&Node::Table { columns, rows: vec![row("not seen now (address still lent)"), row("Wi-Fi")] });
+        assert_eq!(out.matches("<td class=\"wide\" data-label=\"how\">").count(), 2, "{out}");
+        assert!(
+            rules_for(".records tr > td.wide").contains("grid-column: span 2")
+                || minify(STYLE).contains(".records tr>td.wide{grid-column: span 2}")
+        );
+    }
+
+    /// UX-54: the Keep line has one inset all round and a corner concentric
+    /// with its buttons'.
+    #[test]
+    fn the_keep_line_has_even_insets_and_concentric_corners() {
+        let card = rules_for("aside.keep > .card");
+        assert!(
+            card.contains("padding: var(--keep-inset)") && card.contains("--keep-radius: calc(var(--btn-height) / 2 + var(--keep-inset))"),
+            "{card}"
+        );
+        assert!(!card.contains("6px 6px 6px 22px"));
     }
 
     fn rules_for(selector: &str) -> String {
