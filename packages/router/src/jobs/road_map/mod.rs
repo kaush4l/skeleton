@@ -183,9 +183,14 @@ pub struct Seen {
 }
 
 impl Seen {
-    /// Is there a road exactly like this one?
+    /// Is there a road like this one, as the owner typed it? The kernel
+    /// always names a road's connection, so a road typed without `out`
+    /// matches whatever connection the kernel chose for it.
     pub fn has(&self, road: &Road) -> bool {
-        self.routes.iter().any(|r| as_road(r).is_some_and(|seen| seen == *road))
+        self.routes.iter().filter_map(as_road).any(|seen| {
+            let out = if road.out.is_some() { seen.out } else { None };
+            Road { out, ..seen } == *road
+        })
     }
 
     /// The road at the same place (destination, table, cost), if any.

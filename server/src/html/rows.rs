@@ -61,6 +61,8 @@ pub(super) fn draw(f: &Field, id: &str, described: &[String], max_lines: usize, 
         out.push_str(&format!("<td>{remove}</td></tr>"));
     }
     out.push_str("</tbody></table></div>");
+    // What the rows and the box were drawn with (a suggested line too), so the server reads an edit as one change.
+    out.push_str(&format!("<input type=\"hidden\" name=\"{key}.drawn\" value=\"{}\">", escape(&lines.join("\n"))));
 }
 
 /// The cells a problem names, as the jobs write them, rows counted from 1:

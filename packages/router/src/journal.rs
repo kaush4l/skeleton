@@ -81,7 +81,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use wick_core::state::{At, Cap, Column, Counted, Held, Row, Shown, Table, Touch};
 use wick_core::Parameter;
+use wick_core::Stage;
 
 /// This file, for the lifecycle view.
 pub const SOURCE: &str = file!();
@@ -839,6 +841,84 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
     let month = if month_index < 10 { month_index + 3 } else { month_index - 9 } as u32;
     let year = year_of_era + era * 400 + i64::from(month <= 2);
     (year, month, day)
+}
+
+// ------------------------------------------------ the state view (ST-5)
+
+/// The journal's lines: a table wick keeps on disk, in the state folder.
+pub static LINES: Table = Table {
+    id: "journal",
+    plain: "The journal",
+    expert: "journal.log and its put-aside files, each line chained to the one before (A159)",
+    row: "one line: when, which plan, and what happened (the newest lines, as the System page reads them)",
+    columns: &[
+        Column { key: "when", plain: "When", expert: "UTC", shown: Shown::Open },
+        Column { key: "plan", plain: "Plan", expert: "plan id, or - for a door line", shown: Shown::Open },
+        Column { key: "what", plain: "What happened", expert: "the line's text; a login names its address", shown: Shown::Personal },
+    ],
+    held: Held::Disk,
+    cap: Cap::Parameter(&JOURNAL_MOST),
+    steps: &[
+        Touch { at: At::Stage(Stage::Apply), writes: true, function: "Journal::note_as" },
+        Touch { at: At::Request, writes: false, function: "Journal::recent" },
+    ],
+    source: file!(),
+};
+
+/// The key that makes the journal's chain: never shown, to anyone.
+pub static KEY: Table = Table {
+    id: "journal-key",
+    plain: "The journal's key",
+    expert: "journal.key: the HMAC key of the chain (owner-only file)",
+    row: "the one key every line's chain value is made with",
+    columns: &[
+        Column { key: "file", plain: "File", expert: "path", shown: Shown::Open },
+        Column { key: "key", plain: "Key", expert: "32 random bytes", shown: Shown::Secret },
+    ],
+    held: Held::Disk,
+    cap: Cap::Constant("one key", 1),
+    steps: &[
+        Touch { at: At::Start, writes: false, function: "Journal::with_chain" },
+        Touch { at: At::Stage(Stage::Apply), writes: false, function: "Inner::write" },
+    ],
+    source: file!(),
+};
+
+impl Journal {
+    /// The journal's two tables, counted from its files' sizes, with at
+    /// most `rows` of the newest lines copied out (0 for the list: no line
+    /// is read). The key is counted and never read.
+    pub fn state(&self, rows: usize) -> Vec<(Counted, Vec<Row>)> {
+        let most = match &self.inner().target {
+            Target::File { most, kept, .. } => Some((*most, *kept)),
+            Target::Memory(_) => None,
+        };
+        let files = self.files();
+        let bytes: u64 = files.iter().filter_map(|f| fs::metadata(f).ok()).map(|m| m.len()).sum();
+        let lines = if rows == 0 { Vec::new() } else { self.recent(rows) };
+        let line_rows: Vec<Row> = lines.iter().map(|line| line_row(line)).collect();
+        let mut counted = Counted::new(&LINES, line_rows.len(), to_size(bytes));
+        counted.fullest = most.map(|(most, kept)| to_size(most.saturating_mul(u64::from(kept) + 1)));
+        counted.cap_in_use = most.and_then(|(most, _)| i64::try_from(most / 1024).ok());
+        let key = files.last().and_then(|f| f.parent()).map(|folder| folder.join("journal.key"));
+        let key_bytes = key.as_ref().and_then(|k| fs::metadata(k).ok()).map(|m| m.len());
+        let key_count = Counted::new(&KEY, usize::from(key_bytes.is_some()), to_size(key_bytes.unwrap_or(0)));
+        let key_rows = key.filter(|_| rows > 0 && key_bytes.is_some()).map(|k| Row::new().cell("file", k.display().to_string()));
+        vec![(counted, line_rows), (key_count, key_rows.into_iter().collect())]
+    }
+}
+
+/// One journal line as a row: its time, its plan and what it says (the
+/// chain value is left out).
+fn line_row(line: &str) -> Row {
+    let (text, _) = split_hash(line);
+    let mut words = text.splitn(3, ' ');
+    let mut next = || words.next().unwrap_or_default().to_string();
+    Row::new().cell("when", next()).cell("plan", next()).cell("what", next())
+}
+
+fn to_size(bytes: u64) -> usize {
+    usize::try_from(bytes).unwrap_or(usize::MAX)
 }
 
 #[cfg(test)]

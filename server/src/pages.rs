@@ -84,6 +84,9 @@ use crate::lifecycle::{Actor, Ended, How, Lifecycle, UNKNOWN_PLAN};
 use crate::wick::Wick;
 use crate::{schedule, secrets};
 
+mod status;
+use status::{after_waiting, held_guard_card, status_tiles, status_tree};
+
 /// This file, for the lifecycle view.
 pub const SOURCE: &str = file!();
 
@@ -486,7 +489,8 @@ async fn overview(req: HttpRequest, wick: web::Data<Wick>) -> HttpResponse {
         let shown = usize::try_from(shared.parameter(&crate::config::RECENT_SHOWN)).unwrap_or(0);
         let mut recent: Vec<String> = shared.journal.recent(shown).iter().map(|l| without_hash(l)).collect();
         recent.reverse();
-        let screen = after_waiting(overview_screen(states, &waiting, &pages, &recent), monitor);
+        let tiles = status_tiles(&states, waiting.len());
+        let screen = status_tree(after_waiting(overview_screen(states, &waiting, &pages, &recent), monitor), tiles);
         Some(match mistakes {
             Some(card) => under_title(screen, card),
             None => screen,
@@ -500,23 +504,6 @@ async fn overview(req: HttpRequest, wick: web::Data<Wick>) -> HttpResponse {
     }
 }
 
-/// Put the parts' cards (`Cards::status`) under the Status page's
-/// "Waiting for you".
-fn after_waiting(screen: Node<Action>, cards: Vec<Node<Action>>) -> Node<Action> {
-    match screen {
-        Node::Column { gap, mut children } => {
-            let at = children.len().min(2);
-            children.splice(at..at, cards);
-            Node::Column { gap, children }
-        }
-        other => {
-            let mut children = vec![other];
-            children.extend(cards);
-            Node::column(children)
-        }
-    }
-}
-
 /// What waits for the owner, one sentence each.
 /// A timetable's note on every page: a line that did not run is a warning;
 /// a check's news (a better channel, W-4) is told as news.
@@ -524,23 +511,6 @@ fn schedule_banner(note: &str, news: bool) -> Node<Action> {
     let badge =
         if news { Node::badge("news from a schedule", Status::Neutral) } else { Node::badge("a schedule did not run", Status::Warning) };
     Node::card(vec![Node::row(vec![badge, Node::body(note.to_string()), Node::link("Schedules", Action::open("schedules"))])])
-}
-
-/// K-86: while the first guard is held and wick's gatekeeper does not run,
-/// nothing of wick's guards the router at boot; the Status page says so
-/// under "Waiting for you", with the one command that turns it on. (When
-/// whether the gatekeeper runs cannot be told, the guard's own banner on
-/// every page says that.)
-fn held_guard_card(held: bool, gatekeeper_runs: Result<bool, String>) -> Option<Node<Action>> {
-    (held && gatekeeper_runs == Ok(false)).then(|| {
-        Node::card(vec![Node::row(vec![
-            Node::badge("first guard held", Status::Warning),
-            Node::body(format!(
-                "The first guard is held: nothing of wick's guards the router at boot. Turn it on with: {}",
-                crate::install::TURN_ON
-            )),
-        ])])
-    })
 }
 
 fn waiting_lines(life: &Lifecycle, now: Duration) -> Vec<String> {
@@ -859,12 +829,21 @@ impl TypedRow {
 /// back into its lines, as the job reads them: each row's words in order,
 /// joined by spaces; a removed or empty row is left out. The plain-lines
 /// box (`<key>`) wins when the owner changed it, so typing lines still
-/// works; otherwise the rows are the list.
+/// works; otherwise the rows are the list. "Changed" is from what the page
+/// drew (`<key>.drawn`), or the stored value when a post does not say.
 fn rows_to_lines(typed: Vec<(String, String)>, fields: &[Field]) -> Vec<(String, String)> {
     let tidy = |text: &str| text.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join("\n");
     let mut out: Vec<(String, String)> = Vec::new();
     let mut lists: Vec<(String, std::collections::BTreeMap<usize, TypedRow>)> = Vec::new();
+    // What the page drew in a list's rows and box (`<key>.drawn`, with a
+    // suggested line in it): an edit is a change from that. It is never a
+    // setting; a forged one only picks rows or box, both the owner's.
+    let mut drawn: Vec<(String, String)> = Vec::new();
     for (key, value) in typed {
+        if let Some(list) = key.strip_suffix(".drawn").filter(|list| fields.iter().any(|f| f.key == *list && !f.columns.is_empty())) {
+            drawn.push((list.to_string(), tidy(&value)));
+            continue;
+        }
         let Some((list, row, word)) = row_part(&key, fields) else {
             out.push((key, value));
             continue;
@@ -881,7 +860,8 @@ fn rows_to_lines(typed: Vec<(String, String)>, fields: &[Field]) -> Vec<(String,
     }
     for (list, rows) in lists {
         let lines: Vec<String> = rows.into_values().filter(|r| !r.removed).map(TypedRow::line).filter(|l| !l.is_empty()).collect();
-        let current = fields.iter().find(|f| f.key == list).map(|f| tidy(&f.value)).unwrap_or_default();
+        let stored = || fields.iter().find(|f| f.key == list).map(|f| tidy(&f.value)).unwrap_or_default();
+        let current = drawn.iter().rev().find(|(k, _)| *k == list).map_or_else(stored, |(_, v)| v.clone());
         let plain_box = out.iter().rev().find(|(k, _)| *k == list).map(|(_, v)| tidy(v));
         let rows_text = lines.join("\n");
         match plain_box {
@@ -1022,12 +1002,11 @@ async fn change_page(wick: &web::Data<Wick>, req: &HttpRequest, plan: &str) -> H
     let title_of = |job: &str| wick.about(job).map_or_else(|| job.to_string(), |a| a.title.to_string());
     let mut asked = Asked::of(req);
     let (title, says, status, job) = match (flight, ended) {
-        (Some((flying, job, seconds)), _) if flying == plan => (
+        // The Keep banner above says how long is left and what happens if
+        // nobody keeps it; this card says only what to check (UX-39).
+        (Some((flying, job, _)), _) if flying == plan => (
             "Applied: waiting for Keep".to_string(),
-            format!(
-                "The change to {} is applied. Check that everything still works, then press Keep within {seconds} s. If nobody does, every step is undone and the machine goes back to how it was.",
-                title_of(&job)
-            ),
+            format!("The change to {} is applied. Check that what it changes still works, then answer the banner above.", title_of(&job)),
             Status::Warning,
             job,
         ),
@@ -1060,9 +1039,12 @@ async fn change_page(wick: &web::Data<Wick>, req: &HttpRequest, plan: &str) -> H
             Status::Ok,
             job,
         ),
-        (_, Some(Ended { job, how: How::TurnedDown, .. })) => {
-            ("Turned down".to_string(), format!("The owner turned down this plan to change {}. Nothing ran.", title_of(&job)), Status::Ok, job)
-        }
+        (_, Some(Ended { job, how: How::TurnedDown, .. })) => (
+            "Turned down".to_string(),
+            format!("The owner turned down this plan to change {}. Nothing ran.", title_of(&job)),
+            Status::Ok,
+            job,
+        ),
         (_, Some(Ended { job, how: How::Failed(why), .. })) => (
             "Not applied".to_string(),
             format!("The change to {} did not run: {why}. Whatever had run was undone; the journal has the details.", title_of(&job)),
@@ -2044,6 +2026,99 @@ mod tests {
         assert_eq!(lines, pairs(&[("rules", "a 02:00:00:00:00:03 always"), ("rules", "kid 02:00:00:00:00:02 always")]));
     }
 
+    /// A page opened with a suggested line drew the rows and the plain box
+    /// with it already in them; `<key>.drawn` says what was drawn, so one
+    /// edit of a row is one change, not two (the health lane's need).
+    #[test]
+    fn a_suggested_line_edited_in_its_row_is_one_change() {
+        let drawn = "tv 02:00:00:00:00:01 always\nnew 02:00:00:00:00:04 ?";
+        let edited = |plain: &str| {
+            pairs(&[
+                ("rules.0.0", "tv"),
+                ("rules.0.1", "02:00:00:00:00:01"),
+                ("rules.0.2", "always"),
+                ("rules.1.0", "new"),
+                ("rules.1.1", "02:00:00:00:00:04"),
+                ("rules.1.2", "sun 08:00-09:00"),
+                ("rules", plain),
+                ("rules.drawn", drawn),
+            ])
+        };
+        let rows = "tv 02:00:00:00:00:01 always\nnew 02:00:00:00:00:04 sun 08:00-09:00";
+        assert_eq!(
+            rows_to_lines(edited(drawn), &rows_field()),
+            pairs(&[("rules", rows)]),
+            "the row's edit wins; .drawn never reaches the job"
+        );
+        // Both edited is still two ways (BB-L8).
+        assert_eq!(rows_to_lines(edited("a 02:00:00:00:00:03 always"), &rows_field()).len(), 2);
+        // The plain box edited alone still wins over rows left as drawn.
+        let mut alone = edited("a 02:00:00:00:00:03 always");
+        alone.retain(|(k, _)| k != "rules.1.2");
+        alone.push(("rules.1.2".into(), "?".into()));
+        assert_eq!(rows_to_lines(alone, &rows_field()), pairs(&[("rules", "a 02:00:00:00:00:03 always")]));
+    }
+
+    /// UX-35: the Status page leads with four tiles (the internet, Wi-Fi,
+    /// devices, what waits), keeps what waits and how the network has been
+    /// open, and folds every other card shut under its own first words.
+    #[test]
+    fn the_status_page_leads_with_four_tiles_and_folds_the_rest() {
+        let about = |id: &str| registry::built().iter().map(|c| c.about()).find(|a| a.id == id).unwrap_or_else(|| unreachable!());
+        let state = |words: &str, status| Node::card(vec![Node::row(vec![Node::badge(words, status)])]);
+        let states = vec![
+            (about("uplink"), state("online", Status::Ok)),
+            (about("wireless-network"), state("on the air", Status::Ok)),
+            (about("devices"), state("3 connected", Status::Neutral)),
+            (about("gatekeeper"), state("off", Status::Warning)),
+        ];
+        let tiles = status_tiles(&states, 1);
+        let Node::Metrics { items } = &tiles else { panic!("tiles: {tiles:?}") };
+        let read: Vec<_> = items.iter().map(|m| (m.plain.as_str(), m.reading.text())).collect();
+        assert_eq!(
+            read,
+            [
+                ("The internet", "online".to_string()),
+                ("Wi-Fi", "on the air".into()),
+                ("Devices", "3 connected".into()),
+                ("Waiting for you", "1".into())
+            ]
+        );
+        let screen = Node::column(vec![
+            Node::title("Status"),
+            Node::card(vec![Node::heading("Waiting for you")]),
+            Node::card(vec![Node::heading("How the network has been")]),
+            Node::card(vec![Node::row(vec![Node::badge("first guard held", Status::Warning)])]),
+            Node::card(vec![Node::heading("The auto check")]),
+            Node::card(vec![Node::heading("How fast wickd answers")]),
+            Node::card(vec![Node::row(vec![Node::link("Uplink", Action::open("uplink"))])]),
+            Node::card(vec![Node::heading("Every page")]),
+        ]);
+        let Node::Column { children, .. } = status_tree(screen, tiles) else { panic!("a column") };
+        let shape: Vec<String> = children
+            .iter()
+            .map(|c| match c {
+                Node::Fold { summary, .. } => format!("fold {summary}"),
+                Node::Metrics { .. } => "tiles".into(),
+                other => other.labels().first().map_or_else(String::new, |l| l.to_string()),
+            })
+            .collect();
+        assert_eq!(
+            shape,
+            [
+                "Status",
+                "tiles",
+                "Waiting for you",
+                "How the network has been",
+                "first guard held",
+                "fold The auto check",
+                "fold How fast wickd answers",
+                "fold Uplink",
+                "fold Every page"
+            ]
+        );
+    }
+
     #[test]
     fn a_problem_that_names_another_page_links_to_it() {
         let pages: Vec<About> = registry::built().iter().map(|c| c.about()).collect();
@@ -2078,6 +2153,10 @@ mod tests {
         page.each_form(&mut |_, fields| rules = fields.iter().find(|f| f.key == "rules").map(|f| f.value.clone()));
         assert_eq!(rules.as_deref(), Some("pixel-9 02:00:00:00:00:0d always"));
         assert!(page.labels().iter().any(|l| l.contains("One line was added to")));
+        // The rows say what they were drawn with, suggestion and all.
+        let mut html = String::new();
+        html::node(&page, "t", &mut html);
+        assert!(html.contains("<input type=\"hidden\" name=\"rules.drawn\" value=\"pixel-9 02:00:00:00:00:0d always\">"), "{html}");
     }
 
     #[test]

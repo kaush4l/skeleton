@@ -60,8 +60,10 @@ pub const BLOCK_LINES: usize = 8;
 pub const WAY_METHODS_OUT_OF_ORDER: usize = 0;
 /// 8. How many lines of a file may name a layer above its own.
 pub const LINES_ACROSS_A_LAYER: usize = 0;
-/// 9. How many lines of a server file may run a command themselves, and how
-///    many of the lifecycle's verbs one function outside it may call.
+/// 9. How many lines of a server or router-package file may hand a command
+///    to the machine or start a program themselves, outside the files listed
+///    for it with why; and how many of the lifecycle's verbs one server
+///    function outside it may call.
 pub const COMMANDS_RUN_OUTSIDE_THE_APPLIER: usize = 0;
 pub const LIFECYCLE_VERBS_IN_ONE_FUNCTION: usize = 1;
 
@@ -161,8 +163,8 @@ pub const LIMITS: &[Limit] = &[
         rule: Rule::RunsACommand,
         most: COMMANDS_RUN_OUTSIDE_THE_APPLIER,
         unit: "lines",
-        says: "only the applier runs commands (and the root helper, the machine's other half), so every change is a plan.",
-        to_do: "make it a step of a plan the lifecycle runs, or a look.",
+        says: "only the applier hands commands to the machine and only the machine starts a program (and the few files listed with why: the root helper, the installer, the password prompt), so every change is a plan.",
+        to_do: "make it a step of a plan the lifecycle runs, or a look, and the machine starts the program.",
     },
     Limit {
         rule: Rule::DrivesTheLifecycle,
@@ -1284,13 +1286,90 @@ pub fn layer_crossings(source: &Source) -> Vec<Finding> {
 
 // ---------------------------------------------------------------- 9: the lifecycle from outside
 
-/// The root helper runs what the applier hands it: it is the machine's other half.
-/// `wickd install` runs, as root by hand, the commands that put wick in
-/// place before the helper or any plan exists (F-55).
-const MAY_RUN_COMMANDS: &[&str] = &["server/src/helper.rs", "server/src/helper_files.rs", "server/src/install.rs"];
+/// The files whose lines may hand a command to the machine, each with why.
+/// A file on this list that no longer hands one fails the test that the
+/// list is needed.
+pub const MAY_RUN_COMMANDS: &[(&str, &str)] = &[
+    ("packages/router/src/applier.rs", "the applier: it runs a plan's steps on the machine, in order, and undoes them"),
+    ("server/src/lifecycle.rs", "the lifecycle hands an approved plan to the applier and runs the looks it ordered"),
+    ("server/src/helper.rs", "the root helper runs what the applier hands it: it is the machine's other half"),
+    ("server/src/helper_files.rs", "the root helper's machine, which writes only inside wick's own folder"),
+];
+/// The files whose lines may start a program themselves (`std::process`),
+/// each with why. Anywhere else a program is a step of a plan or a look,
+/// which the machine starts.
+pub const MAY_START_PROGRAMS: &[(&str, &str)] = &[
+    ("packages/router/src/linux.rs", "the Linux machine: every plan's step and every look that is a program is started here"),
+    (
+        "server/src/install.rs",
+        "`wickd install` runs, as root by hand, the commands that put wick in place before the helper or any plan exists (F-55)",
+    ),
+    (
+        "server/src/secrets.rs",
+        "`stty` turns the echo of the owner's own terminal off while a password is typed; it changes nothing on the router, and the crate forbids the unsafe code that would do it without a program",
+    ),
+];
 /// Written in two halves so this file is not itself a line that runs a
-/// command, for `lifecycle.rs`'s test that reads every server file.
+/// command, for a text search of the server's files.
 const RUN_WORDS: &[&str] = &[concat!("machine", ".run("), concat!("machine()", ".run("), concat!("board", ".run(")];
+/// The words that start a program: the standard library's and tokio's
+/// `process::Command` by any path, `Command::new(` after a `use`, and a
+/// glob of `process`. A `use std::process::{…, Command, …}` group is read
+/// to its closing brace by [`starts_a_program`].
+const PROGRAM_WORDS: &[&str] = &[concat!("process", "::Command"), concat!("Command", "::new("), concat!("process", "::*")];
+/// What a line counted by rule 9 does.
+const STARTS: &str = "starts a program itself";
+
+/// The crates whose code rule 9 reads: the server and the router package.
+fn rule_nine_reads(path: &str) -> bool {
+    path.starts_with("server/src/") || path.starts_with("packages/router/src/")
+}
+
+/// True when the 0-based `line` names a way to start a program, reading a
+/// `process::{` group on to its closing brace.
+pub fn starts_a_program(lines: &[&str], line: usize) -> bool {
+    let here = compact(lines[line]);
+    if any_word(&here, PROGRAM_WORDS) {
+        return true;
+    }
+    let Some(at) = here.find(concat!("process", "::{")) else { return false };
+    let mut group = here[at..].to_string();
+    for next in &lines[line + 1..] {
+        if group.contains('}') {
+            break;
+        }
+        group.push(' ');
+        group.push_str(next);
+    }
+    has_word(&group[..group.find('}').unwrap_or(group.len())], "Command")
+}
+
+/// One finding of rule 9 for a file, unless the file is on its list.
+fn lines_finding(source: &Source, lines: &[usize], name: &str, allowed: &[(&str, &str)]) -> Option<Finding> {
+    let first = *lines.first()?;
+    let over = lines.len() > COMMANDS_RUN_OUTSIDE_THE_APPLIER;
+    if !over || allowed.iter().any(|(file, _)| *file == source.path) {
+        return None;
+    }
+    Some(Finding {
+        rule: RunsACommand,
+        file: source.path.clone(),
+        line: first + 1,
+        name: name.into(),
+        number: lines.len(),
+        detail: String::new(),
+    })
+}
+
+/// The non-test lines of a file that hand a command to the machine, and those
+/// that start a program, 0-based.
+pub fn command_lines(source: &Source) -> (Vec<usize>, Vec<usize>) {
+    let lines = source.code_lines();
+    let production: Vec<usize> = (0..lines.len()).filter(|&line| !source.is_test(line)).collect();
+    let runs = production.iter().copied().filter(|&line| any_word(&compact(lines[line]), RUN_WORDS)).collect();
+    let starts = production.iter().copied().filter(|&line| starts_a_program(&lines, line)).collect();
+    (runs, starts)
+}
 
 /// The lifecycle's verbs, and the words that call each.
 pub const VERBS: [(&str, &[&str]); 5] = [
@@ -1301,24 +1380,21 @@ pub const VERBS: [(&str, &[&str]); 5] = [
     ("undo", &[".undo("]),
 ];
 
-/// Number 9: server lines that run a command, and server functions that
-/// call more than one of the lifecycle's verbs.
+/// Number 9: lines of the server and the router package that hand a
+/// command to the machine or start a program outside the files listed for
+/// it, and server functions that call more than one of the lifecycle's verbs.
 pub fn driven_from_outside(source: &Source) -> Vec<Finding> {
-    if !source.path.starts_with("server/src/") || source.path == "server/src/lifecycle.rs" {
+    if !rule_nine_reads(&source.path) {
         return Vec::new();
     }
-    let mut found = Vec::new();
-    let lines = source.code_lines();
-    let runs: Vec<usize> = (0..lines.len()).filter(|&line| !source.is_test(line) && any_word(&compact(lines[line]), RUN_WORDS)).collect();
-    if runs.len() > COMMANDS_RUN_OUTSIDE_THE_APPLIER && !MAY_RUN_COMMANDS.contains(&source.path.as_str()) {
-        found.push(Finding {
-            rule: RunsACommand,
-            file: source.path.clone(),
-            line: runs[0] + 1,
-            name: RUNS.into(),
-            number: runs.len(),
-            detail: String::new(),
-        });
+    let (runs, starts) = command_lines(source);
+    let mut found: Vec<Finding> =
+        [lines_finding(source, &runs, RUNS, MAY_RUN_COMMANDS), lines_finding(source, &starts, STARTS, MAY_START_PROGRAMS)]
+            .into_iter()
+            .flatten()
+            .collect();
+    if !source.path.starts_with("server/src/") || source.path == "server/src/lifecycle.rs" {
+        return found;
     }
     for function in functions(source).iter().filter(|f| !f.test) {
         let body = compact(&function.body);
@@ -1541,5 +1617,39 @@ mod tests {
         let source = Source::new("packages/router/src/jobs/x/mod.rs", text.to_string(), false);
         let found = two_steps(&source);
         assert!(found.len() == 1 && found[0].detail == "it holds the words of: choose, show", "{found:?}");
+    }
+
+    /// SEC-16: a program started in a file not on the list fails, by any
+    /// path to `std::process::Command`, in the server or the router package.
+    #[test]
+    fn a_program_started_outside_the_list_fails() {
+        let planted = [
+            ("server/src/made_up.rs", "fn f() {\n    let _ = std::process::Command::new(\"ls\").output();\n}\n"),
+            ("server/src/made_up.rs", "use std::process::Command;\nfn f() {\n    let _ = Command::new(\"ls\").status();\n}\n"),
+            ("packages/router/src/jobs/x/mod.rs", "use std::process::{\n    Child,\n    Command as Process,\n};\n"),
+        ];
+        for (path, text) in planted {
+            let failures = judge(&driven_from_outside(&Source::new(path, text.to_string(), false)), &[]);
+            assert!(failures.len() == 1 && failures[0].starts_with(&format!("NEW  {path}:")), "{path}: {text}\n{failures:?}");
+            assert!(failures[0].contains("starts a program itself"), "{}", failures[0]);
+        }
+    }
+
+    /// SEC-16: a listed file passes, test code is left out, and each file on
+    /// rule 9's two lists still does what it is listed for.
+    #[test]
+    fn every_file_listed_for_rule_nine_needs_its_place() {
+        let started = "fn f() {\n    let _ = std::process::Command::new(\"ls\").output();\n}\n";
+        assert!(driven_from_outside(&Source::new("server/src/install.rs", started.to_string(), false)).is_empty());
+        let in_a_test = format!("#[cfg(test)]\nmod tests {{\n{started}}}\n");
+        assert!(driven_from_outside(&Source::new("server/src/made_up.rs", in_a_test, false)).is_empty());
+        let sources = every_source();
+        for (lists, kind) in [(MAY_RUN_COMMANDS, 0), (MAY_START_PROGRAMS, 1)] {
+            for (file, why) in lists {
+                let source = sources.iter().find(|s| s.path == *file);
+                let lines = source.filter(|s| !s.whole_test).map(command_lines).map(|both| if kind == 0 { both.0 } else { both.1 });
+                assert!(lines.is_some_and(|l| !l.is_empty()), "{file} is listed ({why}) but does not do it: delete its row");
+            }
+        }
     }
 }

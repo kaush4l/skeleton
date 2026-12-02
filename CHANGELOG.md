@@ -12,13 +12,16 @@ once releases begin. Each line names the decision (`A<n>`, in
 Version 0.1.0, not yet released or tagged. It has run on the real board in observe mode
 only (read-only), and apply mode is not yet tried there.
 
-### The board, round 5 (2026-12-01): seven departments score again, eleven lanes of fixes so far
+### The board, round 5 (2026-12-01): seven departments score again, nineteen lanes of fixes so far
 
 Round 5 checked 170 tickets again by their own steps (130 fixed, 30 in part) and filed 79 new
 ones, seven of them High. The scores, of 10: stability 8.3, networking 7.8, security 7.6,
 documents 7.5, black box 7.4, use 7.2, the look 7.0. The files are in
 [docs/board/issues/](docs/board/issues/) (`…-r5.md`), the lanes' records in
-[docs/judging/](docs/judging/) (`b4-…`). Lanes still in work are not listed here.
+[docs/judging/](docs/judging/) (`b4-…`, `b5-…`). Lanes still in work are not listed here.
+A short look at two departments after their fixes, on `ac55108`: security 9.3, black box
+9.0. The rules the lanes proposed are decisions A187 to A206 in
+[docs/architecture.md](docs/architecture.md).
 
 #### Added
 
@@ -35,6 +38,26 @@ documents 7.5, black box 7.4, use 7.2, the look 7.0. The files are in
 - **The hosting study** ([docs/research/hosting.md](docs/research/hosting.md)): what a machine
   that only routes uses, and how storage and the owner's own services could be hosted, kept
   apart from the router's work (A164). Nothing of it is built.
+- **A web check over HTTPS** in Health checks: `<name> https <address>:<port> <host> [path]
+  [expect N]`. It is asked of curl at the address the line names, trusts the system's
+  certificates and the host's name, follows no redirect and sends nothing of the owner's
+  (F-53).
+- **From a device's row, "Skip ad block" and "Open a door"** suggest the line on the other
+  job's page, where the owner edits, checks and keeps it (UI-17, F-82).
+- **Auto channel that keeps off radar channels**: the access point picks at its start, from
+  the channels that need no radar watch (NET-15, F-14).
+- **A first reader for OpenWrt's settings**, with no page yet (F-61, in part). The DD-WRT
+  importer now brings a door's allowed senders and the Wi-Fi's country (NET-25, K-43).
+- **The state view has its page**: `/state` lists 31 tables wick keeps or reads (9 in
+  wickd's memory, 8 on disk, 14 on the machine), and `/state/<table>` shows one: what a row
+  is, where it is held, the number that bounds it, and which step writes and reads it. The
+  list asks the machine nothing; a secret value is drawn on no page (ST-2, ST-4, ST-5,
+  ST-6). It is not in the menu yet.
+- **Settings**: after how long an answer nobody takes is cut while the server is nearly full
+  (`answer_send_crowded_seconds`), and how much of untaken answers wickd holds before it
+  answers 503 (`answers_held_most_mib`) (RUN-12).
+- **The gate runs a one-minute soak** of mixed clients (K-40), and **a ledger adds up
+  wickd's memory at its caps**: 61.2 MiB today (MS-7, in part).
 
 #### Changed
 
@@ -52,6 +75,31 @@ documents 7.5, black box 7.4, use 7.2, the look 7.0. The files are in
 - **The web server's own refusals have their asker's shape** too: a page, JSON under
   `/api/`, JSON-RPC at `/mcp` (BB-15 in part, A174).
 - **The gatekeeper's card says "Spoofing guards"** where it said "Shields" (UI-14).
+- **A login is good only from where it was made**: the same IPv4 address, the same IPv6
+  /64, loopback as one place. A session refused for its address sees a page that says why
+  (ARCH-23).
+- **A network behind a home device may go out only when the owner made a road to it**
+  (NET-24); a masquerade names its sources; an IPv6 sender is its /64 for the SYN limit
+  (NET-27); the IPv6 counting sets forget a silent address after a day, and Usage says when
+  a set is full (NET-30). These plans' lines changed on purpose.
+- **While the server is nearly full an answer nobody takes is cut after 2 s, and past 32 MiB
+  of untaken answers a new request gets 503** before its page is made (RUN-12).
+- **Devices is a list of records and fits its card** (UX-27, K-15); the bar keeps the page's
+  title and is one row from 1024 px (UX-29 in part, UX-30); a change waiting for Keep stays
+  in view (UX-26, UX-39 in part); Concepts is 4.2 phone screens where it was 46.2, and
+  Status 3.8 where it was 16.6: four tiles first, the rest folded (UX-35).
+- **The menu rail is reached in 9 Tab presses** where it took 38 to 154 (UI-22); the banners
+  that ask for a decision reach 4.5:1 (UI-23); the phone's fourth tab is called "Lifecycle"
+  (K-73, UX-31).
+- **Making a sealed backup stays high impact, and its step says both halves of why**
+  (UI-29).
+- **The public name's update command gained two words** (K-85): a timetable line approved
+  for it must be approved again.
+- **Inside the server**: `Wick` leaves `main.rs` and the circle of server modules falls from
+  26 to 5 (ARCH-13, ARCH-9); the keeper holds the change in flight, and four of five places
+  that wrote on the machine outside a plan go through one door (ARCH-3, in part); one module
+  finds the inside networks (ARCH-1); lines written twice fall from 500 to 356 (ARCH-18, in
+  part).
 
 #### Fixed
 
@@ -66,6 +114,34 @@ documents 7.5, black box 7.4, use 7.2, the look 7.0. The files are in
 - **The documents**: the Raspberry Pi page's way back in holds across a reboot, lesson 14
   shows what the lab gives, and marked lab steps are checked against the lab (DOC-22 to
   DOC-26, DOC-30 to DOC-32, K-39, A186).
+- **On the laptop showcase a door, ad block, a backup and the guest network can be
+  finished**: the lab reads back what a plan writes and runs (UI-21).
+- **A program that will not die gives its helper place back after 2 s** (ARCH-22).
+- **A known tuning key at the top of `wickd.json` no longer stops the start** (UI-25); a
+  wrong kind of value names its setting (BB-22); a setting that leaves too few free places
+  is refused at start (BB-20).
+- **Folds, the rail and help notes move in Safari's engine** (UX-28); an open list fits a
+  phone and its rows are 44 px on touch (UX-32, UX-33, UX-37); the chosen theme reads at
+  night (UX-34).
+- **A road typed without `out` no longer plans itself again at every Check**; a next hop is
+  "link down" on the kernel's word (K-88); HTB counts the line type's usual overhead and
+  smallest packet, as CAKE does (K-89); a channel DD-WRT or OpenWrt chose itself is imported
+  as "chosen at start".
+- **A WPA3-only join code carries `R:1`** (NET-29); the channel table is ranked once a page
+  where it was ranked four times (RUN-14); names on the channel map no longer overlap
+  (K-54).
+- **Three slow shapes of client cannot keep a second address out** (K-40); GET and DELETE
+  at `/mcp` answer 405 with a JSON-RPC body (BB-21, in part).
+- **Talk gets a share of its own in a full journal**, so an outage line is always written
+  (RUN-13).
+- **A form saved unchanged plans nothing** in name lookup and health checks (K-66); the
+  address pool's empty range, the lease field's limits and what may stand beside a CNAME
+  (UI-18, BB-17, NET-26).
+- **The import keeps its pasted text on Back** (UI-27), says which parts wait for the Home
+  network plan (NET-25), and a pasted backup that is bad gets one problem (K-46).
+- **The documents**: 124 of the course's 137 lab steps are marked and held to what the lab
+  shows (K-39); the engineer's manual says one answer per question and what the merges
+  since round 5 changed (K-81, K-87).
 
 #### Security
 
@@ -75,6 +151,11 @@ documents 7.5, black box 7.4, use 7.2, the look 7.0. The files are in
   writes through a link, and keeps a changed file as `.wick-old`** (SEC-12 to SEC-14, A178).
 - **The board binary no longer names its builder's home folder**, and the gate counts
   (SEC-17, A178).
+- **A first guard the owner masked stays masked**: install leaves the unit as it is, only
+  `--first-guard-on` unmasks it, and the boot never loads it over the mask (SEC-18).
+- **A public name's update server is looked up, refused when it leads home, and pinned**, as
+  a list of the owner's own is (K-85); the page says what wick can and cannot know of its
+  public address (SEC-15, in part).
 
 ### The board, round 4 (2026-12-01): seven test departments, seventeen lanes of fixes
 

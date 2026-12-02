@@ -1579,6 +1579,25 @@ mod tests {
 
     const GUEST_ON: [(&str, &str); 3] = [("guest_on", "on"), ("guest_name", "Wick Guest"), ("guest_password", "visitors-welcome")];
 
+    /// K-37: the guest password left empty keeps the one saved: no row of
+    /// "What changes" (the form's), the settings still hold it, and no
+    /// command shows it.
+    #[test]
+    fn an_empty_guest_password_keeps_the_saved_one_and_is_no_change() {
+        let mut concept = adopted_with(&with_guest_parts());
+        let saved = propose(&concept, &GUEST_ON);
+        concept.load(saved.settings()).unwrap_or_else(|why| panic!("{why}"));
+        let renamed = propose(&concept, &[("guest_password", ""), ("guest_name", "Wick Visitors")]);
+        assert!(renamed.is_ready(), "{:?}", renamed.problems());
+        assert!(renamed.settings().contains("visitors-welcome"), "the saved guest password is kept");
+        let mut after = super::super::concept();
+        after.load(renamed.settings()).unwrap_or_else(|why| panic!("{why}"));
+        let rows = wick_core::screen::changed_fields(&concept.fields(), &after.fields());
+        assert_eq!(rows.iter().map(|r| r.label.as_str()).collect::<Vec<_>>(), ["Guest network name"]);
+        let shown: String = renamed.plan().steps.iter().flat_map(|s| &s.commands).map(Command::shown).collect();
+        assert!(shown.contains("ssid=Wick Visitors") && !shown.contains("visitors-welcome"), "{shown}");
+    }
+
     #[test]
     fn the_guest_network_waits_for_its_bridge_and_its_wall() {
         let proposal = propose(&adopted(), &GUEST_ON);
