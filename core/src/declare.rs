@@ -26,7 +26,7 @@
 //! - A file allowance is a path, with the same `*`: `/etc/hostapd/*.conf`
 //!   allows `/etc/hostapd/wlp3s0.conf` and nothing in any other folder.
 
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 
 use serde::Serialize;
 
@@ -97,12 +97,14 @@ impl Allow {
     }
 }
 
-/// `tcp`, `http`, `dns`: how a probe kind is written in a declaration.
+/// `tcp`, `http`, `dns`, `name`: how a probe kind is written in a
+/// declaration.
 fn probe_word(kind: ProbeKind) -> &'static str {
     match kind {
         ProbeKind::Tcp => "tcp",
         ProbeKind::Http => "http",
         ProbeKind::Dns => "dns",
+        ProbeKind::Name => "name",
     }
 }
 
@@ -227,6 +229,11 @@ pub enum Probe {
     /// (does the phone book answer?). Answer: the reply code, how many
     /// answers, and the milliseconds.
     Dns { server: SocketAddr, name: String, timeout_ms: u32 },
+    /// Ask the name server at `server` for the name of `address` (a PTR
+    /// record, RFC 1035 section 3.5): the home's own dnsmasq knows the name
+    /// each device gave when it asked for an address. Answer: the reply
+    /// code, the name when there is one, and the milliseconds.
+    Name { server: SocketAddr, address: IpAddr, timeout_ms: u32 },
 }
 
 /// The kinds of [`Probe`], as a way declares them (`Allow::Probe`).
@@ -235,6 +242,7 @@ pub enum ProbeKind {
     Tcp,
     Http,
     Dns,
+    Name,
 }
 
 /// The longest name or host a probe carries (RFC 1035: 253 characters).
@@ -249,13 +257,17 @@ impl Probe {
             Probe::Tcp { .. } => ProbeKind::Tcp,
             Probe::Http { .. } => ProbeKind::Http,
             Probe::Dns { .. } => ProbeKind::Dns,
+            Probe::Name { .. } => ProbeKind::Name,
         }
     }
 
     /// The time limit, in milliseconds.
     pub fn timeout_ms(&self) -> u32 {
         match self {
-            Probe::Tcp { timeout_ms, .. } | Probe::Http { timeout_ms, .. } | Probe::Dns { timeout_ms, .. } => *timeout_ms,
+            Probe::Tcp { timeout_ms, .. }
+            | Probe::Http { timeout_ms, .. }
+            | Probe::Dns { timeout_ms, .. }
+            | Probe::Name { timeout_ms, .. } => *timeout_ms,
         }
     }
 
@@ -278,6 +290,7 @@ impl Probe {
                 Probe::Tcp { address, .. } => address_ok(address),
                 Probe::Http { address, host, path, .. } => address_ok(address) && name_ok(host) && path_ok(path),
                 Probe::Dns { server, name, .. } => address_ok(server) && name_ok(name),
+                Probe::Name { server, address, .. } => address_ok(server) && !address.is_unspecified(),
             }
     }
 
@@ -287,6 +300,7 @@ impl Probe {
             Probe::Tcp { address, .. } => format!("probe tcp {address}"),
             Probe::Http { address, host, path, .. } => format!("probe http {address} {host} {path}"),
             Probe::Dns { server, name, .. } => format!("probe dns {server} {name}"),
+            Probe::Name { server, address, .. } => format!("probe name {server} {address}"),
         }
     }
 }
