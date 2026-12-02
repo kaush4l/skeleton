@@ -344,14 +344,21 @@ fn wireless(out: &mut Out) {
 /// The radio's band, channel, width and country.
 fn radio(out: &mut Out, device: &Section) {
     out.used.extend(["band", "hwmode"].map(|o| device.name_of(o)));
-    match band_of(device) {
+    let band = band_of(device);
+    match band {
         Some(band @ ("2.4" | "5")) => out.set("wireless-network", "band", band, &[device.name_of("band")]),
         Some(_) => out.leave(device.name_of("band"), "a 6 or 60 GHz radio: wick's access point uses 5 or 2.4 GHz."),
         None => {}
     }
     match out.take(device, "channel") {
-        Some("auto") => out.leave(device.name_of("channel"), "OpenWrt picked the channel itself. wick has no automatic channel: pick one on the Wireless network page (its survey shows the quietest)."),
-        Some(channel) if channel.parse::<u8>().is_ok_and(|c| c > 0) => out.set("wireless-network", "channel", channel, &[device.name_of("channel")]),
+        // hostapd chooses at start [O5]: wick's "chosen at start", without radar channels.
+        Some("auto") if matches!(band, None | Some("2.4" | "5")) => {
+            out.set("wireless-network", "channel", crate::jobs::wireless_network::CHANNEL_AUTO, &[device.name_of("channel")]);
+        }
+        Some("auto") => out.leave(device.name_of("channel"), "the radio's band does not come across, so neither does its channel."),
+        Some(channel) if channel.parse::<u8>().is_ok_and(|c| c > 0) => {
+            out.set("wireless-network", "channel", channel, &[device.name_of("channel")])
+        }
         Some(_) => out.leave(device.name_of("channel"), "it is neither a channel number nor auto."),
         None => {}
     }
@@ -679,6 +686,14 @@ config redirect
         assert!(i.job("wireless-network").is_some_and(|j| j.settings.iter().any(|s| s.key() == "country" && s.is_on_its_own())));
         assert!(i.left_out.iter().any(|l| l.key == "wireless.default_radio0"), "the other radio's network is said once");
         assert!(i.hardware.iter().any(|h| h == "wireless.radio0.path"));
+    }
+
+    /// OpenWrt's `channel 'auto'` is the Wireless network page's "chosen at start".
+    #[test]
+    fn a_channel_openwrt_chose_itself_comes_across_as_chosen_at_start() {
+        let i = import(&SAMPLE.replace("\toption channel '36'", "\toption channel 'auto'"));
+        assert_eq!(value(&i, "wireless-network", "channel").as_deref(), Some(crate::jobs::wireless_network::CHANNEL_AUTO));
+        assert!(!i.left_out.iter().any(|l| l.key == "wireless.radio1.channel"), "{:?}", i.left_out);
     }
 
     #[test]

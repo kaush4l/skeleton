@@ -57,6 +57,9 @@ plans them again from the settings you kept and applies that plan
 - Marks every road it adds with `proto static`, so the next look knows which
   roads are yours. Roads the kernel, DHCP or a VPN made are shown, never
   owned or replaced.
+- A road already in the kernel is not planned again. A road typed without
+  `out` matches the kernel's road whatever connection the kernel chose (the
+  kernel always names one); a road typed with `out` must leave through it.
 
 ## What this page shows
 

@@ -103,8 +103,14 @@ cannot count VDSL's PTM overhead exactly.
 
 The model is sqm-scripts' simplest setup: a Hierarchical Token Bucket holds
 the rate, one fq_codel sits under it, and a size table (`stab`, tc-stab(8))
-adds the overhead. The size table knows Ethernet and ATM; a PTM line is
-counted as Ethernet with the overhead you give.
+adds the overhead and rounds each packet up to the line's smallest (`mpu`).
+The size table knows Ethernet and ATM; a PTM line is counted as Ethernet. An
+overhead left at 0 is the line type's usual, the same numbers CAKE counts
+(Ethernet 38 with `mpu 84`, ATM 48, PTM 30; see "Bytes added per packet").
+The size table counts from the packet as Linux holds it, which on an
+Ethernet-framed device already includes its 14-byte header, so on Ethernet
+it can count a little more than the line does: the queue stays in the
+router.
 
 - Needs: `tc` and `modinfo`; kernel modules `sch_htb`, `sch_fq_codel`, and
   for downloads `ifb`, `act_mirred`, `cls_matchall`.
@@ -205,8 +211,10 @@ frame with its preamble and gap); ATM and PTM say `mpu 0`, since their
 keywords set none, and the word is always written so a queue replaced after
 the line type changed keeps no old minimum. Set the overhead when you know
 the line's own: a DOCSIS cable modem 18, PPPoA 10, a DSL line (ask your
-provider, or see the bufferbloat.net pages); the HTB way uses your number
-as it is. A value too small shapes small packets too late. Unit: bytes.
+provider, or see the bufferbloat.net pages); both ways use your number as
+it is, and both use the same usual numbers for 0 (HTB's size table writes
+them as `stab overhead <bytes> mpu <bytes>`). A value too small shapes small
+packets too late. Unit: bytes.
 Default 0, range 0 to 256.
 
 ### Device speed limits
@@ -273,7 +281,7 @@ redirected to it.
 With HTB, each queue is three commands instead of one:
 
 ```
-tc qdisc replace dev wlx020000000a90 root handle 77: stab overhead 0 linklayer ethernet htb default 1
+tc qdisc replace dev wlx020000000a90 root handle 77: stab overhead 38 mpu 84 linklayer ethernet htb default 1
 tc class replace dev wlx020000000a90 parent 77: classid 77:1 htb rate 9000kbit ceil 9000kbit
 tc qdisc replace dev wlx020000000a90 parent 77:1 handle 78: fq_codel
 ```
@@ -334,7 +342,7 @@ disconnected. The admin page is never affected: only the uplink is shaped.
   [tc-mirred(8)](https://man7.org/linux/man-pages/man8/tc-mirred.8.html),
   "OPTIONS" (`egress`, `redirect`);
   tc-htb(8), "QDISC" (`default`) and "CLASSES" (`rate`, `ceil`); tc-stab(8),
-  "OPTIONS" (`overhead`, `linklayer`: `ethernet` or `atm`); nft(8), "LIMIT
+  "OPTIONS" (`overhead`, `mpu`, `linklayer`: `ethernet` or `atm`); nft(8), "LIMIT
   STATEMENT", "IPV4 HEADER EXPRESSION" and "IPV6 HEADER EXPRESSION"
   (`dscp`), and "PAYLOAD STATEMENT" (`ip dscp set`).
 - RFC 2474 (the DS field), sections 3 (the 6-bit DSCP) and 4.2.2.1 (class
