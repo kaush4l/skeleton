@@ -285,4 +285,39 @@ mod tests {
         assert!(owner.contains("\"hash\"") && !token.contains("\"hash\""), "a token is not told a secret column exists");
         assert!(!journal.contains(SECRET) && !journal.contains(PERSONAL), "the journal holds neither");
     }
+    /// SEC-19: a road or a road rule may name one device (a Tailscale
+    /// peer's /32, a fixed address's rule), so a token gets the road maps'
+    /// and the road rules' counts only, as for `neighbours`; the owner gets
+    /// the rows.
+    #[test]
+    fn a_token_gets_the_road_tables_by_count_and_no_devices_address() {
+        let (wick, folder) = crate::handler_tests::wick("api-state-roads");
+        let (cookie, _) = crate::handler_tests::owner(&wick);
+        let answers = actix_web::rt::System::new().block_on(async {
+            let app = init_service(crate::app(wick.clone(), 64 * 1024)).await;
+            let mut answers = Vec::new();
+            for id in ["roads", "roads-v6", "road-rules", "road-rules-v6"] {
+                for header in [("authorization", format!("Bearer {TOKEN}")), ("cookie", cookie.clone())] {
+                    let request = TestRequest::get()
+                        .uri(&format!("/api/state/{id}"))
+                        .peer_addr(std::net::SocketAddr::from(([127, 0, 0, 1], 50_000)))
+                        .insert_header(("host", "127.0.0.1:8088"))
+                        .insert_header(header.clone())
+                        .to_request();
+                    let body = actix_web::test::read_body(call_service(&app, request).await).await;
+                    answers.push((id, header.0, serde_json::from_slice::<serde_json::Value>(&body).unwrap_or_default()));
+                }
+            }
+            answers
+        });
+        let _ = std::fs::remove_dir_all(folder);
+        for (id, who, answer) in answers {
+            if who == "authorization" {
+                assert!(answer["cells"].is_null() && answer["rows"].is_number(), "{id} for a token: {answer}");
+                assert!(!answer.to_string().contains("100.71.1.33"), "{id}: a peer's address for a token");
+            } else {
+                assert!(answer["cells"].as_array().is_some_and(|c| !c.is_empty()), "{id} for the owner: {answer}");
+            }
+        }
+    }
 }
