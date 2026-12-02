@@ -883,7 +883,12 @@ impl Lifecycle {
         let before = concept.fields();
         let after = fields_after(&planned.job, planned.proposal.settings()).unwrap_or_else(|| before.clone());
         let mut changed = changed_fields(&before, &after);
-        changed.extend(secrets_changed(&concept.settings(), planned.proposal.settings(), &after));
+        // A plan that is not ready has no settings of its own: a kept secret
+        // would read as going to none. Only a ready plan says a secret
+        // changes (the bits lane's need).
+        if planned.proposal.is_ready() {
+            changed.extend(secrets_changed(&concept.settings(), planned.proposal.settings(), &after));
+        }
         // A line of a file shown as "(hidden)" is not always a password: in
         // a file that holds one, every old value it drops is hidden too.
         // Say so once, under the rows (K-11).
@@ -2443,6 +2448,22 @@ mod tests {
         assert_eq!(rows.len(), 1, "{rows:?}");
         assert_eq!(rows.first().map(|r| (r.before.as_str(), r.after.as_str())), Some(("(hidden)", "changed (hidden)")));
         assert!(!format!("{rows:?}").contains(password), "the value never shows");
+    }
+
+    /// The bits lane's need: a refused plan has no settings, so a kept
+    /// secret must not read as going to none; a ready plan that changes the
+    /// secret still says so.
+    #[test]
+    fn a_refused_plan_never_says_a_kept_secret_goes_to_none() {
+        let mut t = start_with("secret-refused", guard_rules(), Box::new(Simulated::new()));
+        let on = t.life.propose("gatekeeper", &typed(&[("on", "on")]), Actor::Owner, secs(1)).unwrap_or_default();
+        assert!(matches!(t.life.apply(&on, Actor::Owner, secs(2)), Ok(Outcome::Applied { .. })) && t.life.keep(Actor::Owner, secs(3)).is_ok());
+        let kept = t.life.propose("wireless-network", &typed(&[("password", "Canary0SecretXyzzy42")]), Actor::Owner, secs(4)).unwrap_or_default();
+        assert!(matches!(t.life.apply(&kept, Actor::Owner, secs(5)), Ok(Outcome::Applied { .. })) && t.life.keep(Actor::Owner, secs(6)).is_ok());
+        let refused = t.life.propose("wireless-network", &typed(&[("password", ""), ("channel", "999")]), Actor::Owner, secs(7)).unwrap_or_default();
+        assert!(t.life.plan(&refused).is_some_and(|p| !p.proposal.is_ready()), "the channel is refused");
+        let rows = t.life.setting_changes(&refused);
+        assert!(!rows.iter().any(|r| r.after == "(none)"), "{rows:?}");
     }
 
     /// K-11: when a line of "What changes" shows "(hidden)", the change
