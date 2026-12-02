@@ -852,17 +852,48 @@ fn while_answers_not_taken_hold_too_much_no_new_page_is_made() {
     let running = start(&wick, limits(), 64);
     let target = target(running.address, &wick);
     let never_reading = load::never_read(&target, "/test/big?kib=4096", 8, 2);
-    std::thread::sleep(Duration::from_millis(500));
-    let held = wick.steady.held_bytes();
-    assert!(held > 1024 * 1024, "the never-taken answers are counted: {held}");
+    let patient = Duration::from_secs(30);
+    let over = || wick.steady.held_bytes() > 1024 * 1024;
+    assert!(wait_until(patient, over), "the never-taken answers are counted: {}", wick.steady.held_bytes());
+    // Every answer let through before the limit was passed has been counted.
+    let held = settled(|| wick.steady.held_bytes(), patient);
     let mut asking = connect(running.address);
     assert_eq!(ask(&mut asking, &target, "/c/system"), Some(503), "no new page while they hold too much");
     assert!(wick.steady.held_bytes() <= held, "and none was made");
     drop(never_reading);
-    std::thread::sleep(Duration::from_millis(500));
-    assert_eq!(wick.steady.held_bytes(), 0, "a closed connection's answer is let go");
+    let let_go = || wick.steady.held_bytes() == 0;
+    assert!(wait_until(patient, let_go), "a closed connection's answer is let go: {}", wick.steady.held_bytes());
     stop(running);
     let _ = std::fs::remove_dir_all(folder);
+}
+
+/// Wait, for at most `most`, until `holds` says yes. A test waits for the
+/// thing itself, never for a length of time: the gate runs beside other
+/// builds, and half a second was once too short for a megabyte to be
+/// counted.
+fn wait_until(most: Duration, holds: impl Fn() -> bool) -> bool {
+    let began = Instant::now();
+    while began.elapsed() < most {
+        if holds() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    holds()
+}
+
+/// A count once it has stopped changing (four looks 50 ms apart that
+/// agree), or its last look when `most` runs out.
+fn settled(count: impl Fn() -> usize, most: Duration) -> usize {
+    let began = Instant::now();
+    let (mut last, mut same) = (count(), 0);
+    while same < 4 && began.elapsed() < most {
+        std::thread::sleep(Duration::from_millis(50));
+        let now = count();
+        same = if now == last { same + 1 } else { 0 };
+        last = now;
+    }
+    last
 }
 
 /// UI-27: the DD-WRT import's text box lets the browser keep what was
