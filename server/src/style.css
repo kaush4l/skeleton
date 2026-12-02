@@ -425,7 +425,7 @@ form.prefs legend { padding: 0; margin-bottom: 6px }
 form.prefs .segmented { width: 100% }
 form.prefs button.primary { width: 100% }
 
-/* The tools: Status, Guide, Concepts, Lifecycle. On a phone they float
+/* The tools: Status, Guide, Concepts, Lifecycle, State. On a phone they float
    at the bottom as a tab bar, within reach of a thumb. */
 nav.tools {
   position: fixed;
@@ -474,6 +474,12 @@ nav.tools .sign-status { --sign: linear-gradient(#000 0 0) 3px 13px / 4.5px 8px 
 nav.tools .sign-guide { --sign: linear-gradient(#000 0 0) 3.75px 6.75px / 7.5px 10.5px no-repeat exclude, linear-gradient(#000 0 0) 12.75px 6.75px / 7.5px 10.5px no-repeat exclude, linear-gradient(#000 0 0) 2px 5px / 20px 14px no-repeat }
 nav.tools .sign-concepts { --sign: radial-gradient(circle at 12px 9.5px, #000 0 6.5px, transparent 7px) 0 0 / 24px 24px no-repeat, linear-gradient(#000 0 0) 9px 16.5px / 6px 2.5px no-repeat, linear-gradient(#000 0 0) 10px 20px / 4px 1.75px no-repeat }
 nav.tools .sign-lifecycle { --sign: radial-gradient(circle at 4.5px 12px, #000 0 3px, transparent 3.5px) 0 0 / 24px 24px no-repeat, radial-gradient(circle at 12px 12px, #000 0 3px, transparent 3.5px) 0 0 / 24px 24px no-repeat, radial-gradient(circle at 19.5px 12px, #000 0 3px, transparent 3.5px) 0 0 / 24px 24px no-repeat, linear-gradient(#000 0 0) 4.5px 11.25px / 15px 1.5px no-repeat }
+/* A tool a phone's tab bar has no room for is in the menu below 1024 px
+   (html.rs, TABS_ON_A_PHONE), and in the bar from there. */
+nav.tools a.more { display: none }
+@media (min-width: 1024px) { nav.tools a.more { display: inline-flex } nav.menu.simple li.more { display: none } }
+/* State: a table, a head row over three rows. */
+nav.tools .sign-state { --sign: linear-gradient(#000 0 0) 3px 4px / 18px 4px no-repeat, linear-gradient(#000 0 0) 3px 10px / 18px 2px no-repeat, linear-gradient(#000 0 0) 3px 14.5px / 18px 2px no-repeat, linear-gradient(#000 0 0) 3px 19px / 18px 2px no-repeat }
 nav.tools .sign-menu { --sign: linear-gradient(#000 0 0) 3.5px 3.5px / 7.5px 7.5px no-repeat, linear-gradient(#000 0 0) 13px 3.5px / 7.5px 7.5px no-repeat, linear-gradient(#000 0 0) 3.5px 13px / 7.5px 7.5px no-repeat, linear-gradient(#000 0 0) 13px 13px / 7.5px 7.5px no-repeat }
 
 /* The page's title in the bar: it takes the name's place once the page's

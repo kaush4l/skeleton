@@ -46,13 +46,18 @@
 use std::collections::BTreeSet;
 
 use wick_core::field::{number_words, LONGEST_LIST_LINE};
-use wick_core::{Action, ColumnName, Field, FieldKind, Gap, Level, Node, Status, TextRole, ThemeName};
+use wick_core::{Action, ColumnName, Field, FieldKind, Gap, Level, Node, Status, TextRole};
 use wick_router::layout::{Frame as Shape, Layout, Page, Part};
 
 use crate::config::Mode;
 use crate::look::Skin;
 
 mod rows;
+mod stylesheet;
+
+pub use stylesheet::stylesheet;
+#[cfg(test)]
+use stylesheet::{closing, minify, scope_selector, scoped, top_level, BASE, SKINNED, STYLE, UNSKINNED};
 
 /// Escape text for HTML text and quoted attributes.
 pub fn escape(text: &str) -> String {
@@ -1072,12 +1077,24 @@ fn shape_class(shape: Shape) -> &'static str {
 /// tab bar draws over them (`sign-<name>` in the stylesheet). A word fits a
 /// phone's tab whole, so at most nine letters: "Lifecycle" opens the page
 /// titled "How a change happens" (K-73).
-const TOOLS: [(&str, &str, &str); 4] = [
+const TOOLS: [(&str, &str, &str); 5] = [
     ("/", "Status", "status"),
     ("/guide", "Guide", "guide"),
     ("/concepts", "Concepts", "concepts"),
     ("/lifecycle", "Lifecycle", "lifecycle"),
+    ("/state", "State", "state"),
 ];
+
+/// How many tools a phone's tab bar holds beside Menu: five tabs fit 360
+/// px whole, six do not. The tools after these are in Simple's menu below
+/// 1024 px and in the bar from 1024, where the menu is a rail.
+const TABS_ON_A_PHONE: usize = 4;
+
+/// Is this page the tool at `path`, or one of its own pages (`/state/dhcp`)?
+fn on_tool(page: &str, path: &str) -> bool {
+    let page = page.split(['?', '#']).next().unwrap_or(page);
+    page == path || (path != "/" && page.starts_with(path) && page[path.len()..].starts_with('/'))
+}
 
 /// The top bar: the name, the mode the machine is in, the tools, and (when
 /// logged in) the layout and theme picker, folded under one button, and
@@ -1114,15 +1131,17 @@ fn header(title: &str, frame: &Frame, out: &mut String) {
     };
     let machine = if frame.machine == "simulated" { badge("warning", "Simulated", "simulated machine") } else { String::new() };
     out.push_str(&format!("<div class=\"modes\">{mode}{machine}</div><nav class=\"tools\" aria-label=\"Tools\">"));
-    for (path, label, sign) in TOOLS {
-        let current = if frame.path == path { " aria-current=\"page\"" } else { "" };
-        out.push_str(&format!("<a href=\"{path}\" class=\"sign-{sign}\"{current}><span>{label}</span></a>"));
+    for (index, (path, label, sign)) in TOOLS.iter().enumerate() {
+        let current = if on_tool(frame.path, path) { " aria-current=\"page\"" } else { "" };
+        let more = if index >= TABS_ON_A_PHONE { " more" } else { "" };
+        out.push_str(&format!("<a href=\"{path}\" class=\"sign-{sign}{more}\"{current}><span>{label}</span></a>"));
     }
     // Simple's menu opens from a tab where it is not a rail beside the page
     // (a popover: Escape and a tap outside close it, with no script). On a
     // page no tool owns (a job's page) it is the current tab.
     if frame.logged_in && frame.layout.frame == Shape::Simple {
-        let current = if TOOLS.iter().any(|(path, ..)| frame.path == *path) { "" } else { " aria-current=\"true\"" };
+        let tabs = &TOOLS[..TABS_ON_A_PHONE];
+        let current = if tabs.iter().any(|(path, ..)| on_tool(frame.path, path)) { "" } else { " aria-current=\"true\"" };
         out.push_str(&format!(
             "<button type=\"button\" class=\"menu-tab sign-menu\" popovertarget=\"menu\"{current}><span>Menu</span></button>"
         ));
@@ -1292,6 +1311,13 @@ fn menu(frame: &Frame, out: &mut String) {
                 out.push_str("</ul></details>");
             }
             out.push_str("<ul class=\"after\">");
+            // The tools a phone's tab bar has no room for (Simple's sheet).
+            if layout.frame == Shape::Simple {
+                for (path, label, _) in &TOOLS[TABS_ON_A_PHONE..] {
+                    let current = if on_tool(frame.path, path) { " class=\"more current\"" } else { " class=\"more\"" };
+                    out.push_str(&format!("<li{current}><a href=\"{path}\">{label}</a></li>"));
+                }
+            }
             not_here_link(frame, on_list, out);
             out.push_str("</ul></nav>");
         }
@@ -1341,152 +1367,6 @@ fn not_here_link(frame: &Frame, current: bool, out: &mut String) {
     out.push_str(&format!("<li{class}><a href=\"/old/{}\"{aria}>Not in wick-router ({count})</a></li>", path_part(&frame.layout.id)));
 }
 
-/// The stylesheet: the theme tokens as CSS custom properties (light, dark,
-/// and the system's choice); then the plain base a skin is drawn on
-/// (`base.css`), kept to pages a skin draws (`html[data-skin]`); then
-/// wick's own look (`style.css`), whose rules read only the tokens, kept
-/// to every other page. So a skin (A145) is never touched by wick's glass,
-/// and wick's look never by the base. Built once when wickd starts;
-/// comments and runs of spaces are taken out, so a phone downloads less.
-pub fn stylesheet() -> String {
-    let light = ThemeName::Light.tokens();
-    let dark = ThemeName::Dark.tokens();
-    format!(
-        ":root{{{}{}color-scheme:light}}\n\
-@media (prefers-color-scheme: dark){{:root:not([data-theme=light]){{{}color-scheme:dark}}}}\n\
-:root[data-theme=dark]{{{}color-scheme:dark}}\n{}\n{}",
-        light.size.css(),
-        light.css(),
-        dark.css(),
-        dark.css(),
-        scoped(&minify(BASE), SKINNED),
-        scoped(&minify(STYLE), UNSKINNED)
-    )
-}
-
-/// wick's own look, written to be read: `server/src/style.css`.
-const STYLE: &str = include_str!("style.css");
-
-/// The plain base the skins were drawn on: `server/src/base.css`.
-const BASE: &str = include_str!("base.css");
-
-/// A page a skin draws, and a page it does not (`page` writes `data-skin`,
-/// or the class `wick`). Every rule of wick's look starts with the second,
-/// so it is short: `:root.wick` weighs what `:root:not([data-skin])` did.
-const SKINNED: &str = ":root[data-skin]";
-const UNSKINNED: &str = ":root.wick";
-
-/// Every rule of (minified) `css`, kept to pages where `root` holds.
-/// `html` and `:root` become `root` itself, and a view transition's parts
-/// hang on it; every other selector is looked for inside it, through
-/// `:where()`, so no rule gets stronger than it was written. `@media`,
-/// `@supports` and `@starting-style` are walked into; any other at-rule
-/// (`@keyframes`, `@view-transition`) is kept as it is.
-fn scoped(css: &str, root: &str) -> String {
-    let mut out = String::with_capacity(css.len() + css.len() / 2);
-    scope_rules(css, root, &mut out);
-    out
-}
-
-fn scope_rules(css: &str, root: &str, out: &mut String) {
-    let mut rest = css;
-    while let Some(open) = rest.find('{') {
-        let prelude = rest[..open].trim();
-        let close = closing(rest, open);
-        let body = &rest[open + 1..close];
-        if ["@media", "@supports", "@starting-style", "@container"].iter().any(|at| prelude.starts_with(at)) {
-            out.push_str(prelude);
-            out.push('{');
-            scope_rules(body, root, out);
-            out.push('}');
-        } else if prelude.starts_with('@') {
-            out.push_str(&rest[..=close]);
-        } else {
-            let selectors: Vec<String> = top_level(prelude, ',').into_iter().map(|s| scope_selector(s.trim(), root)).collect();
-            out.push_str(&selectors.join(","));
-            out.push('{');
-            out.push_str(body);
-            out.push('}');
-        }
-        rest = &rest[(close + 1).min(rest.len())..];
-    }
-}
-
-/// Where the block opened at `open` closes (the end, if it never does).
-fn closing(css: &str, open: usize) -> usize {
-    let mut depth = 0;
-    for (index, c) in css[open..].char_indices() {
-        match c {
-            '{' => depth += 1,
-            '}' => {
-                depth -= 1;
-                if depth == 0 {
-                    return open + index;
-                }
-            }
-            _ => {}
-        }
-    }
-    css.len().saturating_sub(1)
-}
-
-/// `text` cut at each `cut` that is not inside brackets.
-fn top_level(text: &str, cut: char) -> Vec<&str> {
-    let (mut parts, mut depth, mut start) = (Vec::new(), 0i32, 0);
-    for (index, c) in text.char_indices() {
-        match c {
-            '(' | '[' => depth += 1,
-            ')' | ']' => depth -= 1,
-            c if c == cut && depth == 0 => {
-                parts.push(&text[start..index]);
-                start = index + c.len_utf8();
-            }
-            _ => {}
-        }
-    }
-    parts.push(&text[start..]);
-    parts
-}
-
-fn scope_selector(selector: &str, root: &str) -> String {
-    let is_word_end = |rest: &str| rest.chars().next().is_none_or(|c| !(c.is_ascii_alphanumeric() || c == '-' || c == '_'));
-    if let Some(rest) = selector.strip_prefix(":root").filter(|rest| is_word_end(rest)) {
-        format!("{root}{rest}")
-    } else if let Some(rest) = selector.strip_prefix("html").filter(|rest| is_word_end(rest)) {
-        format!("{root}{rest}")
-    } else if selector.starts_with("::view-transition") {
-        format!("{root}{selector}")
-    } else {
-        format!(":where({root}) {selector}")
-    }
-}
-
-/// Take out comments and runs of white space. Strings in the stylesheet
-/// hold no `/*` and no run of spaces that matters.
-fn minify(css: &str) -> String {
-    let mut out = String::with_capacity(css.len());
-    let mut rest = css;
-    while let Some(start) = rest.find("/*") {
-        out.push_str(&rest[..start]);
-        rest = rest[start + 2..].find("*/").map_or("", |end| &rest[start + 2 + end + 2..]);
-    }
-    out.push_str(rest);
-    let mut tight = String::with_capacity(out.len());
-    let mut space = false;
-    for c in out.chars() {
-        if c.is_whitespace() {
-            space = true;
-            continue;
-        }
-        if space && !tight.is_empty() && !"{};,>".contains(c) && !tight.ends_with(['{', '}', ';', ',', '>']) {
-            tight.push(' ');
-        }
-        space = false;
-        tight.push(c);
-    }
-    tight
-}
-
 /// The countdown on the keep banner (`keep.js`, served as `/keep.js`):
 /// without it the page still shows the seconds left when it was drawn;
 /// with it, the number counts down, a screen reader is told once at
@@ -1501,7 +1381,7 @@ pub const KEEP_WARNING_SECONDS: u64 = 20;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wick_core::theme;
+    use wick_core::{theme, ThemeName};
 
     fn draw(n: &Node<Action>) -> String {
         let mut out = String::new();
@@ -2832,6 +2712,25 @@ mod tests {
         super::draw(&Node::Form { on_submit: Action::Keep, fields: vec![deep], submit: "Go".into() }, &mut Pen::new("t"), &mut out);
         assert!(out.contains("<details class=\"advanced\" open>"), "{out}");
         assert!(out.contains("id=\"f-deep\""), "{out}");
+    }
+
+    /// The state view is a tool: in the bar from 1024 px, in Simple's menu
+    /// below that (a phone's tab bar holds five, Menu one of them); its own
+    /// tables' pages light it too.
+    #[test]
+    fn the_state_is_a_tool_and_a_phone_finds_it_in_the_menu() {
+        let layouts = wick_router::layout::built_in(&wick_router::registry::all_ids()).unwrap_or_default();
+        let out = page("Address leases", &simple_frame(&layouts, "/state/leases"), &Node::column(vec![Node::title("Address leases")]));
+        assert!(out.contains("<a href=\"/state\" class=\"sign-state more\" aria-current=\"page\"><span>State</span></a>"), "{out}");
+        assert!(out.contains("<li class=\"more current\"><a href=\"/state\">State</a></li>"), "{out}");
+        assert!(
+            out.contains("class=\"menu-tab sign-menu\" popovertarget=\"menu\" aria-current=\"true\""),
+            "on a phone Menu holds State, so it is lit"
+        );
+        assert!(on_tool("/state/leases?x=1", "/state") && !on_tool("/statement", "/state") && !on_tool("/guide", "/"));
+        assert!(rules_for("nav.tools a.more").contains("display: none"));
+        assert!(minify(STYLE)
+            .contains("@media (min-width: 1024px){nav.tools a.more{display: inline-flex}nav.menu.simple li.more{display: none}}"));
     }
 
     /// UX-12: under reduced motion a fold and a list change in place: the
