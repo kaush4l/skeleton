@@ -335,7 +335,7 @@ fn start_prepared(prepared: Prepared, purpose: For) -> Result<Started, String> {
     let answer_limit = bytes_from_kib(get(&ANSWER_LIMIT));
     let (layouts, layout_warnings) = load_layouts(&settings)?;
     for warning in &layout_warnings {
-        eprintln!("wickd: {warning}");
+        eprintln!("wickd: {}", warning.says());
     }
     let rules = Rules {
         mode,
@@ -360,11 +360,15 @@ fn start_prepared(prepared: Prepared, purpose: For) -> Result<Started, String> {
     for said in &half_written {
         life.note(said);
     }
-    for warning in layout_warnings.iter().chain(&config.misplaced) {
+    for warning in layout_warnings.iter().map(layout::FileNote::says).chain(config.misplaced.iter().map(String::as_str)) {
         life.note(warning);
     }
-    let badge = |warning: &String| if warning.contains("was skipped") { "layout skipped" } else { "layout file" };
-    let warnings = layout_warnings.iter().map(|w| (badge(w).to_string(), w.clone()));
+    // The badge is the note's kind, never its words (RQ-M5, RUN-20).
+    let badge = |note: &layout::FileNote| match note {
+        layout::FileNote::Skipped(_) => "layout skipped",
+        layout::FileNote::Replaces(_) => "layout file",
+    };
+    let warnings = layout_warnings.iter().map(|w| (badge(w).to_string(), w.says().to_string()));
     let warnings = warnings.chain(config.misplaced.iter().map(|w| ("settings file".to_string(), w.clone()))).collect();
     Ok(Started { settings, state, mode, config, life, warnings })
 }
@@ -772,7 +776,7 @@ fn web_server(
         .shutdown_timeout(limits.stop_wait.as_secs())
         .worker_max_blocking_threads(limits.blocking_threads);
     for (address, listener) in listeners {
-        let (shared, limits, slots, counted) = (wick.clone(), limits.clone(), Arc::clone(&slots), Arc::clone(&counted));
+        let (shared, limits, slots, counted) = (wick.clone(), *limits, Arc::clone(&slots), Arc::clone(&counted));
         let name = format!("wickd-{address}");
         builder = match &tls {
             None => builder.listen(name, listener, move || {
@@ -978,7 +982,7 @@ fn listen_addresses(serve: &Serve, config: &Config, connections: Option<&listen:
 /// layout check is skipped, with a sentence saying why: one bad file never
 /// stops the admin pages. A broken built-in layout still stops wickd (that
 /// is a bug in this program, not the owner's file).
-fn load_layouts(settings: &Path) -> Result<(Vec<Layout>, Vec<String>), String> {
+fn load_layouts(settings: &Path) -> Result<(Vec<Layout>, Vec<layout::FileNote>), String> {
     let known = registry::all_ids();
     let built_in = layout::built_in(&known)?;
     let folder = settings.join("layouts");
@@ -991,7 +995,7 @@ fn load_layouts(settings: &Path) -> Result<(Vec<Layout>, Vec<String>), String> {
             let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             match files::read_own(&path, layout::LONGEST_LAYOUT) {
                 Ok(text) => owners.push((name, text.unwrap_or_default())),
-                Err(why) => unreadable.push(format!("The layout file {name} was skipped: {why}")),
+                Err(why) => unreadable.push(layout::FileNote::Skipped(format!("The layout file {name} was skipped: {why}"))),
             }
         }
     }
@@ -1105,7 +1109,10 @@ mod tests {
         let (loaded, warnings) = load_layouts(&folder).unwrap_or_else(|e| panic!("{e}"));
         let built_in = layout::built_in(&registry::all_ids()).unwrap_or_default();
         assert_eq!(loaded.len(), built_in.len(), "the built-in layouts are all there");
-        assert!(warnings.len() == 1 && warnings[0].contains("broken.json was skipped"), "{warnings:?}");
+        assert!(
+            warnings.len() == 1 && matches!(&warnings[0], layout::FileNote::Skipped(says) if says.contains("broken.json")),
+            "{warnings:?}"
+        );
         let _ = std::fs::remove_dir_all(&folder);
     }
 
