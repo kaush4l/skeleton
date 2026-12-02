@@ -531,6 +531,10 @@ fn door(redirect: &Section) -> Result<String, String> {
     let address: Ipv4Addr =
         get("dest_ip").and_then(|a| a.parse().ok()).ok_or("its device address (dest_ip) is missing or not an IPv4 address.")?;
     let mut line = match (outside, ports("dest_port")) {
+        // wick's range door keeps the same numbers inside (NET-32).
+        ((low, high), Some(inside)) if low != high && inside != (low, high) => {
+            return Err("its inside doors (dest_port) differ from the outside range, and wick's range doors keep the same numbers; add it on the Door forwarding page.".into())
+        }
         ((low, high), _) if low != high => format!("{protocol} {low}-{high} {address}"),
         ((low, _), Some((inside, _))) if inside != low => format!("{protocol} {low} {address}:{inside}"),
         ((low, _), _) => format!("{protocol} {low} {address}"),
@@ -705,6 +709,20 @@ config redirect
         );
         assert!(i.left_out.iter().any(|l| l.key == "firewall.@redirect[2]" && l.why.contains("start_time")));
         assert!(i.understood.iter().any(|l| l.key == "firewall.@redirect[3]"));
+    }
+
+    /// NET-32: a range door whose inside numbers differ is left out with
+    /// the reason, never brought as a door to the outside numbers.
+    #[test]
+    fn a_range_door_to_other_inside_numbers_is_left_out_and_one_to_the_same_comes_across() {
+        let range = |inside: &str| {
+            format!("{SAMPLE}\nconfig redirect\n\toption name 'games'\n\toption src 'wan'\n\toption src_dport '8000-8010'\n\toption dest_ip '192.168.50.60'\n\toption dest_port '{inside}'\n\toption proto 'tcp'\n")
+        };
+        let moved = import(&range("9000-9010"));
+        assert!(!value(&moved, "door-forwarding", "doors").unwrap_or_default().contains("8000-8010"));
+        assert!(moved.left_out.iter().any(|l| l.key == "firewall.@redirect[4]" && l.why.contains("dest_port")), "{:?}", moved.left_out);
+        let same = import(&range("8000-8010"));
+        assert!(value(&same, "door-forwarding", "doors").unwrap_or_default().contains("games tcp 8000-8010 192.168.50.60"));
     }
 
     #[test]
