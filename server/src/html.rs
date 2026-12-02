@@ -98,6 +98,11 @@ pub fn target(action: &Action) -> (&'static str, String) {
         Action::Open { job } if job.is_empty() => ("GET", "/".into()),
         Action::Open { job } => ("GET", format!("/c/{}", path_part(job))),
         Action::OpenSection { job, section } => ("GET", format!("/c/{}#section-{}", path_part(job), path_part(section))),
+        // A field's own control is named by its id; any other part of the
+        // page by its anchor.
+        Action::ToSection { section } if section.starts_with(wick_core::screen::FIELD_ID_START) => {
+            ("GET", format!("#{}", path_part(section)))
+        }
         Action::ToSection { section } => ("GET", format!("#section-{}", path_part(section))),
         Action::ToField { key } => ("GET", format!("#f-{}", path_part(key))),
         Action::Suggest { job, key, line } => ("GET", format!("/c/{}?add={}&line={}", path_part(job), query_value(key), query_value(line))),
@@ -458,8 +463,10 @@ fn form(action: &Action, fields: &[Field], submit: &str, pen: &mut Pen, out: &mu
     let advanced: Vec<&Field> = fields.iter().filter(|f| f.level == Level::Advanced).collect();
     if !advanced.is_empty() {
         // A problem must be seen where it is (docs/judging UI3-05): the
-        // section opens when a field inside it has one.
-        let open = if advanced.iter().any(|f| f.problem.is_some()) { " open" } else { "" };
+        // section opens when a field inside it has one, and when the form
+        // has nothing else (the form is the reason to come, P-4).
+        let alone = advanced.len() == fields.len();
+        let open = if alone || advanced.iter().any(|f| f.problem.is_some()) { " open" } else { "" };
         out.push_str(&format!("<details class=\"advanced\"{open}><summary>Advanced details</summary><div class=\"folded\">"));
         for f in advanced {
             field(f, pen, out);
@@ -482,7 +489,7 @@ fn form(action: &Action, fields: &[Field], submit: &str, pen: &mut Pen, out: &mu
 /// tied to every row's inputs, marking the rows it names ("Line 2: ...")
 /// as wrong, not to the folded-away box (docs/judging UI3-05).
 fn field(f: &Field, pen: &mut Pen, out: &mut String) {
-    let id = pen.unique(&format!("f-{}", path_part(&f.key)), FIELD_ID_ENDS);
+    let id = pen.unique(&format!("{}{}", wick_core::screen::FIELD_ID_START, path_part(&f.key)), FIELD_ID_ENDS);
     let name = escape(&f.key);
     let mut notes: Vec<String> = match &f.kind {
         FieldKind::Lines { example, max_lines } => {
@@ -1721,11 +1728,12 @@ mod tests {
 
     #[test]
     fn advanced_details_open_when_a_field_inside_has_a_problem() {
+        let basic = field("name", "Name");
         let mut quiet = field("most", "Most devices").advanced();
-        let closed = draw(&Node::Form { on_submit: Action::Keep, fields: vec![quiet.clone()], submit: "Go".into() });
+        let closed = draw(&Node::Form { on_submit: Action::Keep, fields: vec![basic.clone(), quiet.clone()], submit: "Go".into() });
         assert!(closed.contains("<details class=\"advanced\"><summary>"));
         quiet.problem = Some("Most devices must be at least 1.".into());
-        let open = draw(&Node::Form { on_submit: Action::Keep, fields: vec![quiet], submit: "Go".into() });
+        let open = draw(&Node::Form { on_submit: Action::Keep, fields: vec![basic, quiet], submit: "Go".into() });
         assert!(open.contains("<details class=\"advanced\" open><summary>"), "{open}");
     }
 
@@ -2809,6 +2817,21 @@ mod tests {
         assert!(minify(STYLE).contains(".records td>.row:has(>:is(button,.button)){flex-wrap: wrap;"), "actions wrap");
         assert!(!minify(STYLE).contains("grid-column: -3 / -1;grid-row: 1"), "no actions squeezed beside the name");
         assert!(minify(STYLE).contains(".pace a,input[type=file],td .row>:is(.button,button){min-height: 44px}"));
+    }
+
+    /// P-4 (UX-38): a link to a field's control goes to its id (a browser
+    /// focuses it there), lands clear of the bar, and a form with nothing
+    /// but advanced fields shows them.
+    #[test]
+    fn a_link_to_the_form_lands_on_its_first_control() {
+        assert_eq!(target(&Action::to_section("f-name")).1, "#f-name");
+        assert_eq!(target(&Action::to_section("page-settings")).1, "#section-page-settings");
+        assert!(rules_for("html").contains("scroll-padding-top: calc(var(--bar-bottom) + 16px)"));
+        let deep = Field::new("deep", "Deep", "", "help", FieldKind::Text { max_len: 8 }, "x").advanced();
+        let mut out = String::new();
+        super::draw(&Node::Form { on_submit: Action::Keep, fields: vec![deep], submit: "Go".into() }, &mut Pen::new("t"), &mut out);
+        assert!(out.contains("<details class=\"advanced\" open>"), "{out}");
+        assert!(out.contains("id=\"f-deep\""), "{out}");
     }
 
     /// UX-12: under reduced motion a fold and a list change in place: the

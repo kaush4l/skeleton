@@ -129,7 +129,8 @@ html {
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
   interpolate-size: allow-keywords;
-  scroll-padding-top: calc(var(--sticky-top) + 12px);
+  /* A part of the page reached by a link lands clear of the bar (P-4). */
+  scroll-padding-top: calc(var(--bar-bottom) + 16px);
   scroll-padding-bottom: 96px;
   background: var(--air-color);
 }

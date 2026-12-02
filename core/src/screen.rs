@@ -108,9 +108,34 @@ pub fn job_screen(about: &About, ways: &[WayStatus], page: Node<Action>, fields:
     cards.extend(reference.into_iter().map(folded));
     let cards = Node::column(cards);
     let mut children = vec![header(about)];
-    children.extend(on_this_page(&cards));
+    // "Change settings" lands on the form's first control, which a link to
+    // a control's own id also focuses (P-4: the state first, the form one
+    // tap away).
+    let first = fields.iter().find(|f| f.level != Level::Advanced).or(fields.first()).map(|f| format!("{FIELD_ID_START}{}", f.key));
+    children.extend(on_this_page(&cards).map(|row| aimed_at(row, first.as_deref())));
     children.push(cards);
     Node::column(children)
+}
+
+/// How a field's control is named on the page (`html::field`): a section
+/// with this start is that control, so a link to it lands on it and
+/// focuses it.
+pub const FIELD_ID_START: &str = "f-";
+
+/// The row of "On this page" with its link to the settings form aimed at
+/// the form's first control, when there is one.
+fn aimed_at(row: Node<Action>, control: Option<&str>) -> Node<Action> {
+    let (Node::Row { gap, children }, Some(control)) = (&row, control) else { return row };
+    let children = children
+        .iter()
+        .map(|child| match child {
+            Node::Link { label, to: Action::ToSection { section } } if section == SETTINGS_ANCHOR => {
+                Node::link(label, Action::to_section(control))
+            }
+            other => other.clone(),
+        })
+        .collect();
+    Node::Row { gap: *gap, children }
 }
 
 /// A job's facts in three parts ([`split_page`]).
@@ -323,7 +348,7 @@ fn on_this_page(page: &Node<Action>) -> Option<Node<Action>> {
     // Several anchors before one heading (a menu item for each) lead to
     // one part of the page: it is named once, at the first (K-42).
     let mut named: Vec<&str> = Vec::new();
-    let mut links = vec![Node::muted("On this page:")];
+    let mut links = vec![Node::muted(ON_THIS_PAGE)];
     for (id, heading) in page.sections() {
         if !named.iter().any(|seen| std::ptr::eq(*seen, heading)) {
             named.push(heading);
@@ -756,13 +781,24 @@ pub fn changes_card(settings: &[Changed], files: &[FileChange]) -> Node<Action> 
 pub fn under_title(screen: Node<Action>, card: Node<Action>) -> Node<Action> {
     match screen {
         Node::Column { gap, mut children } => {
-            let at = usize::from(!children.is_empty());
+            // After the title, and after the row of "On this page" when the
+            // page has one: the way to every part stays in the first screen.
+            let row = children.get(1).is_some_and(is_on_this_page);
+            let at = usize::from(!children.is_empty()) + usize::from(row);
             children.insert(at, card);
             Node::Column { gap, children }
         }
         other => Node::column(vec![other, card]),
     }
 }
+
+/// Is this the row of links to a page's parts ([`on_this_page`])?
+fn is_on_this_page(node: &Node<Action>) -> bool {
+    matches!(node, Node::Row { children, .. } if matches!(children.first(), Some(Node::Text { text, .. }) if text == ON_THIS_PAGE))
+}
+
+/// The words before the row of links to a page's parts.
+const ON_THIS_PAGE: &str = "On this page:";
 
 /// A plain message: a refusal, a result, a failure.
 pub fn message_screen(title: &str, says: &str, status: Status) -> Node<Action> {
@@ -1464,6 +1500,23 @@ mod tests {
     /// the job is done, every option, its reach, what was read, the guide)
     /// is a shut fold named by its heading, and still listed under "On this
     /// page".
+    #[test]
+    fn change_settings_in_the_row_lands_on_the_forms_first_control() {
+        let ways = vec![WayStatus { about: WAY, missing: vec![], active: true, hands_over: false, offered: false }];
+        let facts = Node::column(vec![Node::card(vec![Node::anchor("status"), Node::heading("Now"), Node::body("up")])]);
+        let fields = vec![
+            Field::new("deep", "Deep", "d", "", FieldKind::Text { max_len: 8 }, "x").advanced(),
+            Field::new("name", "Name", "n", "", FieldKind::Text { max_len: 8 }, "x"),
+        ];
+        let screen = job_screen(&ABOUT, &ways, facts, fields, &Answers::new());
+        let Node::Column { children, .. } = &screen else { panic!("a column") };
+        let Some(Node::Row { children: links, .. }) = children.get(1) else { panic!("the row of parts second") };
+        assert!(links.iter().any(|l| matches!(l, Node::Link { label, to: Action::ToSection { section } } if label == "Change settings" && section == "f-name")), "{links:?}");
+        let warned = under_title(screen, Node::card(vec![Node::body("does nothing yet")]));
+        let Node::Column { children, .. } = &warned else { panic!("a column") };
+        assert!(is_on_this_page(&children[1]), "the row stays in the first screen, above a card put under the title");
+    }
+
     #[test]
     fn a_job_page_leads_with_its_state_and_form_and_folds_the_reference() {
         let about = About { guide: "# Test\n\nA story.", ..ABOUT };
