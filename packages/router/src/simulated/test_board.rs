@@ -28,6 +28,7 @@ use wick_core::{Answer, Answers, Command, Look, Thing, WayAbout};
 use super::{lock, Simulated};
 use crate::concept::Concept;
 use crate::machine::{admit_look, Machine};
+use crate::programs::{ip, iw, nmcli};
 
 /// What a test said about one look.
 enum Said {
@@ -94,6 +95,47 @@ impl Board {
         Board { machine: self.machine.without(thing), ..self }
     }
 
+    /// A guest network beside the home one, as the home network job and
+    /// the wireless network job leave it: `wick-net-guest` up on
+    /// `br-guest` (10.78.0.1/24), with the radio's guest name
+    /// `wlp3s0-guest` in it (synthetic).
+    pub fn with_guest_network(self) -> Board {
+        self.with_network(&GUEST)
+    }
+
+    /// Three networks: home, guest ([`Board::with_guest_network`]) and
+    /// `iot` on `br-iot` (10.79.0.1/24) with `wlp3s0-iot` (synthetic).
+    pub fn with_three_networks(self) -> Board {
+        self.with_network(&GUEST).with_network(&IOT)
+    }
+
+    /// One more shared network made by wick: its profile in NetworkManager's
+    /// list, its bridge and Wi-Fi name in `ip -j addr`, the Wi-Fi name on
+    /// the radio in `iw dev`.
+    fn with_network(self, network: &Network) -> Board {
+        let Network { name, number, address, ssid } = *network;
+        let profile = format!(
+            "wick-net-{name}:00000000-0000-4000-8000-0000000000{number}:bridge:br-{name}:yes:/etc/NetworkManager/system-connections/wick-net-{name}.nmconnection\n"
+        );
+        let index = 40 + 2 * (number - 21);
+        let interfaces = format!(
+            r#"{{"ifindex":{index},"ifname":"br-{name}","flags":["UP"],"operstate":"UP","link_type":"ether","address":"02:00:00:00:00:{bridge_mac}","addr_info":[{{"family":"inet","local":"{address}","prefixlen":24}}]}},{{"ifindex":{ap},"ifname":"wlp3s0-{name}","flags":["UP"],"master":"br-{name}","operstate":"UP","link_type":"ether","address":"06:00:00:00:00:{ap_mac:02}","addr_info":[]}},"#,
+            bridge_mac = number - 1,
+            ap = index + 1,
+            ap_mac = number - 17,
+        );
+        // phy#0 is the recording's last radio: a guest interface goes after wlp3s0.
+        let radio = format!(
+            "\tInterface wlp3s0-{name}\n\t\tifindex {ap}\n\t\twdev 0x{wdev}\n\t\taddr 06:00:00:00:00:{ap_mac:02}\n\t\tssid {ssid}\n\t\ttype AP\n",
+            ap = index + 1,
+            wdev = number - 19,
+            ap_mac = number - 17,
+        );
+        self.changing(nmcli::list(), move |text| format!("{text}{profile}"))
+            .listing_first(ip::addresses(), &interfaces)
+            .changing(iw::devices(), move |text| format!("{text}{radio}"))
+    }
+
     /// The job as wickd first meets it on this board: its ways probed, the
     /// way that runs adopted, then one look.
     pub fn adopted(&self, mut concept: Concept) -> Concept {
@@ -113,6 +155,22 @@ impl Board {
         &self.machine
     }
 }
+
+/// A shared network wick made, beside the home one (synthetic).
+#[derive(Clone, Copy)]
+struct Network {
+    /// Its short name: profile `wick-net-<name>`, bridge `br-<name>`.
+    name: &'static str,
+    /// Its place in the made-up numbers (profile id, interface index, MAC).
+    number: u32,
+    /// The bridge's address, a /24.
+    address: &'static str,
+    /// Its Wi-Fi name.
+    ssid: &'static str,
+}
+
+const GUEST: Network = Network { name: "guest", number: 21, address: "10.78.0.1", ssid: "Wick Guest" };
+const IOT: Network = Network { name: "iot", number: 22, address: "10.79.0.1", ssid: "Wick IoT" };
 
 /// The job as wickd first meets it on the recorded board.
 pub fn adopted(concept: Concept) -> Concept {
@@ -135,12 +193,8 @@ impl Machine for Board {
         if let Err(refused) = admit_look(asking, look) {
             return Answer::Failed(refused);
         }
-        let mut said = self.said.iter().filter(|(asked, _)| asked == look).peekable();
-        if said.peek().is_none() {
-            return self.machine.look(asking, look);
-        }
         let mut answer = self.machine.look(asking, look);
-        for (_, what) in said {
+        for (_, what) in self.said.iter().filter(|(asked, _)| asked == look) {
             answer = match (what, answer) {
                 (Said::Answer(given), _) => given.clone(),
                 (Said::Changed(change), Answer::Text(text)) => Answer::Text(change(&text)),
@@ -162,7 +216,6 @@ impl Machine for Board {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::programs::{ip, iw, nmcli};
 
     /// A way that reads what these tests ask.
     const WAY: WayAbout = WayAbout {
@@ -235,5 +288,27 @@ mod tests {
         assert!(!concept.page().labels().is_empty(), "it looked: the page has words");
         let without = Board::recorded().without(Thing::Program("nmcli")).adopted(crate::jobs::uplink::concept());
         assert!(without.ways().iter().all(|w| !w.missing.is_empty()), "nothing runs without nmcli");
+    }
+
+    /// ARCH-1's left-over: on a board with three networks (home, guest,
+    /// iot), every page that lists the networks lists all three. The pages
+    /// that name another network on the guest board are these four (the
+    /// guest network's own page names only its bridge).
+    #[test]
+    fn on_three_networks_every_page_that_lists_networks_lists_three() {
+        let board = Board::recorded().with_three_networks();
+        let jobs = [
+            crate::jobs::home_network::concept(),
+            crate::jobs::name_lookup::concept(),
+            crate::jobs::gatekeeper::concept(),
+            crate::jobs::admin_access::concept(),
+        ];
+        for concept in jobs {
+            let id = concept.about().id;
+            let page = board.adopted(concept).page().labels().join("\n");
+            for bridge in ["br-wick", "br-guest", "br-iot"] {
+                assert!(page.contains(bridge), "{id}'s page does not list {bridge}:\n{page}");
+            }
+        }
     }
 }

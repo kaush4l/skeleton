@@ -198,11 +198,13 @@ impl Way<NameLookup> for Upstream {
 
 #[cfg(test)]
 mod tests {
+    use super::super::concept as this_job;
     use super::*;
     use crate::concept::Concept;
-    use crate::machine::Machine;
+    use crate::simulated::test_board::{adopted, Board};
+
     use crate::simulated::Simulated;
-    use wick_core::{Answer, Command, Impact, Proposal};
+    use wick_core::{Command, Impact, Proposal};
 
     /// CD-04: the plain way claims the job only for what its own file
     /// shows (its drop-in forwards to servers it wrote), so the
@@ -222,29 +224,13 @@ mod tests {
         assert!(plain_servers(&Settings::default()).is_empty(), "no servers: dnsmasq asks the router's resolver");
     }
 
-    fn adopted() -> Concept {
-        let board = Simulated::new();
-        let mut concept = super::super::concept();
-        concept.probe(&|thing| board.has(thing));
-        concept.adopt(&mut |way, look| board.look(way, look));
-        concept.look(&mut |way, look| board.look(way, look));
-        concept
-    }
-
     /// The board after wick wrote both files once (synthetic answers).
     fn written(drop_in: String, hosts: &'static str) -> Concept {
-        let board = Simulated::new();
-        let answer = |way: &WayAbout, look: &Look| match look {
-            Look::File { path } if path == dnsmasq::DROP_IN => Answer::Text(dnsmasq::drop_in()),
-            Look::File { path } if path == super::super::DROP_IN => Answer::Text(drop_in.clone()),
-            Look::File { path } if path == super::super::HOSTS_FILE => Answer::Text(hosts.into()),
-            _ => board.look(way, look),
-        };
-        let mut concept = super::super::concept();
-        concept.probe(&|thing| board.has(thing));
-        concept.adopt(&mut { answer });
-        concept.look(&mut { answer });
-        concept
+        let board = Board::recorded()
+            .file(dnsmasq::DROP_IN, dnsmasq::drop_in())
+            .file(super::super::DROP_IN, drop_in)
+            .file(super::super::HOSTS_FILE, hosts);
+        board.adopted(this_job())
     }
 
     fn propose(concept: &Concept, typed: &[(&str, &str)]) -> Proposal {
@@ -262,7 +248,7 @@ mod tests {
 
     #[test]
     fn the_board_is_adopted_as_it_runs_with_the_hotels_server_shown() {
-        let concept = adopted();
+        let concept = adopted(this_job());
         assert_eq!(concept.way().map(|w| w.id), Some("upstream"));
         let text = concept.page().labels().join("\n");
         assert!(text
@@ -278,7 +264,7 @@ mod tests {
     /// let through; the first plan carries it, and nothing runs before.
     #[test]
     fn a_router_never_written_for_starts_with_rebinding_protection_on_and_tailscales_domain_let_through() {
-        let concept = adopted();
+        let concept = adopted(this_job());
         let settings = concept.settings();
         assert!(settings.contains("\"rebinding_protection\": true") && settings.contains("\"ts.net\""), "{settings}");
         let first = propose(&concept, &[("servers", "9.9.9.9")]);
@@ -290,7 +276,7 @@ mod tests {
 
     #[test]
     fn choosing_servers_checks_the_file_writes_it_and_restarts_once_at_high_impact() {
-        let proposal = propose(&adopted(), &[("servers", "9.9.9.9\n149.112.112.112"), ("rebinding_protection", "on")]);
+        let proposal = propose(&adopted(this_job()), &[("servers", "9.9.9.9\n149.112.112.112"), ("rebinding_protection", "on")]);
         assert!(proposal.is_ready(), "{:?}", proposal.problems());
         assert_eq!(
             short(&proposal),
@@ -344,7 +330,7 @@ mod tests {
 
     #[test]
     fn dnssec_adds_the_root_keys_and_the_clocks_way_out_and_needs_servers_and_a_dnsmasq_built_with_it() {
-        let proposal = propose(&adopted(), &[("servers", "9.9.9.9"), ("dnssec", "on")]);
+        let proposal = propose(&adopted(this_job()), &[("servers", "9.9.9.9"), ("dnssec", "on")]);
         assert!(proposal.is_ready(), "{:?}", proposal.problems());
         let drop_in =
             proposal.plan().steps[0].commands.iter().map(Command::shown).find(|c| c.contains("wick-name-lookup.conf:")).unwrap_or_default();
@@ -356,16 +342,9 @@ mod tests {
         );
         assert_eq!(proposal.impact(), Impact::High);
         let says = |p: Proposal| p.problems().iter().map(|p| p.says.clone()).collect::<Vec<_>>().join(" | ");
-        assert!(says(propose(&adopted(), &[("dnssec", "on")])).contains("Choose servers"));
-        let board = Simulated::new();
-        let without = |way: &WayAbout, look: &Look| match look {
-            _ if look == &dnsmasq_build::version() => Answer::Text("Dnsmasq version 2.90\nCompile time options: IPv6 no-DNSSEC\n".into()),
-            _ => board.look(way, look),
-        };
-        let mut concept = super::super::concept();
-        concept.probe(&|thing| board.has(thing));
-        concept.adopt(&mut { without });
-        concept.look(&mut { without });
+        assert!(says(propose(&adopted(this_job()), &[("dnssec", "on")])).contains("Choose servers"));
+        let without = Board::recorded().answer(dnsmasq_build::version(), "Dnsmasq version 2.90\nCompile time options: IPv6 no-DNSSEC\n");
+        let concept = without.adopted(this_job());
         assert!(says(propose(&concept, &[("servers", "9.9.9.9"), ("dnssec", "on")])).contains("was built without DNSSEC"));
     }
 
@@ -375,19 +354,18 @@ mod tests {
     fn dnssec_with_fewer_than_150_names_remembered_is_refused_before_it_could_stop_dnsmasq() {
         let says = |p: Proposal| p.problems().iter().map(|p| p.says.clone()).collect::<Vec<_>>().join(" | ");
         for small in ["0", "149"] {
-            let refused = propose(&adopted(), &[("servers", "9.9.9.9"), ("dnssec", "on"), ("names_remembered", small)]);
+            let refused = propose(&adopted(this_job()), &[("servers", "9.9.9.9"), ("dnssec", "on"), ("names_remembered", small)]);
             assert!(says(refused).contains("must remember at least 150 names"), "{small}");
         }
-        assert!(propose(&adopted(), &[("servers", "9.9.9.9"), ("dnssec", "on"), ("names_remembered", "150")]).is_ready());
-        assert!(propose(&adopted(), &[("servers", "9.9.9.9"), ("names_remembered", "0")]).is_ready(), "without DNSSEC, 0 is fine");
+        assert!(propose(&adopted(this_job()), &[("servers", "9.9.9.9"), ("dnssec", "on"), ("names_remembered", "150")]).is_ready());
+        assert!(
+            propose(&adopted(this_job()), &[("servers", "9.9.9.9"), ("names_remembered", "0")]).is_ready(),
+            "without DNSSEC, 0 is fine"
+        );
     }
 
     fn on_guest_board() -> Concept {
-        let mut concept = super::super::concept();
-        concept.probe(&|_| true);
-        concept.adopt(&mut dnsmasq::with_guest_network);
-        concept.look(&mut dnsmasq::with_guest_network);
-        concept
+        Board::recorded().with_guest_network().adopted(this_job())
     }
 
     /// NW3-09, CD3-14: the guest network (and every other network wick
@@ -428,7 +406,7 @@ mod tests {
 
     #[test]
     fn forced_dns_loads_its_own_table_for_the_home_bridge_and_tells_firefox() {
-        let proposal = propose(&adopted(), &[("forced_dns", "on"), ("refuse_dns_over_tls", "on")]);
+        let proposal = propose(&adopted(this_job()), &[("forced_dns", "on"), ("refuse_dns_over_tls", "on")]);
         assert!(proposal.is_ready(), "{:?}", proposal.problems());
         let shown: Vec<String> = proposal.plan().steps.iter().flat_map(|s| s.commands.iter().map(Command::short)).collect();
         let at = shown.iter().position(|c| c == "nft -c -f /etc/wick/nftables/wick_names.check").unwrap_or_else(|| panic!("{shown:?}"));
@@ -456,7 +434,7 @@ mod tests {
 
     #[test]
     fn on_the_recorded_board_dns_over_tls_is_one_handover_plan_that_applies_and_undoes() {
-        let concept = adopted();
+        let concept = adopted(this_job());
         let proposal = propose(&concept, &[("way", "resolved-dot"), ("servers", "9.9.9.9 dns.quad9.net\n149.112.112.112 dns.quad9.net")]);
         assert!(proposal.is_ready(), "{:?}", proposal.problems());
         assert_eq!(proposal.way().map(|w| w.id), Some("resolved-dot"));
@@ -488,7 +466,7 @@ mod tests {
         for (key, value) in
             [("servers", "-9.9.9.9"), ("local_names", "-x 10.77.0.5"), ("rebinding_exceptions", "x.example\nserver=1.1.1.1")]
         {
-            assert!(!propose(&adopted(), &[(key, value)]).is_ready(), "{key}: {value:?}");
+            assert!(!propose(&adopted(this_job()), &[(key, value)]).is_ready(), "{key}: {value:?}");
         }
     }
 }

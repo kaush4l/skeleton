@@ -433,20 +433,13 @@ fn body(s: &Settings, clocks: Clocks) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::super::concept as this_job;
     use super::*;
     use crate::concept::Concept;
     use crate::machine::Machine;
+    use crate::simulated::test_board::{adopted, Board};
     use crate::simulated::Simulated;
     use wick_core::{Command, Impact, Proposal};
-
-    fn adopted() -> Concept {
-        let board = Simulated::new();
-        let mut concept = super::super::concept();
-        concept.probe(&|thing| board.has(thing));
-        concept.adopt(&mut |way, look| board.look(way, look));
-        concept.look(&mut |way, look| board.look(way, look));
-        concept
-    }
 
     fn propose(concept: &Concept, rules: &str) -> Proposal {
         concept.propose(&[("rules".to_string(), rules.to_string())])
@@ -462,7 +455,7 @@ mod tests {
 
     #[test]
     fn a_bedtime_rule_becomes_two_time_matched_rejects_and_is_high_impact() {
-        let proposal = propose(&adopted(), "bedtime 02:00:00:00:00:0e sun-thu 21:00-07:00");
+        let proposal = propose(&adopted(this_job()), "bedtime 02:00:00:00:00:0e sun-thu 21:00-07:00");
         assert!(proposal.is_ready(), "{:?}", proposal.problems());
         let text = file_of(&proposal);
         assert!(text.contains("type filter hook forward priority filter; policy accept;"));
@@ -477,7 +470,7 @@ mod tests {
 
     #[test]
     fn a_rule_for_the_owners_phone_says_so_in_the_plan() {
-        let proposal = propose(&adopted(), "phone 02:00:00:00:00:0d always");
+        let proposal = propose(&adopted(this_job()), "phone 02:00:00:00:00:0d always");
         let text = file_of(&proposal);
         assert!(text.contains("ether saddr 02:00:00:00:00:0d reject with icmpx admin-prohibited"));
         let notice = proposal.plan().steps[1].notice.clone().unwrap_or_default();
@@ -486,12 +479,12 @@ mod tests {
 
     #[test]
     fn no_rules_and_no_table_means_nothing_to_run() {
-        assert!(propose(&adopted(), "").plan().is_empty());
+        assert!(propose(&adopted(this_job()), "").plan().is_empty());
     }
 
     #[test]
     fn the_page_shows_who_is_online_and_what_a_rule_cannot_stop() {
-        let concept = adopted();
+        let concept = adopted(this_job());
         let proposal = propose(&concept, "phone 02:00:00:00:00:0d always");
         assert!(proposal.is_ready());
         let text = concept.page().labels().join("\n");
@@ -501,30 +494,16 @@ mod tests {
     }
 
     /// The simulated board, with the router's clock in another zone.
-    fn adopted_in(zone: &str, offset: &str, local_rtc: bool) -> Concept {
-        let board = Simulated::new();
+    fn clock_in(zone: &str, offset: &str, local_rtc: bool) -> Board {
         let clock =
             format!("Timezone={zone}\nLocalRTC={}\nCanNTP=yes\nNTP=yes\nNTPSynchronized=yes\n", if local_rtc { "yes" } else { "no" });
-        let offset = offset.to_string();
-        let mut answer = move |way: &WayAbout, look: &Look| {
-            if look == &timedatectl::show() {
-                Answer::Text(clock.clone())
-            } else if look == &date::utc_offset() {
-                Answer::Text(format!("{offset}\n"))
-            } else {
-                board.look(way, look)
-            }
-        };
-        let mut concept = super::super::concept();
-        concept.probe(&|_| true);
-        concept.adopt(&mut answer);
-        concept.look(&mut answer);
-        concept
+        Board::recorded().answer(timedatectl::show(), clock).answer(date::utc_offset(), format!("{offset}\n"))
     }
 
     #[test]
     fn in_new_york_a_school_night_rule_is_loaded_on_the_next_utc_days() {
-        let proposal = propose(&adopted_in("America/New_York", "-0500", false), "bedtime 02:00:00:00:00:0e mon-fri 21:00-07:00");
+        let proposal =
+            propose(&clock_in("America/New_York", "-0500", false).adopted(this_job()), "bedtime 02:00:00:00:00:0e mon-fri 21:00-07:00");
         assert!(proposal.is_ready(), "{:?}", proposal.problems());
         let text = file_of(&proposal);
         let days = "meta day { \"Tuesday\", \"Wednesday\", \"Thursday\", \"Friday\", \"Saturday\" }";
@@ -536,7 +515,7 @@ mod tests {
 
     #[test]
     fn half_hour_zones_cut_a_window_where_utc_midnight_falls() {
-        let proposal = propose(&adopted_in("Asia/Kolkata", "+0530", false), "late 02:00:00:00:00:0e sun 21:00-07:00");
+        let proposal = propose(&clock_in("Asia/Kolkata", "+0530", false).adopted(this_job()), "late 02:00:00:00:00:0e sun 21:00-07:00");
         let text = file_of(&proposal);
         assert!(text.contains("meta day \"Sunday\" meta hour \"21:00:00\"-\"23:59:59\""), "{text}");
         assert!(
@@ -548,14 +527,14 @@ mod tests {
 
     #[test]
     fn a_battery_clock_on_local_time_makes_the_kernel_judge_local_days() {
-        let proposal = propose(&adopted_in("America/St_Johns", "-0330", true), "x 02:00:00:00:00:0e mon 21:00-23:00");
+        let proposal = propose(&clock_in("America/St_Johns", "-0330", true).adopted(this_job()), "x 02:00:00:00:00:0e mon 21:00-23:00");
         let text = file_of(&proposal);
         assert!(text.contains("meta day \"Monday\" meta hour \"21:00:00\"-\"22:59:59\""), "{text}");
     }
 
     #[test]
     fn a_zone_whose_offset_cannot_be_read_refuses_time_windows_but_not_always() {
-        let concept = adopted_in("Europe/Berlin", "CET", false);
+        let concept = clock_in("Europe/Berlin", "CET", false).adopted(this_job());
         let timed = propose(&concept, "x 02:00:00:00:00:0e mon 21:00-23:00");
         assert!(timed.problems().iter().any(|p| p.says.contains("offset from UTC (date +%z) could not be read")));
         assert!(propose(&concept, "x 02:00:00:00:00:0e always").is_ready());
@@ -563,7 +542,8 @@ mod tests {
 
     #[test]
     fn sites_for_one_device_are_sets_dnsmasq_fills_and_a_reject_for_that_device_only() {
-        let proposal = adopted().propose(&[("sites".to_string(), "homework 02:00:00:00:00:0e example.com video.example".to_string())]);
+        let proposal =
+            adopted(this_job()).propose(&[("sites".to_string(), "homework 02:00:00:00:00:0e example.com video.example".to_string())]);
         assert!(proposal.is_ready(), "{:?}", proposal.problems());
         let text = file_of(&proposal);
         assert!(text.contains("\tset site_homework_v4 {\n\t\ttype ipv4_addr\n\t\tflags timeout\n\t\ttimeout 86400s\n\t}"), "{text}");
@@ -579,28 +559,22 @@ mod tests {
         let load = steps.iter().position(|s| s.commands.iter().any(|c| c.short().starts_with("nft -f"))).unwrap_or(usize::MAX);
         assert!(load < steps.len() - 1, "the sets exist before dnsmasq is told to fill them");
         assert_eq!(proposal.impact(), Impact::High);
-        let page = adopted().page().labels().join("\n");
+        let page = adopted(this_job()).page().labels().join("\n");
         assert!(page.contains("encrypted DNS") && page.contains("CDN"), "the limits are said");
     }
 
     /// The board with a guest network, a tablet seen on it and the sites'
     /// drop-in as given (synthetic).
     fn guest_board(sites_file: Option<&'static str>, version: Option<&'static str>) -> Concept {
-        let answer = move |way: &WayAbout, look: &Look| match look {
-            _ if look == &ip::neighbours() => Answer::Text(crate::programs::fixture("ip-neigh.json").replacen(
-                '[',
-                r#"[{"dst":"10.78.0.31","dev":"br-guest","lladdr":"02:00:00:00:00:31","state":["REACHABLE"]},"#,
-                1,
-            )),
-            Look::File { path } if path == SITES_FILE => sites_file.map_or(Answer::NoSuchFile, |t| Answer::Text(t.into())),
-            _ if look == &dnsmasq_build::version() && version.is_some() => Answer::Text(version.unwrap_or_default().into()),
-            _ => dnsmasq::with_guest_network(way, look),
-        };
-        let mut concept = super::super::concept();
-        concept.probe(&|_| true);
-        concept.adopt(&mut { answer });
-        concept.look(&mut { answer });
-        concept
+        let tablet = r#"{"dst":"10.78.0.31","dev":"br-guest","lladdr":"02:00:00:00:00:31","state":["REACHABLE"]},"#;
+        let mut board = Board::recorded().with_guest_network().listing_first(ip::neighbours(), tablet);
+        if let Some(text) = sites_file {
+            board = board.file(SITES_FILE, text);
+        }
+        if let Some(text) = version {
+            board = board.answer(dnsmasq_build::version(), text);
+        }
+        board.adopted(this_job())
     }
 
     fn sites(concept: &Concept, lines: &str) -> Proposal {
@@ -643,29 +617,16 @@ mod tests {
 
     #[test]
     fn after_daylight_saving_the_page_says_the_windows_are_an_hour_off() {
-        let first = adopted_in("Europe/Berlin", "+0100", false);
+        let first = clock_in("Europe/Berlin", "+0100", false).adopted(this_job());
         let proposal = propose(&first, "x 02:00:00:00:00:0e mon 21:00-23:00");
         let file = file_of(&proposal);
         assert!(file.contains("# windows for offset +0100"), "{file}");
-        let summer = move |way: &WayAbout, look: &Look| {
-            if look == &timedatectl::show() {
-                Answer::Text("Timezone=Europe/Berlin\nLocalRTC=no\nCanNTP=yes\nNTP=yes\nNTPSynchronized=yes\n".into())
-            } else if look == &date::utc_offset() {
-                Answer::Text("+0200\n".into())
-            } else if look == &Look::file(TABLE.file) {
-                Answer::Text(file.clone())
-            } else {
-                Simulated::new().look(way, look)
-            }
-        };
-        let mut concept = super::super::concept();
-        concept.probe(&|_| true);
-        concept.adopt(&mut { summer.clone() });
-        concept.look(&mut { summer.clone() });
+        let summer = clock_in("Europe/Berlin", "+0200", false).file(TABLE.file, file);
+        let mut concept = summer.adopted(this_job());
         let typed = [("rules".to_string(), "x 02:00:00:00:00:0e mon 21:00-23:00".to_string())];
         let settings = concept.propose(&typed).settings().to_string();
         assert!(concept.load(&settings).is_ok());
-        concept.look(&mut { summer });
+        summer.look_again(&mut concept);
         let page = concept.page().labels().join("\n");
         assert!(page.contains("The windows were written for UTC+01:00; the router's clock is UTC+02:00 now"), "{page}");
     }
@@ -673,7 +634,7 @@ mod tests {
     #[test]
     fn the_plan_runs_through_the_simulated_board() {
         let sim = Simulated::new();
-        let proposal = propose(&adopted(), "bedtime 02:00:00:00:00:0e sun-thu 21:00-07:00");
+        let proposal = propose(&adopted(this_job()), "bedtime 02:00:00:00:00:0e sun-thu 21:00-07:00");
         for command in proposal.plan().steps.iter().flat_map(|s| &s.commands) {
             assert!(sim.run(&WAY, command).is_ok(), "{}", command.short());
         }

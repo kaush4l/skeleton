@@ -572,32 +572,6 @@ pub fn parse_dhcp_host_line(line: &str) -> Option<(Mac, Ipv4Addr, Option<HostNam
     Some((Mac::parse(mac).ok()?, address.parse().ok()?, name))
 }
 
-/// Synthetic board answers with a guest network beside the home one, as
-/// the home network job and the wireless network job would leave it:
-/// `wick-net-guest` up on `br-guest` (10.78.0.1/24), with the radio's
-/// guest name `wlp3s0-guest` in it. Everything else as recorded. For the
-/// tests of every job that writes into the shared folder.
-#[cfg(test)]
-pub fn with_guest_network(way: &wick_core::WayAbout, look: &Look) -> Answer {
-    use crate::machine::Machine;
-    let fixture = crate::programs::fixture;
-    if look == &nmcli::list() {
-        let guest = "wick-net-guest:00000000-0000-4000-8000-000000000021:bridge:br-guest:yes:/etc/NetworkManager/system-connections/wick-net-guest.nmconnection\n";
-        return Answer::Text(fixture("nmcli-connections-files.txt") + guest);
-    }
-    if look == &ip::addresses() {
-        let added = r#"{"ifindex":40,"ifname":"br-guest","flags":["UP"],"operstate":"UP","link_type":"ether","address":"02:00:00:00:00:20","addr_info":[{"family":"inet","local":"10.78.0.1","prefixlen":24}]},{"ifindex":41,"ifname":"wlp3s0-guest","flags":["UP"],"master":"br-guest","operstate":"UP","link_type":"ether","address":"06:00:00:00:00:04","addr_info":[]},"#;
-        return Answer::Text(fixture("ip-addr.json").replacen('[', &format!("[{added}"), 1));
-    }
-    if look == &iw::devices() {
-        // phy#0 is the recording's last radio: the guest's interface goes after wlp3s0.
-        let guest =
-            "\tInterface wlp3s0-guest\n\t\tifindex 41\n\t\twdev 0x2\n\t\taddr 06:00:00:00:00:04\n\t\tssid Wick Guest\n\t\ttype AP\n";
-        return Answer::Text(fixture("iw-dev.txt") + guest);
-    }
-    crate::simulated::Simulated::new().look(way, look)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
