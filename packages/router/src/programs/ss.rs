@@ -204,14 +204,14 @@ pub fn everywhere(socket: &Socket) -> bool {
 
 // ------------------------------------------------ the state view (ST-2)
 
-/// `ss -H -t -u -a -n -p`: the doors open on the router. Only the doors
-/// that listen are rows; who talks to them is never copied out.
+/// `ss -H -t -u -a -n -p`: what listens on the router itself (UI-37: not
+/// the doors forwarded to devices). Only the doors that listen are rows; who talks to them is never copied out.
 pub static DOORS: Table = super::machine_table(
     [
-        "doors",
-        "Doors that are open on the router",
+        "listening",
+        "Listening on the router: its own services",
         "ss -H -t -u -a -n -p",
-        "one listening door: the protocol, the address and number, and the program behind it",
+        "one door a program on the router listens on: the protocol, the address and number, and the program (the doors forwarded to devices are Door forwarding's)",
     ],
     &[
         Column { key: "protocol", plain: "Protocol", expert: "Netid", shown: Shown::Open },
@@ -240,6 +240,14 @@ pub fn doors_rows(text: &str) -> Result<Vec<Row>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// UI-37: "doors" names the doors a person opens to a device (Door
+    /// forwarding); this table is what listens on the router itself.
+    #[test]
+    fn the_routers_own_listening_is_not_called_doors() {
+        assert_eq!((DOORS.id, DOORS.plain), ("listening", "Listening on the router: its own services"));
+        assert!(DOORS.row.contains("Door forwarding"), "{}", DOORS.row);
+    }
     use crate::programs::fixture;
 
     fn board() -> Vec<Socket> {

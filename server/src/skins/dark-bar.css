@@ -380,6 +380,8 @@
   color: var(--db-ink);
 }
 .skin-dark-bar aside.banners .card a:not(.button) { color: var(--db-note-link); }
+/* A banner's quiet line reads in the banner's ink: grey on the amber is under 4.5:1 (UI-36). */
+.skin-dark-bar aside.banners .card p.muted { color: var(--db-ink); }
 
 /* A setting: the label right-aligned in a 180px column, then the control. */
 .skin-dark-bar form.settings { gap: 14px; }
@@ -428,6 +430,10 @@
   background: transparent;
 }
 .skin-dark-bar main details.help[open] { padding: 6px 0 0; }
+/* A pointer's room at every width (UI-41, WCAG 2.5.8): the bar's tools, a
+   banner's or card's own links, the parts and the "?" are 24 px. */
+.skin-dark-bar header.top nav.tools a, .skin-dark-bar main .row > a, .skin-dark-bar main .card > a, .skin-dark-bar nav.menu ul.parts a { display: inline-flex; align-items: center; min-block-size: 24px; }
+.skin-dark-bar main details.help > summary { width: 24px; height: 24px; line-height: 22px; box-sizing: border-box; }
 
 /* Controls: 30px high, light edges, a blue glow when chosen. */
 .skin-dark-bar main input,

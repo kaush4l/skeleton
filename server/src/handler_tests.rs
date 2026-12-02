@@ -597,10 +597,10 @@ fn a_login_goes_back_to_the_page_asked_for_once_and_logging_out_says_so() {
         for (next, lands) in [
             ("/c/wireless-network", "/c/wireless-network"),
             ("/c/uplink?at=3", "/c/uplink?at=3"),
-            ("//evil.example/x", "/"),
-            ("https://evil.example", "/"),
-            ("/\\evil.example", "/"),
-            ("/login", "/"),
+            ("//evil.example/x", "/live"),
+            ("https://evil.example", "/live"),
+            ("/\\evil.example", "/live"),
+            ("/login", "/live"),
         ] {
             let form = call_service(&app, get(&format!("/login?next={}", html::query_value(next))).to_request()).await;
             let cookie = form.headers().get("set-cookie").and_then(|v| v.to_str().ok()).unwrap_or_default();
@@ -1080,9 +1080,26 @@ fn the_password_again_page_names_the_change_and_leads_back_to_the_plan() {
             .set_payload(format!("csrf={csrf}"))
             .to_request();
         let answer = call_service(&app, asked).await;
+        // UI-38: post, redirect, get: the page that asks is read by GET, so a
+        // reload never sends the form again.
+        assert_eq!(answer.status(), StatusCode::SEE_OTHER);
+        assert_eq!(location(&answer), format!("/plans/{plan}/confirm?as=apply"));
+        let shown = get(&format!("/plans/{plan}/confirm?as=apply")).insert_header(("cookie", cookie.as_str())).to_request();
+        let answer = call_service(&app, shown).await;
         assert_eq!(answer.status(), StatusCode::OK);
         let page = String::from_utf8_lossy(&read_body(answer).await).into_owned();
         assert!(page.contains("Is it you?"), "the password is asked again: {page}");
+        assert!(page.contains(&format!("action=\"/plans/{plan}/apply\"")), "the password goes to Apply: {page}");
+        // A199: the card says why this change is high impact, in its own words.
+        assert!(!page.contains("could cut someone off or open the router up. Type"), "{page}");
+        let wrong = post(&format!("/plans/{plan}/apply"))
+            .insert_header(("cookie", cookie.as_str()))
+            .insert_header(("content-type", "application/x-www-form-urlencoded"))
+            .set_payload(format!("csrf={csrf}&password=not-the-password-at-all"))
+            .to_request();
+        let wrong = call_service(&app, wrong).await;
+        assert_eq!(wrong.status(), StatusCode::SEE_OTHER, "a wrong password is told on the GET page too");
+        assert_eq!(location(&wrong), format!("/plans/{plan}/confirm?as=apply&said=wrong"));
         assert!(page.contains(&format!("<title>Confirm: {title}")), "the title names the job: {page}");
         assert!(page.contains(&format!("href=\"/plans/{plan}\"")), "a way back to the plan: {page}");
         assert!(page.contains(" autofocus"), "the password field takes the focus");

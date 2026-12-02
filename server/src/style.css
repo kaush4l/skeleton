@@ -2167,3 +2167,40 @@ main h1 { view-transition-name: wick-title }
     color: HighlightText;
   }
 }
+
+/* ---- Live (live.rs, live.js): the page read in two seconds. ----
+   One column at every width, big numbers, every colour a theme token that
+   reads at 4.5:1 on every layer (core::theme's tests), so both themes and
+   the system's own colours hold. The tab's sign: a dot inside a ring. */
+nav.tools .sign-live { --sign: radial-gradient(circle at 12px 12px, #000 0 3.5px, transparent 4px 6.5px, #000 7px 9px, transparent 9.5px) 0 0 / 24px 24px no-repeat }
+main.live { width: 100%; max-width: 46rem; margin-inline: auto; gap: 14px }
+main.live > h1 { margin-inline: calc(var(--card-pad) + 1px) }
+main.live .live-note { margin: 0 calc(var(--card-pad) + 1px); color: var(--muted) }
+/* While the script updates the page, a dot says it is live. */
+main.live[data-on] .live-note::before { content: ""; display: inline-block; width: 0.6em; height: 0.6em; margin-inline-end: 0.45em; border-radius: 50%; background: var(--ok); vertical-align: 0.05em }
+main.live .live-part > h2 { color: var(--muted); font-size: 1rem; font-weight: 600; display: flex; gap: 0.5em; align-items: baseline }
+main.live .live-count { color: var(--text); font-variant-numeric: tabular-nums }
+main.live .live-state { margin: 2px 0 0; font-size: clamp(2.25rem, 10vw, 3.25rem); font-weight: 700; line-height: 1.05; }
+main.live .live-state.good { color: var(--ok) }
+main.live .live-state.bad { color: var(--problem) }
+main.live .live-state.unknown { color: var(--muted) }
+main.live .live-says { margin: 2px 0 0; color: var(--muted) }
+main.live dl.live-pairs { display: grid; grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr)); gap: 12px 18px; margin: 14px 0 0 }
+main.live dl.live-pairs > div { min-width: 0 }
+main.live dl.live-pairs dt { color: var(--muted); font-size: var(--small) }
+main.live dl.live-pairs dd { margin: 2px 0 0; color: var(--text); font-size: clamp(1.35rem, 5.5vw, 1.7rem); font-weight: 600; line-height: 1.15; font-variant-numeric: tabular-nums; overflow-wrap: anywhere }
+main.live ol.live-rows { list-style: none; margin: 14px 0 0; padding: 0 }
+main.live ol.live-rows li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 14px; align-items: baseline; padding: 12px 0; border-top: 1px solid var(--hairline) }
+main.live .live-name { color: var(--text); font-size: 1.3rem; font-weight: 600; overflow-wrap: anywhere }
+main.live .live-speed { color: var(--text); font-size: 1.15rem; font-weight: 600; font-variant-numeric: tabular-nums; text-align: end }
+main.live .live-meta { grid-column: 1 / -1; color: var(--muted); font-size: var(--small) }
+main.live .live-empty { margin: 12px 0 0; color: var(--muted) }
+main.live .live-waiting { margin: 0 calc(var(--card-pad) + 1px); font-size: 1.15rem; font-weight: 600 }
+main.live .live-waiting a { color: var(--muted) }
+main.live .live-waiting.waits a { color: var(--warning) }
+main.live .live-cost { margin: 0 calc(var(--card-pad) + 1px); font-size: var(--small) }
+/* A phone: the speed goes under the name, still large. */
+@media (max-width: 30rem) {
+  main.live ol.live-rows li { grid-template-columns: minmax(0, 1fr) }
+  main.live .live-speed { text-align: start }
+}

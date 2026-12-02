@@ -983,7 +983,7 @@ fn step_card(number: usize, step: &Step) -> Node<Action> {
         Impact::High => Node::badge("high impact", Status::Warning),
     };
     let mut card = vec![Node::row(vec![Node::heading(format!("Step {number}: {}", step.says)), impact])];
-    card.push(Node::muted(step.impact().says()));
+    card.push(Node::muted(step.impact_words()));
     if let Some(notice) = &step.notice {
         card.push(Node::row(vec![Node::badge("you will notice", Status::Warning), Node::body(notice.clone())]));
     }

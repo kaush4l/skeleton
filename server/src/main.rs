@@ -61,6 +61,7 @@ mod html;
 mod install;
 mod lifecycle;
 mod listen;
+mod live;
 #[cfg(test)]
 mod load;
 mod look;
@@ -786,6 +787,7 @@ fn app(
         .configure(dropin::routes)
         .configure(new_end::routes)
         .configure(graphs::routes)
+        .configure(live::routes)
         .configure(monitor::routes)
         .configure(api::routes)
         .configure(steady::routes)

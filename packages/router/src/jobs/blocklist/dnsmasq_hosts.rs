@@ -197,7 +197,7 @@ macro_rules! fetch {
 pub const WAY: WayAbout = WayAbout {
     job: "blocklist",
     id: "dnsmasq-hosts",
-    title: "NetworkManager's dnsmasq, a hosts file of blocked names",
+    title: "the home network's dnsmasq, a hosts file of blocked names",
     trade_off: "Every device at home is covered at once and nothing extra runs; it cannot see devices that use their own encrypted DNS or fixed addresses, a change to a wildcard list restarts the home network, and lists are fetched again only when the owner, or a schedule the owner approved, asks.",
     reads: &[
         dnsmasq::READ_POOL_UNIT,
@@ -1069,6 +1069,15 @@ mod tests {
     use super::super::build::Files;
     use super::super::concept as this_job;
     use super::*;
+
+    /// UI-42: the plan's "Done by" line names the program that does the
+    /// work on a shared and on a routed home network alike: the home
+    /// network's dnsmasq, never NetworkManager's alone.
+    #[test]
+    fn the_way_is_named_for_whichever_dnsmasq_answers_the_home() {
+        assert!(!WAY.title.contains("NetworkManager"), "{}", WAY.title);
+        assert!(WAY.title.starts_with("the home network's dnsmasq"), "{}", WAY.title);
+    }
     use crate::concept::Concept;
     use crate::machine::Machine;
     use crate::simulated::test_board::{adopted, Board};

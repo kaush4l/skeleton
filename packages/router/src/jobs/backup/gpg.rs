@@ -437,6 +437,10 @@ mod tests {
         assert_eq!(proposal.impact(), Impact::High);
         assert!(notice.contains("Nothing anyone uses changes"), "{notice}");
         assert!(notice.contains("every secret") && notice.contains("your password"), "the notice says why it is high: {notice}");
+        // UI-39: the step's own impact words give its own reason, not the
+        // general "could cut someone off".
+        let words = proposal.plan().steps[0].impact_words();
+        assert!(words.starts_with("high impact: it seals every secret") && !words.contains("cut someone off"), "{words}");
     }
 
     #[test]

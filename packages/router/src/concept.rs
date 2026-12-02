@@ -924,8 +924,9 @@ impl<J: Job> Held for Holding<J> {
             return Answers::new();
         }
         let Some(way) = self.ways.get_mut(self.active) else { return Answers::new() };
-        let (mut answers, seen) = way.look(&self.settings, answer);
+        let (mut answers, mut seen) = way.look(&self.settings, answer);
         let running = way.in_use(&seen);
+        self.job.carry(&self.seen, &mut seen);
         self.seen = seen;
         self.looked = true;
         if self.standing == Standing::Unchecked {
