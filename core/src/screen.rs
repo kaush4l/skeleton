@@ -114,10 +114,12 @@ pub fn job_screen(
     }
     reference.push(what_was_read(answers));
     if !about.guide.is_empty() {
+        // The chapter itself is in the Learn view (`/guide/<job>`); the
+        // page keeps one link to it.
         reference.push(Node::card(vec![
             Node::anchor(GUIDE_ANCHOR),
-            Node::heading("Learn: the guide for this page"),
-            Node::Markdown { text: about.guide.to_string() },
+            Node::heading("Learn"),
+            Node::Markdown { text: format!("[Learn more: the {} chapter](/guide/{})\n", about.title, about.id) },
         ]));
     }
     cards.extend(reference.into_iter().map(folded));
@@ -1261,10 +1263,10 @@ mod tests {
     }
 
     #[test]
-    fn the_guide_is_on_the_page() {
+    fn the_page_links_to_its_chapter_in_the_learn_view() {
         let about = About { guide: "# Wi-Fi\n\nA story.", ..ABOUT };
         let shown = text(&job_screen(&about, &[], Node::body("facts"), Vec::new(), &Answers::new(), Vec::new()));
-        assert!(shown.contains("A story."));
+        assert!(!shown.contains("A story.") && shown.contains(&format!("/guide/{}", about.id)), "{shown}");
     }
 
     #[test]
@@ -1624,12 +1626,11 @@ mod tests {
                 "fold: Every option",
                 "fold: What this page may read and change on the machine",
                 "fold: What was read just now to draw this page",
-                "fold: Learn: the guide for this page",
+                "fold: Learn",
             ]
         );
-        assert!(inside_a_fold(&screen, &|n| matches!(n, Node::Markdown { .. }), false), "the guide is inside a fold");
         let sections: Vec<&str> = screen.sections().into_iter().map(|(_, heading)| heading).collect();
-        for part in ["Now", "Change settings", "The air around", "How this job is done", "Learn: the guide for this page"] {
+        for part in ["Now", "Change settings", "The air around", "How this job is done", "Learn"] {
             assert!(sections.contains(&part), "On this page lists {part}: {sections:?}");
         }
         assert!(text(&screen).contains("busy"), "a folded card keeps what it said beside its heading");

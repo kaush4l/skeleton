@@ -195,8 +195,9 @@ fn settings_menu(frame: &Frame) -> bool {
     let path = frame.path.split(['?', '#']).next().unwrap_or(frame.path);
     admin_menu(frame)
         && frame.layout.frame == Shape::Simple
+        && path != "/"
         && crate::roles::View::ALL.iter().all(|v| v.path() != path)
-        && crate::roles::view_of(path) == crate::roles::View::Admin
+        && crate::roles::view_of(path) == crate::roles::View::Control
 }
 
 /// The top bar: the name, the mode the machine is in, the tools, and (when

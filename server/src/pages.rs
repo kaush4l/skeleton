@@ -33,7 +33,8 @@
 //! (BB-10). The countdown runs only on a page asked for with GET.
 //! | `GET /old/{layout}` | every old menu item wick-router does not do, with the reason |
 //! | `GET /old/{layout}/{n}` | an old menu item: a page that held several jobs (each part in order), or why it is not planned |
-//! | `GET /guide`, `GET /guide/glossary` | how to read the guide, and the glossary |
+//! | `GET /learn` | the Learn view: where to read, the best setup, what each view does, the chapters, how to read the guide (`GET /guide` sends here) |
+//! | `GET /guide/glossary` and the other guide pages | the glossary, the course, the state, moving from DD-WRT |
 //! | `GET /guide/{job}` | one job's chapter of the manual on a page of its own (the concepts page links here) |
 //! | `GET /concepts` | every job with its ways, options and numbers (`concepts.rs`) |
 //! | `GET /lifecycle` | how a change happens, and which code does each stage |
@@ -74,7 +75,7 @@ use actix_web::http::{header, StatusCode};
 use actix_web::{web, HttpMessage, HttpRequest, HttpResponse};
 use wick_core::screen::{
     approval_banner, changes_card, does_nothing_yet, handover_card, keep_banner, message_screen, overview_screen, under_title,
-    undone_banner, GUIDE_ANCHOR, SETTINGS_ANCHOR, SHARED_ANCHORS,
+    undone_banner, SETTINGS_ANCHOR, SHARED_ANCHORS,
 };
 use wick_core::{About, Action, Field, FieldKind, Impact, Node, Problem, Status, WickdCard};
 use wick_router::jobs::system::{self, ChainFacts};
@@ -106,7 +107,7 @@ pub const GUIDE_PAGES: &[(&str, &str)] = &[
 ];
 
 /// The guide's "Where to read" list, before the chapters.
-const GUIDE_INDEX: &str = "- [The glossary: every word these pages use](/guide/glossary)\n- [How a change happens](/lifecycle): the six stages, and the code that does each one.\n- [The state](/guide/the-state): every table wick keeps or reads, and what it means.\n- [Learn networking](/guide/course): a course for anyone aged about 10 to 14, with this router as the lab.\n- [Moving from DD-WRT](/guide/moving-from-dd-wrt): what comes across from a DD-WRT router, and what is not built yet.\n";
+pub(crate) const GUIDE_INDEX: &str = "- [The glossary: every word these pages use](/guide/glossary)\n- [How a change happens](/lifecycle): the six stages, and the code that does each one.\n- [The state](/guide/the-state): every table wick keeps or reads, and what it means.\n- [Learn networking](/guide/course): a course for anyone aged about 10 to 14, with this router as the lab.\n- [Moving from DD-WRT](/guide/moving-from-dd-wrt): what comes across from a DD-WRT router, and what is not built yet.\n";
 
 /// Where each guide page's text lives in the project, so its relative
 /// links can be read ([`project_links`]).
@@ -154,7 +155,7 @@ pub fn routes(config: &mut web::ServiceConfig) {
         .route("/undo", web::post().to(undo))
         .route("/old/{layout}", web::get().to(old_list))
         .route("/old/{layout}/{number}", web::get().to(old_item))
-        .route("/guide", web::get().to(guide))
+        .route("/guide", web::get().to(|| async { HttpResponse::PermanentRedirect().insert_header((header::LOCATION, "/learn")).finish() }))
         .route("/guide/{page}", web::get().to(guide_page))
         .route("/login", web::get().to(login_page))
         .route("/login", web::post().to(login))
@@ -253,6 +254,12 @@ async fn render(wick: &web::Data<Wick>, req: &HttpRequest, title: &str, here: He
 
 async fn render_asked(wick: &web::Data<Wick>, asked: Asked, title: &str, here: Here, body: Node<Action>) -> HttpResponse {
     let (shared, title) = (wick.clone(), title.to_string());
+    // Every page of the Learn view opens with its own nav (`views.rs`).
+    let body = if crate::roles::view_of(&asked.path) == crate::roles::View::Learn {
+        Node::column(vec![crate::roles::learn_nav(), body])
+    } else {
+        body
+    };
     // The monitor's pictures, and wickd's own answer times (`steady.rs`),
     // go in once `draw` has let go of the lifecycle.
     let drawn = blocking(move || {
@@ -1442,54 +1449,18 @@ fn place_page(
 /// job, each at the end of its job's page under "Learn"), what is built and
 /// what is not as the program itself says it (so no count or list here can
 /// go stale, docs/judging CD3-04), and how to read the guide (UI3-12).
-async fn guide(req: HttpRequest, wick: web::Data<Wick>) -> HttpResponse {
-    let mut index = String::from(GUIDE_INDEX);
-    for layout in wick.layouts.iter().filter(|l| l.follows.is_some() && l.not_planned_count() > 0) {
-        let product = layout.follows.clone().unwrap_or_default();
-        index.push_str(&format!("- [{product} menu items wick-router does not do, and why](/old/{})\n", layout.id));
-    }
-    let shared = wick.clone();
-    let not_here = blocking(move || {
-        let life = shared.life();
-        let mut parts = Vec::new();
-        for concept in life.concepts() {
-            let title = concept.about().title;
-            parts.extend(concept.page().not_here_parts().into_iter().map(|says| (title.to_string(), says.to_string())));
-        }
-        parts
-    })
-    .await
-    .unwrap_or_default();
-    let (_, how_to_read) = GUIDE_PAGES[0];
-    let body = Node::column(vec![
-        Node::title("Guide"),
-        Node::card(vec![Node::heading("Where to read"), Node::Markdown { text: index }]),
-        Node::card(vec![
-            Node::heading("The chapters, one per job"),
-            Node::muted("Each chapter is also at the end of its job's page, under \"Learn\"."),
-            Node::Markdown { text: chapters(&wick.pages) },
-        ]),
-        Node::card(vec![
-            Node::heading("What is built, as the program says now"),
-            Node::Markdown { text: built_now(&wick.pages, &not_here) },
-        ]),
-        Node::card(vec![Node::heading("How to read this guide"), Node::Markdown { text: how_to_read.to_string() }]),
-    ]);
-    render(&wick, &req, "Guide", Here::Nowhere, body).await
-}
-
-/// One line per job, by title: a link to its chapter on its page, and its
-/// summary.
-fn chapters(pages: &[About]) -> String {
+/// One line per job, by title: a link to its chapter on a page of its
+/// own in the Learn view, and its summary.
+pub(crate) fn chapters(pages: &[About]) -> String {
     let mut sorted: Vec<&About> = pages.iter().collect();
     sorted.sort_by_key(|a| a.title);
-    sorted.iter().map(|a| format!("- [{}](/c/{}#section-{GUIDE_ANCHOR}): {}\n", a.title, a.id, a.summary)).collect()
+    sorted.iter().map(|a| format!("- [{}](/guide/{}): {}\n", a.title, a.id, a.summary)).collect()
 }
 
 /// How many jobs are built and planned, from the registry, and every part
 /// a job's page says it does not do ("Not here"), from the pages as drawn.
-fn built_now(pages: &[About], not_here: &[(String, String)]) -> String {
-    let mut text = format!("wick-router has {} jobs, and each has a page with its chapter of this guide.", pages.len());
+pub(crate) fn built_now(pages: &[About], not_here: &[(String, String)]) -> String {
+    let mut text = format!("wick-router has {} jobs, and each has a chapter in this guide.", pages.len());
     match registry::PLANNED.len() {
         0 => text.push_str(" No job is planned and not built.\n\n"),
         planned => text.push_str(&format!(
@@ -1562,8 +1533,8 @@ fn project_link(label: &str, target: &str, folder: &str) -> String {
 
 async fn guide_page(req: HttpRequest, wick: web::Data<Wick>, page: web::Path<String>) -> HttpResponse {
     let name = page.into_inner();
-    // A job's chapter on a page of its own (`/guide/<job>`), the same text
-    // as the end of its job's page, for the concepts page to link to.
+    // A job's chapter on a page of its own (`/guide/<job>`), in the Learn
+    // view; its job's page and the concepts page link here.
     if let Some(about) = wick.pages.iter().find(|a| a.id == name && !a.guide.is_empty()) {
         let title = format!("{}: the guide", about.title);
         let body = Node::column(vec![
@@ -2365,7 +2336,7 @@ mod tests {
         let pages: Vec<About> = registry::built().iter().map(|c| c.about()).collect();
         let list = chapters(&pages);
         for about in &pages {
-            assert!(list.contains(&format!("](/c/{}#section-learn)", about.id)), "{} has no line", about.id);
+            assert!(list.contains(&format!("](/guide/{})", about.id)), "{} has no line", about.id);
         }
         let built = built_now(&pages, &[("Tunnel".into(), "OpenVPN: not planned.".into())]);
         assert!(built.contains(&format!("wick-router has {} jobs", pages.len())));

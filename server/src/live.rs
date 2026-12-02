@@ -79,6 +79,14 @@ const ASKER: &str = "the live page";
 /// page and in MCP, so it is how the server finds a job without naming it.
 const HOUSE_GOT: &str = "house_down";
 
+/// The number that counts what the blocklist turned away today; its job's
+/// page lists the top names in a table whose column is [`TOP_TERM`].
+const TURNED_AWAY: &str = "turned_away_today";
+const TOP_TERM: &str = "qname";
+
+/// The most top names the Dashboard shows.
+const MOST_TOP: usize = 5;
+
 /// The number that says whether the internet answers (the uplink's check).
 const INTERNET: &str = "internet";
 
@@ -146,6 +154,8 @@ pub struct Live {
     pub router: Router,
     pub shield: Shield,
     pub waiting: Waiting,
+    /// The mode wickd runs in: "observe" or "apply".
+    pub mode: String,
 }
 
 /// What the blocklist turned away and how the health checks stand, each
@@ -159,6 +169,9 @@ pub struct Shield {
     /// Health checks up and down.
     pub checks_up: Option<String>,
     pub checks_down: Option<String>,
+    /// The names turned away most today, with how many times, as the
+    /// Blocklist's page lists them (empty unless it is asked to count).
+    pub top: Vec<(String, String)>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
@@ -289,6 +302,9 @@ pub struct Sources {
     pub metrics: Vec<Metric>,
     /// The device list's page, after its job looked.
     pub devices_page: Option<Node<Action>>,
+    /// The page of the job that counts what is turned away (its top names).
+    pub blocked_page: Option<Node<Action>>,
+    pub mode: String,
     /// The newest answer time of the first armed health check, in ms.
     pub latency_ms: Option<u64>,
     /// The Status page's "Waiting for you" lines.
@@ -330,6 +346,12 @@ pub fn gather(wick: &Wick, memory: &Mutex<Memory>) -> Live {
             asking,
             metrics: life.concepts().iter().flat_map(|c| c.metrics()).collect(),
             devices_page: device_job.and_then(|job| life.concept(job)).map(|c| c.page()),
+            blocked_page: life.concepts().iter().find(|c| c.metrics().iter().any(|m| m.id == TURNED_AWAY)).map(|c| c.page()),
+            mode: match life.mode() {
+                crate::config::Mode::Apply => "apply",
+                crate::config::Mode::Observe => "observe",
+            }
+            .into(),
             latency_ms: None,
             waiting: crate::pages::waiting_lines(&life, wick.now()),
             wickd_kb: crate::auto_check::own_memory_kb(),
@@ -415,12 +437,41 @@ pub fn read(sources: Sources, machine: &dyn Machine, memory: &mut Memory) -> Liv
 
     let shield = Shield {
         blocked: known("names_blocked"),
-        turned_away: known("turned_away_today"),
+        turned_away: known(TURNED_AWAY),
         checks_up: known("checks_up"),
         checks_down: known("checks_down"),
+        top: sources.blocked_page.as_ref().map(top_names).unwrap_or_default(),
     };
     let waiting = Waiting { count: sources.waiting.len(), line: waiting_words(&sources.waiting) };
-    Live { at: clock_now(), every: sources.every, asks: 0, internet, house, devices: rows, more, router, shield, waiting }
+    Live {
+        at: clock_now(),
+        every: sources.every,
+        asks: 0,
+        internet,
+        house,
+        devices: rows,
+        more,
+        router,
+        shield,
+        waiting,
+        mode: sources.mode,
+    }
+}
+
+/// The top names of the Blocklist page's table, read as data: the first
+/// [`MOST_TOP`] rows, each name with its count.
+fn top_names(page: &Node<Action>) -> Vec<(String, String)> {
+    fn find(node: &Node<Action>) -> Option<&Vec<Vec<Node<Action>>>> {
+        match node {
+            Node::Table { columns, rows } if columns.first().is_some_and(|c| c.expert == TOP_TERM) => Some(rows),
+            Node::Column { children, .. } | Node::Row { children, .. } | Node::Card { children } | Node::Fold { children, .. } => {
+                children.iter().find_map(find)
+            }
+            _ => None,
+        }
+    }
+    let Some(rows) = find(page) else { return Vec::new() };
+    rows.iter().take(MOST_TOP).filter_map(|row| Some((words_of(row.first()?), row.get(1).map(words_of).unwrap_or_default()))).collect()
 }
 
 /// The device rows of the Devices page's table, read as data: each cell's
@@ -596,7 +647,7 @@ pub fn page(live: &Live, theme: Option<&str>, role: Option<crate::roles::Role>) 
     let cell = |path: &str, value: Option<&String>| format!("<dd data-live=\"{path}\">{}</dd>", or_dash(value));
     let _ = write!(
         out,
-        "<div class=\"frame simple\"><main id=\"main\" class=\"live\" data-every=\"{}\"><h1>Dashboard</h1><p class=\"muted live-what\">One way in (the internet: a cable or public Wi-Fi), one way out (the home Wi-Fi), with a privacy guard and ad block between them.</p><p class=\"live-note\" id=\"live-note\" role=\"status\">A snapshot read at <span data-live=\"at\">{}</span>. Reload the page to read again.</p>",
+        "<div class=\"frame simple\"><main id=\"main\" class=\"live\" data-every=\"{}\"><h1>Dashboard</h1><p class=\"live-note\" id=\"live-note\" role=\"status\">A snapshot read at <span data-live=\"at\">{}</span>. Reload the page to read again.</p>",
         live.every,
         escape(&live.at)
     );
@@ -610,7 +661,7 @@ pub fn page(live: &Live, theme: Option<&str>, role: Option<crate::roles::Role>) 
     };
     let _ = write!(
         out,
-        "<section class=\"card live-part\" aria-labelledby=\"live-internet\"><h2 id=\"live-internet\">Internet</h2><p class=\"live-state {state_class}\" data-live=\"internet.state\" data-good=\"internet.good\">{}</p><p class=\"live-says\" data-live=\"internet.says\">{}</p><dl class=\"live-pairs\"><div><dt>Down now</dt>{}</div><div><dt>Up now</dt>{}</div><div><dt>Latency</dt>{}</div><div><dt>Uplink</dt>{}</div></dl></section>",
+        "<section class=\"card live-part\" aria-labelledby=\"live-internet\"><h2 id=\"live-internet\">Internet</h2><p class=\"live-state {state_class}\" data-live=\"internet.state\" data-good=\"internet.good\">{}</p><p class=\"live-says\" data-live=\"internet.says\">{}</p><dl class=\"live-pairs\"><div><dt>Down now</dt>{}</div><div><dt>Up now</dt>{}</div><div><dt>Latency</dt>{}</div><div><dt>Uplink</dt>{}</div></dl><p class=\"muted\"><a href=\"/control#section-internet\">Internet controls</a></p></section>",
         escape(&i.state),
         or_dash(i.says.as_ref()),
         cell("internet.down", i.down.as_ref()),
@@ -638,30 +689,36 @@ pub fn page(live: &Live, theme: Option<&str>, role: Option<crate::roles::Role>) 
         out.push_str("<p class=\"live-empty\" id=\"live-empty\">No device is at home now.</p>");
     }
     let more = if live.more > 0 { format!("{} more, quieter, on the Devices page.", live.more) } else { String::new() };
-    let _ = write!(out, "<p class=\"muted\"><span data-live=\"more\">{more}</span> <a href=\"/c/devices\">Devices</a> · <a href=\"/graphs\">Live speed of each connection</a></p></section>");
+    let _ = write!(out, "<p class=\"muted\"><span data-live=\"more\">{more}</span> <a href=\"/control#section-devices\">Devices controls</a> · <a href=\"/graphs\">Live speed of each connection</a></p></section>");
 
     // The router itself.
     let r = &live.router;
     let _ = write!(
         out,
-        "<section class=\"card live-part\" aria-labelledby=\"live-router\"><h2 id=\"live-router\">Router</h2><dl class=\"live-pairs\"><div><dt>Busy (1 min load)</dt>{}</div><div><dt>Memory in use</dt>{}</div><div><dt>Temperature</dt>{}</div><div><dt>Switched on for</dt>{}</div><div><dt>wickd uses</dt>{}</div></dl></section>",
+        "<section class=\"card live-part\" aria-labelledby=\"live-router\"><h2 id=\"live-router\">Router</h2><dl class=\"live-pairs\"><div><dt>Busy (1 min load)</dt>{}</div><div><dt>Memory in use</dt>{}</div><div><dt>Temperature</dt>{}</div><div><dt>Switched on for</dt>{}</div><div><dt>wickd uses</dt>{}</div><div><dt>Mode</dt><dd data-live=\"mode\">{}</dd></div></dl><p class=\"muted\"><a href=\"/control#section-router\">System controls</a></p></section>",
         cell("router.busy", r.busy.as_ref()),
         cell("router.memory", r.memory.as_ref()),
         cell("router.temperature", r.temperature.as_ref()),
         cell("router.up", r.up.as_ref()),
         cell("router.wickd", r.wickd.as_ref()),
+        escape(&live.mode),
     );
 
     // Blocked and health.
     let b = &live.shield;
     let _ = write!(
         out,
-        "<section class=\"card live-part\" aria-labelledby=\"live-shield\"><h2 id=\"live-shield\">Blocked and health</h2><dl class=\"live-pairs\"><div><dt>Names blocked</dt>{}</div><div><dt>Turned away today</dt>{}</div><div><dt>Health checks up</dt>{}</div><div><dt>Health checks down</dt>{}</div></dl><p class=\"muted\"><a href=\"/c/blocklist\">Blocklist</a> · <a href=\"/c/health-checks\">Health checks</a></p></section>",
-        cell("shield.blocked", b.blocked.as_ref()),
+        "<section class=\"card live-part\" aria-labelledby=\"live-shield\"><h2 id=\"live-shield\">Ads blocked and health</h2><dl class=\"live-pairs\"><div><dt>Ads blocked today</dt>{}</div><div><dt>Names on the lists</dt>{}</div><div><dt>Health checks up</dt>{}</div><div><dt>Health checks down</dt>{}</div></dl><ol class=\"live-top\" id=\"live-top\" aria-label=\"Blocked most today\">",
         cell("shield.turned_away", b.turned_away.as_ref()),
+        cell("shield.blocked", b.blocked.as_ref()),
         cell("shield.checks_up", b.checks_up.as_ref()),
         cell("shield.checks_down", b.checks_down.as_ref()),
     );
+    for (name, times) in &b.top {
+        let _ =
+            write!(out, "<li><span class=\"live-name\">{}</span> <span class=\"live-meta\">{}</span></li>", escape(name), escape(times));
+    }
+    out.push_str("</ol><p class=\"muted\"><a href=\"/control#section-privacy\">Ad block controls</a> · <a href=\"/c/health-checks\">Health checks</a></p></section>");
 
     // What waits for the owner: one line, linked.
     let waiting = &live.waiting.line;
@@ -669,8 +726,9 @@ pub fn page(live: &Live, theme: Option<&str>, role: Option<crate::roles::Role>) 
     let _ = write!(out, "<p class=\"live-waiting{flag}\"><a href=\"/\" data-live=\"waiting.line\">{}</a></p>", escape(waiting));
     let _ = write!(
         out,
-        "<p class=\"muted live-cost\">This reading asked the router <span data-live=\"asks\">{}</span> questions; answers younger than {} s are reused.</p></main></div></body></html>",
-        live.asks, live.every
+        "<p class=\"muted live-cost\"><span data-live=\"asks\">{}</span> questions asked · <a href=\"{}\">Learn more</a></p></main></div></body></html>",
+        live.asks,
+        crate::roles::LEARN_DASHBOARD
     );
     out
 }
@@ -794,6 +852,11 @@ mod tests {
             .chain(jobs.iter().flat_map(Concept::metrics))
             .collect(),
             devices_page: jobs.iter().find(|j| j.metrics().iter().any(|m| m.id == HOUSE_GOT)).map(Concept::page),
+            blocked_page: Some(Node::Table {
+                columns: vec![ColumnName::new("name", TOP_TERM), ColumnName::new("times", "answers")],
+                rows: vec![vec![Node::code("ads.example"), Node::body("41")]],
+            }),
+            mode: "observe".into(),
             latency_ms: Some(23),
             waiting: vec!["Wi-Fi asks to change its channel.".into()],
             wickd_kb: Some(6_000),
@@ -825,6 +888,15 @@ mod tests {
         assert!(html.contains("1 thing waits for you: Wi-Fi asks to change its channel."), "{html}");
         assert!(!html.contains("style=\"") && !html.contains("<script>"), "the content security policy allows neither");
         assert!(html.contains("A snapshot read at"), "without the script it says it is a snapshot");
+        assert!(
+            html.contains("<span class=\"live-name\">ads.example</span> <span class=\"live-meta\">41</span>"),
+            "the top blocked names: {html}"
+        );
+        assert!(html.contains("data-live=\"mode\">observe<"), "the mode: {html}");
+        for area in ["internet", "devices", "privacy", "router"] {
+            assert!(html.contains(&format!("href=\"/control#section-{area}\"")), "each tile links to its control: {area}");
+        }
+        assert!(html.contains("Learn more") && !html.contains("One way in"), "explanations live in Learn");
     }
 
     #[test]
