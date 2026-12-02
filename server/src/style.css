@@ -1396,13 +1396,17 @@ td.num, td.num * { font-variant-numeric: tabular-nums }
 thead th { text-wrap: balance }
 
 /* A table of records (html.rs: six columns or more, mostly words) is a
-   list of records wherever its card is under 1,100 px: each record its
-   name, then its facts in even columns, each under its column's name, a
+   list of records wherever its card is under 1,100 px; one of four or five
+   such columns (`few`), where its card is under 720: each record its name,
+   then its facts in even columns, each under its column's name, a
    sentence across the whole width, its actions last. Nothing is out of
-   sight and no word breaks (UX-27). */
+   sight and no word breaks (UX-27). The two widths only say so
+   (--list); the list's rules are written once, under it. */
 .table-wrap:has(> table.records) { container-type: inline-size }
-@container (max-width: 1099px) {
-  .records, .records > tbody { display: block; width: 100% }
+@container (max-width: 1099px) { .records:not(.few) { display: block; width: 100%; --list: 1 } }
+@container (max-width: 719px) { .records.few { display: block; width: 100%; --list: 1 } }
+@container style(--list: 1) {
+  .records > tbody { display: block; width: 100% }
   .records > thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap }
   .records tr {
     display: grid;

@@ -347,11 +347,14 @@ fn table(columns: &[ColumnName], rows: &[Vec<Node<Action>>], pen: &mut Pen, out:
     // option) reads as a list of records where its card is narrow
     // (style.css); each cell then says its column's name (UX-27).
     let numbers = looks.iter().filter(|look| **look == "num").count();
-    let records = columns.len() >= RECORD_COLUMNS && numbers * 2 < columns.len();
+    let words = numbers * 2 < columns.len();
+    let records = words && columns.len() >= FEWEST_RECORD_COLUMNS;
     let class = if looks.contains(&"was") && looks.contains(&"will") {
         " class=\"diff\""
     } else if pairs {
         " class=\"pairs\""
+    } else if records && columns.len() < RECORD_COLUMNS {
+        " class=\"records few\""
     } else if records {
         " class=\"records\""
     } else {
@@ -414,6 +417,10 @@ const SHORT_VALUE: usize = 16;
 /// From this many columns, a table whose columns are mostly words is a
 /// table of records: a list of them where its card is narrow (UX-27).
 const RECORD_COLUMNS: usize = 6;
+
+/// From this many such columns it is a list where its card is a phone's
+/// (`few`: four or five columns fit a desk's card as a table).
+const FEWEST_RECORD_COLUMNS: usize = 4;
 
 /// A number and the short word after it ("-111 dBm", "3600 s", "2 more")
 /// joined by a space that never breaks, so a narrow column cannot leave a
@@ -2566,7 +2573,15 @@ mod tests {
         let numbers: Vec<ColumnName> = names.iter().map(|n| ColumnName::new(n, n)).collect();
         let figures: Vec<Node<Action>> = (0..names.len()).map(|n| Node::body(format!("{n} ms"))).collect();
         assert!(!draw(&Node::Table { columns: numbers, rows: vec![figures] }).contains("records"), "numbers keep their columns");
-        assert!(minify(STYLE).contains("@container (max-width: 1099px){.records,.records>tbody{display: block"));
+        let four: Vec<ColumnName> = names[..4].iter().map(|n| ColumnName::new(n, n)).collect();
+        let row4: Vec<Node<Action>> = names[..4].iter().map(|n| Node::body(*n)).collect();
+        assert!(
+            draw(&Node::Table { columns: four, rows: vec![row4] }).contains("<table class=\"records few\">"),
+            "four word columns list on a phone"
+        );
+        assert!(minify(STYLE).contains("@container (max-width: 1099px){.records:not(.few){display: block;width: 100%;--list: 1}}"));
+        assert!(minify(STYLE).contains("@container (max-width: 719px){.records.few{display: block;width: 100%;--list: 1}}"));
+        assert!(minify(STYLE).contains("@container style(--list: 1){.records>tbody{display: block"), "the list's rules are written once");
         assert!(rules_for(".table-wrap:has(> table.records)").contains("container-type: inline-size"));
         assert!(minify(STYLE).contains(".records tr>td::before{content: attr(data-label) / \"\";"), "each cell names its column");
         assert!(rules_for(".table-wrap").contains("animation-timeline: scroll(self inline)"), "a table that scrolls fades on its cut side");
@@ -2689,7 +2704,7 @@ mod tests {
     #[test]
     fn every_action_of_a_record_is_in_sight() {
         let css = stylesheet();
-        assert!(css.contains("@container (max-width: 1099px){:where(:root.wick) .records,"), "wick's records are wick's");
+        assert!(css.contains("@container style(--list: 1){:where(:root.wick) .records>tbody"), "wick's records are wick's");
         assert!(
             css.contains("@container (max-width:719px){:where(:root[data-skin]) table.records,"),
             "the skins list a narrow table of records"
