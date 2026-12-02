@@ -74,4 +74,6 @@ Measured with `malloc_history` on a build with symbols, at N = 64 on `/c/system`
 
 ## The gate
 
-GATE_PLACEHOLDER
+`scripts/check.sh` exits 0 on `581dcff` (`dev/firmware` merged in): **2,286 tests** passed and none
+failed; the soak (K-40): 8 clients, 0 broken, no 5xx; the structure gate unchanged; supply chain
+NOT CHECKED. Board binary: **8,754,864 bytes** (budget 12,000,000).
