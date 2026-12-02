@@ -72,3 +72,14 @@ JSON say it too.
 
 `server/src/state/page.rs`: `rows_as_folds` and `table_row_as_fold`, the one call in
 `list_screen`, one import, and one test, by the coordinator's assignment of UX-55.
+
+## The gate
+
+`scripts/check.sh` exits 0 on `8705b36` (the code is `b1b6228`; `dev/firmware` `3c74d92` is its
+base, unmoved): the compiler, no local paths, no merge leftovers, formatting, clippy, **2,280
+tests passed, none failed** (the structure test among them), the soak (1,082 answers a second,
+0 broken), the board binary. cargo-deny and cargo-audit: NOT CHECKED (not installed here).
+
+Board binary (`aarch64-unknown-linux-musl`, release): **8,742,264 bytes**, of 12,000,000. Before:
+not built here (this lane's change is a stylesheet's lines, one renderer helper and one page's
+drawing).
