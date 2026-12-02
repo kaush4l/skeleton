@@ -869,7 +869,7 @@ chapter says what each option does in full.
 - **Issue it solves:** Who is connected, how, and how well.
 - **Code:** `packages/router/src/jobs/devices/mod.rs`; **chapter:** [devices.md](../manual/devices.md)
 - **From wickd:** at restart: kept by the machine across a restart
-- **Numbers it reports:** `devices`, `devices_on_wifi`, `devices_on_cable`, `devices_private_address`, `devices_named`, `weakest_signal`, `neighbours_elsewhere`
+- **Numbers it reports:** `devices`, `devices_on_wifi`, `devices_on_cable`, `devices_private_address`, `devices_named`, `weakest_signal`, `neighbours_elsewhere`, `house_down`, `house_up`, `house_down_rate`, `house_up_rate`
 
 | Way | Id | Trade-off | Hands over | File |
 |---|---|---|---|---|

@@ -32,6 +32,7 @@
 //! untrusted: renderers escape it, and it is cut to a safe length.
 
 pub mod neighbours;
+pub mod traffic;
 
 use serde::{Deserialize, Serialize};
 use wick_core::{Action, Changes, ColumnName, Field, FieldKind, Job, Metric, Node, Parameter, Problem, Reading, Status, Tuning};
@@ -140,6 +141,16 @@ pub struct Seen {
     pub broadcasts: Vec<(String, std::net::Ipv4Addr)>,
     pub source: String,
     pub notes: Vec<String>,
+    /// Why no lease file could be read, when none could (it is root's
+    /// own: wickd runs without its root helper). Names are then missing,
+    /// and the page says why and what gives them.
+    pub leases_unreadable: Option<String>,
+    /// Each home network's own address, where its name server answers
+    /// who an address belongs to.
+    pub name_servers: Vec<(String, std::net::Ipv4Addr)>,
+    /// How many names the home name server gave, when the lease files
+    /// could not be read.
+    pub names_from_name_server: usize,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -159,6 +170,14 @@ pub struct Device {
     pub connected_seconds: Option<u64>,
     /// When its lease runs out, seconds since 1970.
     pub lease_ends: Option<u64>,
+    /// What the access point got and sent for it since it joined.
+    pub counted: Option<traffic::Counted>,
+    /// How fast it downloads and uploads now (from two looks).
+    pub rate: Option<traffic::Rate>,
+    /// How long ago the access point last heard it, in milliseconds.
+    pub inactive_ms: Option<u64>,
+    /// The neighbour table's word for it ("REACHABLE", "STALE"...).
+    pub neighbour_state: Option<String>,
 }
 
 impl Job for Devices {
@@ -216,7 +235,13 @@ impl Job for Devices {
     }
 
     fn metrics(&self, _settings: &Settings, seen: &Seen) -> Vec<Metric> {
-        metrics(seen)
+        let mut numbers = metrics(seen);
+        numbers.extend(traffic::metrics(seen));
+        numbers
+    }
+
+    fn carry(&self, before: &Seen, now: &mut Seen) {
+        traffic::carry(before, now);
     }
 }
 
@@ -291,6 +316,7 @@ fn page(s: &Settings, seen: &Seen) -> Node<Action> {
     let count = Node::badge(format!("{here_now} connected now"), if here_now == 0 { Status::Neutral } else { Status::Ok });
     let mut card =
         vec![Node::anchor("list"), Node::anchor("details"), Node::anchor("wake"), Node::heading(heading), Node::row(vec![count])];
+    card.extend(missing_names(seen));
     if seen.devices.is_empty() {
         card.push(Node::muted("No devices seen on the home network."));
     } else {
@@ -300,11 +326,16 @@ fn page(s: &Settings, seen: &Seen) -> Node<Action> {
             ColumnName::new("how", "link"),
             ColumnName::new("signal", "RSSI"),
             ColumnName::new("hardware address", "MAC address"),
+            ColumnName::new("got / sent", "station tx / rx bytes"),
+            ColumnName::new("now (down / up)", "throughput"),
+            ColumnName::new("joined for", "connected time"),
+            ColumnName::new("last heard", "inactive time"),
             ColumnName::new("address lent until", "lease expiry (UTC)"),
             ColumnName::new("on other pages", "actions"),
         ];
         let rows = seen.devices.iter().take(limit).map(|d| row(d, s)).collect();
         card.push(Node::Table { columns, rows });
+        card.extend(traffic::house_line(seen));
         if seen.devices.len() > limit {
             card.push(Node::muted(format!(
                 "{} more devices are not listed (see the parameter \"Most devices listed\").",
@@ -350,7 +381,34 @@ fn row(d: &Device, s: &Settings) -> Vec<Node<Action>> {
         .lease_ends
         .and_then(|at| std::time::UNIX_EPOCH.checked_add(std::time::Duration::from_secs(at)))
         .map_or("-".to_string(), utc_timestamp);
-    vec![Node::body(name), Node::body(d.addresses.join(", ")), Node::body(how), signal, Node::row(mac), Node::muted(lease), actions(d)]
+    let mut cells = vec![Node::body(name), Node::body(d.addresses.join(", ")), Node::body(how), signal, Node::row(mac)];
+    cells.extend(traffic::cells(d));
+    cells.extend([Node::muted(lease), actions(d)]);
+    cells
+}
+
+/// When no lease file could be read: why names are missing, and what gives
+/// them. The lease file is the one place a device's name is written; on
+/// the board it is root's own, so only the root helper (wickd installed as
+/// the service) reads it.
+fn missing_names(seen: &Seen) -> Vec<Node<Action>> {
+    let Some(why) = &seen.leases_unreadable else { return Vec::new() };
+    let found = match seen.names_from_name_server {
+        0 => "The home name server did not know them either.".to_string(),
+        n => format!("{n} name(s) below came from the home name server instead: it answers who an address belongs to."),
+    };
+    vec![
+        Node::row(vec![
+            Node::badge("Names are missing", Status::Warning),
+            Node::body(
+                "Each device's name is written in the address pool's lease file, which only root may read here, and wickd runs without its root helper.",
+            ),
+        ]),
+        Node::muted(format!("{why} {found}")),
+        Node::muted(
+            "Names come back with the root helper: install wickd as the service (sudo wickd install, then sudo wickd install --apply), which starts the helper beside it.",
+        ),
+    ]
 }
 
 /// "Wake" writes the device into this page's wake box; "Pause", "Skip ad

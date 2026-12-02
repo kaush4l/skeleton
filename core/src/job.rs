@@ -137,6 +137,12 @@ pub trait Job: Send + Sync + 'static {
     fn next_step(&self, _settings: &Self::Settings, _seen: &Self::Seen) -> Option<String> {
         None
     }
+
+    /// Carry what a number needs from the look before into this one (a
+    /// rate is two counters apart: the bytes between them over the time
+    /// between them). Called after each look, with the facts of the look
+    /// before; nothing else is kept between looks. Most jobs carry nothing.
+    fn carry(&self, _before: &Self::Seen, _now: &mut Self::Seen) {}
 }
 
 /// One way to do a job: a program that does the work, and how to drive it.
