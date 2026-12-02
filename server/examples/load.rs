@@ -28,8 +28,11 @@ const HELP: &str = "load: drive a wickd of your own on this machine.
                         while one normal client asks; the normal client's times are shown
   --slow-address A:P    where the slow clients connect (default [::1]:PORT, another address)
   --never-read N        N clients that each ask for the first path 60 times at once and
-                        never read; RSS of --pid and a normal client's wait, every 5 s
-                        for --seconds, then again after they leave
+                        never read; every second, RSS of --pid and what a normal client
+                        asking --probe got (its statuses and its wait), for --seconds,
+                        then again after they leave
+  --probe PATH          the normal client's page during --never-read (default /c/system:
+                        a page wickd may refuse, so an outage shows; RUN-19)
   --big                 send an oversized body and oversized headers, show the answers
   --soak-minutes N      ask with --clients' first number for N minutes; RSS of --pid each minute
   --pid N               wickd's process id, for its memory (RSS)
@@ -48,6 +51,7 @@ struct Options {
     never_read: usize,
     soak_minutes: u64,
     pid: Option<u32>,
+    probe: String,
 }
 
 fn parse() -> Result<Options, String> {
@@ -58,6 +62,7 @@ fn parse() -> Result<Options, String> {
         paths: ["/style.css", "/login", "/", "/c/system"].iter().map(|p| p.to_string()).collect(),
         clients: vec![1, 8, 32, 128],
         seconds: 10,
+        probe: "/c/system".to_string(),
         slow: 0,
         slow_address: None,
         big: false,
@@ -80,6 +85,7 @@ fn parse() -> Result<Options, String> {
             "--slow" => o.slow = usize::try_from(number(value()?)?).map_err(|e| e.to_string())?,
             "--slow-address" => o.slow_address = Some(value()?.parse().map_err(|e| format!("--slow-address: {e}"))?),
             "--big" => o.big = true,
+            "--probe" => o.probe = value()?,
             "--never-read" => o.never_read = usize::try_from(number(value()?)?).map_err(|e| e.to_string())?,
             "--soak-minutes" => o.soak_minutes = number(value()?)?,
             "--pid" => o.pid = Some(u32::try_from(number(value()?)?).map_err(|e| e.to_string())?),
@@ -184,22 +190,24 @@ fn slow(o: &Options, target: &load::Target, how_long: Duration) {
     }
 }
 
-/// A crowd that never reads (BB-1, RUN-3): wickd's memory, and how long a
-/// normal client waits for `/login`, while they stay and after they leave.
+/// A crowd that never reads (BB-1, RUN-3, RUN-12, RUN-16): wickd's memory,
+/// and what a normal client asking `--probe` (a page wickd may refuse) got
+/// and how long it waited, once a second while they stay and after they
+/// leave (RUN-19: `/login` is never refused, so it hid an outage).
 fn never_read(o: &Options, target: &load::Target, how_long: Duration) {
     let rss = || o.pid.and_then(load::rss_kib).map_or_else(|| "-".into(), |k| format!("{k} KiB"));
     let path = o.paths.first().cloned().unwrap_or_else(|| "/".into());
     let normal = || {
         let began = Instant::now();
-        let report = load::hammer(target, &["/login".to_string()], 1, Duration::from_millis(1));
-        format!("normal client: {} answered in {:?}", report.answered, began.elapsed())
+        let report = load::hammer(target, std::slice::from_ref(&o.probe), 1, Duration::from_millis(1));
+        format!("normal client {}: {:?} in {:?}", o.probe, report.statuses, began.elapsed())
     };
     println!("before: RSS {}; {}", rss(), normal());
     let began = Instant::now();
     let mut crowd = load::never_read(target, &path, o.never_read, 60);
     println!("{} never-reading clients opened, each asking for {path} 60 times", crowd.len());
     while began.elapsed() < how_long {
-        std::thread::sleep(Duration::from_secs(5));
+        std::thread::sleep(Duration::from_secs(1));
         println!("{:>4} s: RSS {}; {}", began.elapsed().as_secs(), rss(), normal());
     }
     let closed = load::closed_by_server(&mut crowd);
