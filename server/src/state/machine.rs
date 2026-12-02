@@ -29,21 +29,44 @@ use crate::wick::Wick;
 /// Who the state view's questions are asked for, in what the machine said.
 pub const ASKER: &str = "the state view";
 
-/// Every machine table for the list: the size and age of the answers kept
-/// for its question, from what the machine said lately. Asks nothing; rows
-/// are counted only on the table's own page.
-pub fn counts(said: &Said, now: Duration) -> Vec<Counted> {
-    let kept = said.questions(now);
+/// Every machine table for the list, from what the machine said lately
+/// and is still fresh for a page (`asking`): the size and age of the
+/// answers kept for its question, and its rows read from them. Asks
+/// nothing: with no fresh answer kept, its rows are not known.
+pub fn counts(said: &Said, asking: Asking) -> Vec<Counted> {
+    let kept = said.questions(asking.now);
     TABLES
         .iter()
         .map(|machine| {
             let pattern = machine.read.shown();
             let found: Vec<_> = kept.iter().filter(|q| fits(&pattern, &q.asked)).collect();
-            let mut counted = Counted::new(machine.table, 0, found.iter().map(|q| q.bytes).sum());
+            let bytes = found.iter().map(|q| q.bytes).sum();
+            let mut counted = match kept_rows(machine, said, asking) {
+                Some(rows) => Counted::new(machine.table, rows, bytes),
+                None => Counted::rows_not_known(machine.table, bytes),
+            };
             counted.age = found.iter().map(|q| q.age).max();
             counted
         })
         .collect()
+}
+
+/// A machine table's rows, read from the answers kept for its questions,
+/// when every one it needs is kept and fresh: the devices on the Wi-Fi
+/// need the radios' answer and each access point's.
+fn kept_rows(machine: &MachineTable, said: &Said, asking: Asking) -> Option<usize> {
+    let text = |look: &Look| match said.kept(look, asking)?.0.as_ref() {
+        Answer::Text(text) => Some(text.clone()),
+        _ => None,
+    };
+    let count = |look: &Look| text(look).and_then(|t| (machine.rows)(&t).ok()).map(|rows| rows.len());
+    match machine.question {
+        Question::Once(question) => count(&question()),
+        Question::EachAccessPoint(question) => {
+            let radios = iw::parse_devices(&text(&iw::devices())?);
+            radios.iter().filter(|r| r.is_access_point()).map(|r| count(&question(&r.interface))).sum()
+        }
+    }
 }
 
 /// Does a question as asked (`iw dev wlp3s0 station dump`) fit a read as
@@ -84,6 +107,8 @@ pub fn asking(wick: &Wick) -> Reads {
 /// rows copied out.
 pub fn read(machine_table: &MachineTable, with: &Reads, machine: &dyn Machine, most: usize) -> Read {
     let mut read = Read { counted: Counted::new(machine_table.table, 0, 0), rows: Vec::new(), asked: 0, notes: Vec::new() };
+    // The total is known only when every question needed was answered and read.
+    let mut known = true;
     let questions = match machine_table.question {
         Question::Once(question) => vec![(None, question())],
         Question::EachAccessPoint(question) => {
@@ -91,11 +116,14 @@ pub fn read(machine_table: &MachineTable, with: &Reads, machine: &dyn Machine, m
         }
     };
     for (interface, look) in questions {
-        let Some(text) = ask(with, machine, &machine_table.read, &look, &mut read) else { continue };
+        let Some(text) = ask(with, machine, &machine_table.read, &look, &mut read) else {
+            known = false;
+            continue;
+        };
         read.counted.bytes += text.len();
         match (machine_table.rows)(&text) {
             Ok(rows) => {
-                read.counted.rows += rows.len();
+                read.counted.rows = read.counted.rows.map(|n| n + rows.len());
                 let room = most.saturating_sub(read.rows.len());
                 let tagged = rows.into_iter().take(room).map(|row| match &interface {
                     Some(name) => row.cell("interface", name.clone()),
@@ -103,8 +131,14 @@ pub fn read(machine_table: &MachineTable, with: &Reads, machine: &dyn Machine, m
                 });
                 read.rows.extend(tagged);
             }
-            Err(why) => read.notes.push(why),
+            Err(why) => {
+                known = false;
+                read.notes.push(why);
+            }
         }
+    }
+    if !known {
+        read.counted.rows = None;
     }
     read
 }
@@ -158,10 +192,14 @@ fn kept_for(with: &Reads) -> Duration {
     }
 }
 
+/// One way that touches a machine table: its job, its id, and what it does
+/// to the table.
+pub type Toucher = (&'static str, &'static str, &'static str);
+
 /// The ways that read a machine table (its read is in their `reads`) and
 /// the ways that may change it (they run its program in their `changes`),
 /// as (job, way, reads or changes), among every built way.
-pub fn touched_by(machine_table: &MachineTable, concepts: &[wick_router::Concept]) -> Vec<(&'static str, &'static str, &'static str)> {
+pub fn touched_by(machine_table: &MachineTable, concepts: &[wick_router::Concept]) -> Vec<Toucher> {
     let Allow::Program { program, .. } = machine_table.read else { return Vec::new() };
     let mut found = Vec::new();
     for concept in concepts {
@@ -176,4 +214,62 @@ pub fn touched_by(machine_table: &MachineTable, concepts: &[wick_router::Concept
         }
     }
     found
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use wick_core::{Command, Thing};
+    use wick_router::programs::ip;
+    use wick_router::simulated::Simulated;
+
+    use super::*;
+
+    /// The recorded board, counting what it is asked.
+    #[derive(Default)]
+    struct Counting {
+        board: Simulated,
+        asked: AtomicUsize,
+    }
+
+    impl Machine for Counting {
+        fn name(&self) -> &'static str {
+            "simulated"
+        }
+        fn look(&self, way: &WayAbout, look: &Look) -> Answer {
+            self.asked.fetch_add(1, Ordering::SeqCst);
+            self.board.look(way, look)
+        }
+        fn run(&self, way: &WayAbout, command: &Command) -> Result<String, String> {
+            self.board.run(way, command)
+        }
+        fn has(&self, thing: &Thing) -> bool {
+            self.board.has(thing)
+        }
+    }
+
+    /// The list counts a machine table's rows from a fresh kept answer and
+    /// asks nothing; with none kept, or one too old, the rows are not known.
+    #[test]
+    fn the_list_counts_rows_from_a_fresh_kept_answer_and_asks_nothing() {
+        let (board, said) = (Counting::default(), Said::new(1 << 20));
+        let way =
+            wick_router::registry::built().iter().flat_map(|c| c.ways()).map(|w| w.about).find(|w| w.reads.contains(&ip::READ_ADDRESSES));
+        let Some(way) = way else { panic!("a way reads the addresses") };
+        let page = |at: u64| said.asking(Duration::from_secs(at), Fresh::Within(Duration::from_secs(2)));
+        let _ = said.ask(&board, &way, &ip::addresses(), "a look", page(1));
+        let asked = board.asked.load(Ordering::SeqCst);
+        let rows = |counts: &[Counted], id: &str| counts.iter().find(|c| c.table.id == id).and_then(|c| c.rows);
+        let fresh = counts(&said, page(2));
+        let interfaces = ip::addresses_rows(&match board.board.look(&way, &ip::addresses()) {
+            Answer::Text(text) => text,
+            _ => String::new(),
+        });
+        assert_eq!(rows(&fresh, "addresses"), interfaces.ok().map(|r| r.len()), "counted from the kept answer");
+        assert!(rows(&fresh, "addresses").is_some_and(|n| n > 0));
+        assert_eq!(rows(&fresh, "firewall"), None, "nothing kept: not known");
+        assert_eq!(rows(&counts(&said, page(10)), "addresses"), None, "too old: not known");
+        assert_eq!(board.asked.load(Ordering::SeqCst), asked, "the list asked the machine nothing");
+    }
 }

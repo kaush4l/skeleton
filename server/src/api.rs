@@ -5,6 +5,12 @@
 //!   its impact), settings
 //!   form (secrets never filled in), its page as text, and what was read.
 //!
+//! - `GET /api/state`: every table of the state (ST-7), counts only.
+//! - `GET /api/state/{table}`: one table, with its rows as the caller may
+//!   have them: an owner's session sees what `/state` shows; a token sees
+//!   what an agent may (no secret column named, a personal table's count
+//!   only: OW-23's option (a), until the owner chooses).
+//!
 //! Read-only. It needs a login (the session cookie) or the MCP token; the
 //! device list and usage need, for a token, the owner's word that it may
 //! see who is at home (`people_tokens`, as through MCP). Text
@@ -23,8 +29,9 @@ use crate::wick::Wick;
 
 pub fn routes(config: &mut web::ServiceConfig) {
     config.route("/api/jobs", web::get().to(list)).route("/api/jobs/{id}", web::get().to(one));
-    // The state view's page and its API, both drawn by `state.rs` (ST-6, ST-7).
+    // The state view: its page (`state.rs`, ST-6) and its API here (ST-7).
     config.configure(crate::state::routes);
+    config.route("/api/state", web::get().to(state_list)).route("/api/state/{table}", web::get().to(state_one));
 }
 
 async fn list(wick: web::Data<Wick>) -> HttpResponse {
@@ -120,6 +127,47 @@ async fn one(req: HttpRequest, wick: web::Data<Wick>, id: web::Path<String>) -> 
     }
 }
 
+/// Who is asking, for the state's rules: an owner's session, or a token.
+fn state_viewer(req: &HttpRequest) -> wick_core::state::Viewer {
+    match req.extensions().get::<Visitor>() {
+        Some(Visitor::Owner { .. }) => wick_core::state::Viewer::Api,
+        _ => wick_core::state::Viewer::Agent,
+    }
+}
+
+/// `GET /api/state`: every table's count; asks the machine nothing.
+async fn state_list(req: HttpRequest, wick: web::Data<Wick>) -> HttpResponse {
+    let viewer = state_viewer(&req);
+    let shared = wick.clone();
+    let tables = web::block(move || {
+        let counts = crate::state::page::counts(&shared);
+        counts.iter().map(|c| wick_core::state::given(c, None, viewer, 0)).collect::<Vec<_>>()
+    })
+    .await;
+    match tables {
+        Ok(tables) => HttpResponse::Ok().json(json!({ "tables": tables })),
+        Err(_) => HttpResponse::InternalServerError().json(json!({ "error": "wickd could not finish that request." })),
+    }
+}
+
+/// `GET /api/state/{table}`: one table, with at most `state_rows_shown`
+/// rows as this caller may have them; a machine table asks at most its
+/// question, as on its page.
+async fn state_one(req: HttpRequest, wick: web::Data<Wick>, table: web::Path<String>) -> HttpResponse {
+    let (viewer, id, shared) = (state_viewer(&req), table.into_inner(), wick.clone());
+    let given = web::block(move || {
+        let most = crate::state::page::rows_shown(&shared);
+        let one = crate::state::page::one(&shared, &id, most)?;
+        Some(wick_core::state::given(&one.counted, Some(&one.rows), viewer, most))
+    })
+    .await;
+    match given {
+        Ok(Some(table)) => HttpResponse::Ok().json(table),
+        Ok(None) => HttpResponse::NotFound().json(json!({ "error": "There is no table of the state by that name." })),
+        Err(_) => HttpResponse::InternalServerError().json(json!({ "error": "wickd could not finish that request." })),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use actix_web::http::StatusCode;
@@ -152,5 +200,89 @@ mod tests {
         });
         assert_eq!(status, (StatusCode::FORBIDDEN, StatusCode::OK, true, StatusCode::OK));
         let _ = std::fs::remove_dir_all(folder);
+    }
+    /// ST-7: through the API the list asks the machine nothing and a machine
+    /// table at most its question (the devices on the Wi-Fi: one an access
+    /// point, and the radios'); with no session and no token, no answer.
+    #[test]
+    fn the_state_api_asks_what_the_page_asks_and_nothing_without_a_login() {
+        use std::sync::atomic::Ordering;
+        let (wick, asked, folder) = crate::state::page::tests::counted_wick("api-state-count");
+        let (cookie, _) = crate::handler_tests::owner(&wick);
+        let ids: Vec<&str> = crate::state::page::counts(&wick).iter().map(|c| c.table.id).collect();
+        actix_web::rt::System::new().block_on(async {
+            let app = init_service(crate::app(wick.clone(), 64 * 1024)).await;
+            let ask = |path: &str, cookie: &str| {
+                TestRequest::get()
+                    .uri(path)
+                    .peer_addr(std::net::SocketAddr::from(([127, 0, 0, 1], 50_000)))
+                    .insert_header(("host", "127.0.0.1:8088"))
+                    .insert_header(("cookie", cookie.to_string()))
+                    .to_request()
+            };
+            asked.store(0, Ordering::SeqCst);
+            let list = call_service(&app, ask("/api/state", &cookie)).await;
+            assert_eq!(list.status(), StatusCode::OK);
+            assert_eq!(asked.load(Ordering::SeqCst), 0, "the list asked the machine");
+            for id in &ids {
+                asked.store(0, Ordering::SeqCst);
+                let one = call_service(&app, ask(&format!("/api/state/{id}"), &cookie)).await;
+                assert_eq!(one.status(), StatusCode::OK, "{id}");
+                let machine = wick_router::programs::TABLES.iter().any(|t| t.table.id == *id);
+                let most = if *id == "stations" { 2 } else { usize::from(machine) };
+                assert!(asked.load(Ordering::SeqCst) <= most, "{id} asked {}", asked.load(Ordering::SeqCst));
+            }
+            assert_eq!(call_service(&app, ask("/api/state/no-such-table", &cookie)).await.status(), StatusCode::NOT_FOUND);
+            for path in ["/api/state", "/api/state/addresses"] {
+                asked.store(0, Ordering::SeqCst);
+                let stranger = call_service(&app, ask(path, "")).await;
+                assert_eq!(stranger.status(), StatusCode::UNAUTHORIZED, "{path}");
+                assert_eq!(asked.load(Ordering::SeqCst), 0, "{path}: nothing is asked for a stranger");
+            }
+        });
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    /// ST-7: a secret is in no answer; a device's address is in the
+    /// owner's answer and not in a token's (a personal table's count only,
+    /// a secret column not named); neither is in the journal.
+    #[test]
+    fn the_state_api_gives_a_token_less_than_the_owner_and_nobody_a_secret() {
+        use crate::state::page::tests::{counted_wick, PERSONAL, SECRET};
+        let (wick, _, folder) = counted_wick("api-state-markers");
+        let (cookie, _) = crate::handler_tests::owner(&wick);
+        let ids: Vec<&str> = crate::state::page::counts(&wick).iter().map(|c| c.table.id).collect();
+        let (mut owner, mut token) = (String::new(), String::new());
+        let mut neighbours_for_token = serde_json::Value::Null;
+        actix_web::rt::System::new().block_on(async {
+            let app = init_service(crate::app(wick.clone(), 64 * 1024)).await;
+            let ask = |path: &str, header: (&str, String)| {
+                TestRequest::get()
+                    .uri(path)
+                    .peer_addr(std::net::SocketAddr::from(([127, 0, 0, 1], 50_000)))
+                    .insert_header(("host", "127.0.0.1:8088"))
+                    .insert_header(header)
+                    .to_request()
+            };
+            for path in std::iter::once("/api/state".to_string()).chain(ids.iter().map(|id| format!("/api/state/{id}"))) {
+                let mine = call_service(&app, ask(&path, ("cookie", cookie.clone()))).await;
+                owner.push_str(&String::from_utf8_lossy(&actix_web::test::read_body(mine).await));
+                let theirs = call_service(&app, ask(&path, ("authorization", format!("Bearer {TOKEN}")))).await;
+                assert_eq!(theirs.status(), StatusCode::OK, "{path} for a token");
+                let body = actix_web::test::read_body(theirs).await;
+                if path.ends_with("/neighbours") {
+                    neighbours_for_token = serde_json::from_slice(&body).unwrap_or_default();
+                }
+                token.push_str(&String::from_utf8_lossy(&body));
+            }
+        });
+        let journal = wick.journal.recent(10_000).join("\n");
+        let _ = std::fs::remove_dir_all(folder);
+        assert!(!owner.contains(SECRET) && !token.contains(SECRET), "a secret was given");
+        assert!(owner.contains(PERSONAL), "the owner is given a device's address");
+        assert!(!token.contains(PERSONAL), "a token was given a device's address");
+        assert!(neighbours_for_token["cells"].is_null() && neighbours_for_token["rows"].is_number(), "{neighbours_for_token}");
+        assert!(owner.contains("\"hash\"") && !token.contains("\"hash\""), "a token is not told a secret column exists");
+        assert!(!journal.contains(SECRET) && !journal.contains(PERSONAL), "the journal holds neither");
     }
 }

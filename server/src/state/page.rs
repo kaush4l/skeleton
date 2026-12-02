@@ -19,7 +19,7 @@
 
 use actix_web::http::StatusCode;
 use actix_web::{web, HttpRequest, HttpResponse};
-use wick_core::state::{Counted, Held, Row, Viewer};
+use wick_core::state::{At, Counted, Held, Row, Table, Viewer};
 use wick_core::{Action, Node};
 use wick_router::programs::TABLES;
 
@@ -34,7 +34,7 @@ pub const SOURCE: &str = file!();
 const ABOUT: &str = "Everything wick keeps or reads to do its work, as tables: what wickd keeps in its memory, what wick keeps on disk, and what the machine holds that wick reads or changes. Each table says what one row is, the number that bounds it (its cap) and the steps of a change that write and read it (look, choose, check, plan, apply, keep). Open a table for what each column means, who reads and changes it, and its rows.";
 
 /// What the list costs, said on it.
-const COST: &str = "This list asks the machine nothing and copies no row: memory tables are counted by the parts that hold them, disk tables from their files' sizes, machine tables from what the machine said lately (their rows are counted on their own page). A personal column is shown to you, the owner, only; a secret one to nobody.";
+const COST: &str = "This list asks the machine nothing and copies no row: memory tables are counted by the parts that hold them, disk tables from their files' sizes, machine tables from what the machine said lately, while it is fresh (else their rows are not counted: open the table to read them). A personal column is shown to you, the owner, only; a secret one to nobody.";
 
 pub fn routes(config: &mut web::ServiceConfig) {
     config.route("/state", web::get().to(list_page)).route("/state/{table}", web::get().to(table_page));
@@ -68,9 +68,8 @@ async fn not_shown(wick: &web::Data<Wick>, req: &HttpRequest) -> HttpResponse {
 pub fn counts(wick: &Wick) -> Vec<Counted> {
     let mut counts: Vec<Counted> = memory(wick, 0).into_iter().map(|(c, _)| c).collect();
     counts.extend(disk::disk(wick, &|_| 0).into_iter().map(|(c, _)| c));
-    let now = wick.now();
-    let (said, _) = wick.life().said_for_a_page(now);
-    counts.extend(machine::counts(&said, now));
+    let (said, asking) = wick.life().said_for_a_page(wick.now());
+    counts.extend(machine::counts(&said, asking));
     counts
 }
 
@@ -87,22 +86,28 @@ pub fn list_screen(wick: &Wick) -> Node<Action> {
     }
 }
 
-/// One table's page, or None when no table has this id.
-pub fn table_screen(wick: &Wick, id: &str) -> Option<Node<Action>> {
-    let most = usize::try_from(wick.parameter(&STATE_ROWS_SHOWN)).unwrap_or(usize::MAX);
+/// How many rows a table's page or answer copies out (`state_rows_shown`).
+pub fn rows_shown(wick: &Wick) -> usize {
+    usize::try_from(wick.parameter(&STATE_ROWS_SHOWN)).unwrap_or(usize::MAX)
+}
+
+/// One table as read for its page or the API: its count, at most `most`
+/// rows, and for a machine table how it was read and who touches it.
+pub struct One {
+    pub counted: Counted,
+    pub rows: Vec<Row>,
+    pub machine: Option<(machine::Read, Vec<machine::Toucher>)>,
+}
+
+/// Read one table, or None when no table has this id. A machine table asks
+/// at most its question; a table in memory or on disk asks nothing.
+pub fn one(wick: &Wick, id: &str, most: usize) -> Option<One> {
     if let Some(found) = TABLES.iter().find(|t| t.table.id == id) {
         let reads = machine::asking(wick);
-        let read = machine::read(found, &reads, wick.machine.as_ref(), most);
+        let mut read = machine::read(found, &reads, wick.machine.as_ref(), most);
         let touched = machine::touched_by(found, wick.life().concepts());
-        let mut how = vec![Node::heading("How it was read")];
-        how.push(Node::body(format!("Questions asked of the machine for this page: {}.", read.asked)));
-        how.extend(read.notes.into_iter().map(Node::muted));
-        how.push(Node::heading("Who reads and changes it"));
-        if touched.is_empty() {
-            how.push(Node::muted("No way declares it."));
-        }
-        how.extend(touched.into_iter().map(|(job, way, what)| Node::link(format!("{job}, way {way}: {what}"), Action::open(job))));
-        return Some(screen(&read.counted, &read.rows, most, Node::card(how)));
+        let (counted, rows) = (read.counted, std::mem::take(&mut read.rows));
+        return Some(One { counted, rows, machine: Some((read, touched)) });
     }
     let in_memory = memory(wick, 0).iter().any(|(c, _)| c.table.id == id);
     let (counted, rows) = if in_memory {
@@ -110,12 +115,71 @@ pub fn table_screen(wick: &Wick, id: &str) -> Option<Node<Action>> {
     } else {
         disk::disk(wick, &|table| if table == id { most } else { 0 }).into_iter().find(|(c, _)| c.table.id == id)?
     };
-    let held = match counted.table.held {
-        Held::Memory => "It is held in wickd's memory and counted by the part that holds it, under that part's own lock.",
-        Held::Disk => "It is held in a file; the page reads its size from the file system and never shows a file's text.",
-        Held::Machine => "It is held by the machine.",
+    Some(One { counted, rows, machine: None })
+}
+
+/// One table's page, or None when no table has this id.
+pub fn table_screen(wick: &Wick, id: &str) -> Option<Node<Action>> {
+    let most = rows_shown(wick);
+    let found = one(wick, id, most)?;
+    let more = match found.machine {
+        Some((read, touched)) => {
+            let mut how = vec![Node::heading("How it was read")];
+            how.push(Node::body(format!("Questions asked of the machine for this page: {}.", read.asked)));
+            how.extend(read.notes.into_iter().map(Node::muted));
+            how.push(Node::heading("Who reads and changes it"));
+            if touched.is_empty() {
+                how.push(Node::muted("No way declares it."));
+            }
+            how.extend(touched.into_iter().map(|(job, way, what)| Node::link(format!("{job}, way {way}: {what}"), Action::open(job))));
+            Node::card(how)
+        }
+        None => {
+            let held = match found.counted.table.held {
+                Held::Memory => "It is held in wickd's memory and counted by the part that holds it, under that part's own lock.",
+                Held::Disk => "It is held in a file; the page reads its size from the file system and never shows a file's text.",
+                Held::Machine => "It is held by the machine.",
+            };
+            Node::card(vec![Node::heading("Where it is held"), Node::body(held)])
+        }
     };
-    Some(screen(&counted, &rows, most, Node::card(vec![Node::heading("Where it is held"), Node::body(held)])))
+    Some(screen(&found.counted, &found.rows, most, more))
+}
+
+/// For `/lifecycle` (ST-9): under each stage of a change, and wickd's own
+/// moments, the tables it writes and reads, each a link to its page. From
+/// the declarations alone: nothing is counted or asked.
+pub fn by_stage(wick: &Wick) -> Node<Action> {
+    let tables: Vec<&'static Table> = counts(wick).into_iter().map(|c| c.table).collect();
+    let moments = wick_core::Stage::ALL.into_iter().map(At::Stage).chain([At::Start, At::Tick, At::Request]);
+    let mut card = vec![
+        Node::heading("What each stage writes and reads"),
+        Node::muted("The tables of the state each stage touches, from their declarations; each opens its page on /state."),
+    ];
+    for at in moments {
+        let named = |writes: bool| {
+            let found: Vec<String> = tables
+                .iter()
+                .flat_map(|t| {
+                    t.steps
+                        .iter()
+                        .filter(move |s| s.at == at && s.writes == writes)
+                        .map(move |s| format!("[{}](/state/{}) (`{}`)", t.plain, t.id, s.function))
+                })
+                .collect();
+            if found.is_empty() {
+                "nothing".to_string()
+            } else {
+                found.join(", ")
+            }
+        };
+        let name = match at {
+            At::Stage(stage) => stage.name(),
+            other => other.word(),
+        };
+        card.push(Node::Markdown { text: format!("**{name}**: writes {}; reads {}.", named(true), named(false)) });
+    }
+    Node::card(card)
 }
 
 /// The renderer's page for the owner, with what this table adds and the
@@ -155,7 +219,7 @@ fn links_as_markdown(node: Node<String>) -> Node<Action> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
@@ -170,8 +234,8 @@ mod tests {
     /// A personal value the machine says (a device's address), and a
     /// secret one kept in a file: the first is shown to the owner only, the
     /// second to nobody, and neither goes into the journal.
-    const PERSONAL: &str = "MARKER-st6-personal";
-    const SECRET: &str = "MARKER-st6-secret";
+    pub(crate) const PERSONAL: &str = "MARKER-st6-personal";
+    pub(crate) const SECRET: &str = "MARKER-st6-secret";
 
     /// The board, counting every question it is asked, with one device's
     /// address in its answers changed to [`PERSONAL`].
@@ -201,7 +265,7 @@ mod tests {
 
     /// wickd on the counting board, its journal in a file beside a key
     /// and a certificate key that hold [`SECRET`].
-    fn counted_wick(name: &str) -> (web::Data<Wick>, Arc<AtomicUsize>, PathBuf) {
+    pub(crate) fn counted_wick(name: &str) -> (web::Data<Wick>, Arc<AtomicUsize>, PathBuf) {
         let (data, folder) = crate::handler_tests::wick(name);
         let Ok(wick) = Arc::try_unwrap(data.into_inner()) else { panic!("one Wick") };
         let asked = Arc::new(AtomicUsize::new(0));
@@ -284,5 +348,27 @@ mod tests {
         assert!(!pages.contains(SECRET), "a secret was drawn");
         assert!(pages.contains(PERSONAL), "the owner sees a device's address");
         assert!(!journal.contains(SECRET) && !journal.contains(PERSONAL), "the journal holds neither");
+    }
+    /// ST-9: /lifecycle says under each stage which tables it writes and
+    /// reads, each a link to its page, and asks the machine nothing more
+    /// for it.
+    #[test]
+    fn the_lifecycle_page_names_each_stages_tables() {
+        let (wick, asked, folder) = counted_wick("state-lifecycle");
+        let (cookie, _) = crate::handler_tests::owner(&wick);
+        let body = actix_web::rt::System::new().block_on(async {
+            let app = init_service(crate::app(wick.clone(), 64 * 1024)).await;
+            asked.store(0, Ordering::SeqCst);
+            let page = call_service(&app, get("/lifecycle", &cookie).to_request()).await;
+            String::from_utf8_lossy(&read_body(page).await).to_string()
+        });
+        let _ = std::fs::remove_dir_all(folder);
+        assert!(body.contains("What each stage writes and reads"), "the card is on the page");
+        for (stage, link) in [("Look", "/state/answers"), ("Apply", "/state/journal"), ("Keep", "/state/settings-files")] {
+            let part = body.split(&format!("<strong>{stage}")).nth(1).unwrap_or_default();
+            let line = part.split("</p>").next().unwrap_or_default();
+            assert!(line.contains(&format!("href=\"{link}\"")), "{stage} names {link}: {line}");
+        }
+        assert_eq!(asked.load(Ordering::SeqCst), 0, "the stages' tables ask the machine nothing");
     }
 }
