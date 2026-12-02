@@ -170,3 +170,145 @@ button is in its one format string). No `KNOWN` row touched.
 Board binary (`aarch64-unknown-linux-musl`, release): **8,406,824 bytes before** (the pages
 lane's measure for `e86d931`'s code; not rebuilt here), **8,549,864 after**, of 12,000,000. Most
 of the difference is the two `dev/firmware` merges; this lane's part is a stylesheet and markup.
+
+---
+
+# Part 2
+
+`dev/firmware` merged at `d13cf98` (part 1 and the health lane), `21f0ca8` (state, bits, the
+pages lane's step A; one conflict: both sides appended a test to `handler_tests.rs`, both kept)
+and `41704ef` (state, part 2). Files as in part 1, plus `server/src/keep.js` and the `/prefs`
+handler in `pages.rs`; the new `server/src/html/stylesheet.rs`. Scripts as in part 1, plus mine
+in `scratchpad/board/look2/`: `devcheck.js` (Devices' actions), `keepbar.js`, `glassoff.js`,
+`chip.js` (the Change settings chip), `statecheck.js` (every state table), `twice.py` (column
+heads). From part 2 on, every commit was made only after `green.sh` (both crates' tests built and
+passed); part 1's UX-34 and part 2's UX-39 each left one failing test in a commit, mended in the
+next (`0dc7292`, `2172979`).
+
+| id | state | the test's name | commit | what changed, in one line |
+|---|---|---|---|---|
+| UX-27 (five actions) | fixed | `html::tests::every_action_of_a_record_is_in_sight` | 0858f3b | a record's actions are a row of their own that wraps; the skins list a narrow table of records; `@container` blocks are scoped |
+| UX-39 (its rest) | fixed | `html::tests::the_keep_window_drains_as_a_bar` | 8444ecd, 2172979 | `data-of` on the Keep line, keep.js sets `--keep-left` through the CSSOM, a 2 px bar that empties; none under reduced motion or without JavaScript |
+| UX-36 (its rest) | fixed | `handler_tests::glass_is_chosen_on_or_off_and_an_unknown_value_is_refused` | c091f53 | "Glass: on / off" in Layout and theme, kept in `wick_glass`; `data-glass="off"` draws the solid look |
+| UX-36 (mended) | fixed | `html::tests::only_a_layer_with_something_under_it_blurs` | 26b57fb | the sheets are 94 % and blurred again: at 86 % with no blur the page's words read through them (see P-7) |
+| UX-38 (P-4 b) | fixed | `screen::tests::change_settings_in_the_row_lands_on_the_forms_first_control`, `html::tests::a_link_to_the_form_lands_on_its_first_control` | f3b785b | the chip aims at the form's first control, which takes focus, clear of the bar; an all-advanced form opens; a card under the title goes after the chips |
+| State tool | done | `html::tests::the_state_is_a_tool_and_a_phone_finds_it_in_the_menu` | 7e980a6 | `/state` is a tool: in the bar from 1024 px, in Simple's menu below |
+| State tables | done | `html::tests::a_wide_table_fits_its_card_or_shows_that_it_goes_on` | baf39fc | four or five word columns: a list under a 720 px card (`records few`); the list's rules written once |
+| state needs 2, 3 | done | `screen::tests::a_jobs_state_is_a_reference_fold_after_its_options`, `html::tests::spoken_words_are_read_and_not_shown` | 8a05712 | `job_screen` takes the state's rows (a fold); `TextRole::Spoken` |
+| K-16 | not done | | | a head can stick only inside a wrap that never scrolls sideways, and a records list has no head: there is no table it would serve |
+| UX-40 | fixed | `html::tests::the_lows_of_the_look_hold` | bf0f514 | the strip above the bar repaints the air |
+| UX-41 | fixed | (the same), `screen::tests::a_job_page_links_to_each_of_its_parts_and_its_guide_has_an_anchor` | bf0f514 | hover and press on chips and fold rows; the folds behind one "More on this page" chip |
+| UX-47 | fixed | (the same) | bf0f514, 26b57fb | a scrolling well fades; a plan's "What changes" hugs its words |
+| UX-48 | fixed | (the same) | bf0f514 | reduced motion: sheets fade 120 ms; reduced transparency and more contrast: sheets solid; forced colours: no blur, Canvas |
+| UX-49 | fixed | `html::tests::a_phone_logs_out_from_the_sheet` | 26b57fb | on a phone Log out is the sheet's last row |
+| UX-50 | fixed in part | (`the_lows_of_the_look_hold`) | bf0f514 | a sheet grows from its button (scale .6); the phone's tab bar thins on scroll (to 50 px, not 48: see P-8) |
+| UX-46 (its rest) | fixed | `html::tests::a_frameless_owners_page_has_the_bar` | 2279327 | the frameless owner's pages have the bar's brand and tools; a quiet connection keeps its half |
+| K-17 | fixed in part | (the same) | 2279327 | the live graphs page has the bar; its time axis is `graphs.rs` (need 1) |
+| K-36 | fixed | `html::tests::a_column_head_says_a_thing_once` | cd4e7d8 | a column's expert word is left out when the plain name says it |
+| K-24 | fixed (by P-1) | (`a_wide_table_fits…`) | baf39fc | the board's radio tables are records on a phone; nothing scrolls |
+| K-14 | fixed earlier | | (UI-7) | the Side menu's greys were raised by UI-7; the critic's round 5 read 0 runs under 4.5:1 there |
+| K-19 | not real any more | | | Concepts has no panels side by side since UX-35 (each job a shut row) |
+| K-18 | fixed earlier | | (K-73) | every tab word on one line from 320 px (`r5-bar.js`: lines all 1) |
+
+## Numbers, before and after (part 2)
+
+- **Devices, five actions** (`devcheck.js`, actions out of sight at 390 / 768 / 800 / 1280 / 1728):
+  Simple 0 / 0 / 0 / 2 at the card's edge ("Open a d", the coordinator saw it at 800) → 0 at all
+  five, nothing scrolls, actions 28 → 44 px on touch; Tabs 15 / 15 / 15 / 0 / 0 → 0 everywhere;
+  Side menu 15 / 0 / 0 / 0 / 0 → 0 everywhere (at 768 it scrolls a few px). Rows in Simple 180
+  to 218 px at a desk, 301 to 335 on a phone (every fact and five actions; nothing hidden).
+- **The draining bar** (`keepbar.js`, 1280, apply mode): `data-of` 90; `--keep-left` 0.789 →
+  0.767 in 2 s, the bar following; reduced motion: no bar, "69 → 67 s left" still counts; no
+  JavaScript: no bar, the line 54 px.
+- **Glass off** (`glassoff.js`, Status): blurred layers 1 → 0; the bar at night rgba(21,23,30,.7)
+  → rgb(23,25,32); the air's glows none. An unknown value: 400, "Glass is on or off, not frosted."
+- **Change settings** (`chip.js`, 8 job pages at 390 and 1280): chip in the first screen 15 → 16
+  of 16 (Gatekeeper at 390: 939 → 686 px); Tab presses to it 11 to 24; the first control focused
+  after Enter 0 → 16 of 16, its top 69 px on a phone (bar ends at 57) and 88 at a desk (72);
+  WebKit the same. **The form's top at 1280, with the two test banners → without them** (the
+  development note and the simulated machine's paragraph, which a real router does not show):
+  wireless network 1,216 → 999; gatekeeper 1,197 → 980; blocklist 1,045 → 828; devices 1,445 →
+  1,228; usage 1,326 → 1,109; health checks 770 → 553; This board 923 → 706; backup 944 → 727.
+- **State tool** (`r5-bar.js`, `r5-title.js`): five tools and Menu on a phone cut "Concepts" and
+  "Lifecycle" at 360 and 390 (every word at 320) and made a 99 px bar at 720 → nothing cut or
+  ended in an ellipsis at 320 to 2560; the bar 62 px from 1024; the title whole from 720.
+- **State tables** (`statecheck.js`, tables scrolling sideways of 55 to 57, 32 pages): Simple 390
+  43 → 2, 800 1 → 0; Tabs 390 10 → 4, 800 1 → 0; Side menu 390 15 → 5, 800 3 → 3. **What stays a
+  table, and why:** `stations` and `answers` (mostly numbers, read down their columns: they
+  scroll with the fade); `journal-key` (one long key that must not break); in the skins,
+  `journal` and `settings-files` (three columns: only Simple lists a three-column table on a
+  phone); in the Side menu at 800 the three widest records tables scroll 40 to 80 px (its card is
+  780 px, above the skins' 720 threshold, which Tabs' 738 px desk card needs to stay a table).
+  WebKit lists them as Chromium does (`@container style()`); a browser without style queries
+  scrolls them with the fade.
+- **UX-40** (`pixels.js` Status 1280, (30,2) scrolled 400 vs at rest): night rgb(6,8,13) vs
+  rgb(17,41,81) → rgb(17,41,81) both; day rgb(238,241,246) vs rgb(202,228,253) → equal.
+- **UX-41** (`r5-states.js`): "NOTHING CHANGES" for chip and fold, hover and press, by day and
+  night: 6 → 0. Wireless network's chip row 17 chips, 2,502 px at 390 → 4 chips, 639 px.
+- **UX-47** (`r5-static.js` plan): name to new value 579 → 276 px at 1280 and 1728.
+- **UX-48** (`r5-motion.js`, `r5-rest.js`): reduced motion, a sheet in one frame → 14 frames over
+  about 120 ms, translate 0; reduced transparency: sheet rgba(255,255,255,.86) → rgb(255,255,255);
+  forced colours: bar `blur(28px)` and 58 % → none and Canvas.
+- **UX-49** (390): buttons in the phone's bar 2 → 1; Log out in the sheet, destructive, sending
+  `/logout`.
+- **UX-50** (`r5-motion.js`, `probe.js`): desk sheet's first frame scale 0.96 → 0.60 (settles in
+  386 ms); phone tab bar at scroll 0 / 120 / 400: 64 / 64 / 64 → 64 / 61 / 50 px.
+- **UX-46** (`r5-static2.js` "UX-24"): topBar and tabBar false → true on live speed, backup
+  upload and import at 390 and 1280; h1InCard false (the pages lane's step).
+- **K-36** (`twice.py`, 33 pages): heads that say a thing twice 27 → 0 of 808.
+- **The stylesheet**: 100,273 bytes would have been over its 96 KB test with part 1's rules; P-3
+  and part 2's `.wick` scope and `table.three` keep it at 94,640.
+
+## Not done, and why (part 2)
+
+- **K-16**: see the table. A sticky head would serve only a table that never scrolls; such a
+  table on a phone is now a list.
+- **UX-50**: the tab bar stops at 50 px, not 48: its tabs stay 40 px so their reach is 44.
+  Bending light at the rim (Chromium's filter only) is left, as the critic said.
+- **K-17's time axis** and **UX-46's file field** ("Choose File" is the browser's own) are
+  `graphs.rs` and `backups.rs`.
+- **Not seen**: Safari itself, glass in WebKit, a real phone, a machine with no GPU; the drain
+  bar in WebKit (its timing was read in Chromium only); Firefox (style queries: there the
+  four-column lists stay scrolling tables).
+
+## Decisions to propose (part 2)
+
+- **P-6.** A table of four or five mostly-word columns is a list where its card is under 720 px
+  (`html::FEWEST_RECORD_COLUMNS`, class `records few`); the list's rules are written once under
+  `@container style(--list: 1)`, set by the two size queries.
+- **P-7.** A sheet is 94 % solid and blurred (`SHEET_ALPHA`). Part 1 took its blur away by the
+  critic's mean-change measure (UX-36); a sheet over a page of words showed them through, sharp.
+  A sheet is open only a moment, so its blur costs nothing while the page scrolls; the rail keeps
+  none.
+- **P-8.** A phone's tab bar holds five: the tools after four (`TABS_ON_A_PHONE`) are in Simple's
+  menu below 1024 px and in the bar from 1024. A new tool takes the same road.
+- **P-9.** A link to a field's control is `#f-<key>` (`screen::FIELD_ID_START`); a browser
+  focuses it. "Change settings" uses it.
+- **P-10.** `html::bare_page_start(…, bar)`: an owner's page without the frame has the brand and
+  the tools; the login and the refusals do not.
+- **P-11.** Wick's own look is scoped by `.wick` (P-3 refined): 94,640 bytes, under the test.
+
+## Glossary rows added (part 2)
+
+None: "Glass" is a word in the sheet ("on", "off"), not a term; "More on this page" is plain.
+
+## Needs from others (part 2)
+
+1. **`server/src/graphs.rs`** (K-17, UX-43): the live graph's time marks, as `figure.history
+   p.axis` draws them under `svg.history` (`pictures.rs`).
+2. **`server/src/state/page.rs`** (the state lane): the function that makes a job's state rows
+   for `job_screen`'s new last argument; `lifecycle.rs:791` then passes them (it passes
+   `Vec::new()` now).
+3. **`core/src/action.rs`** (state need 4, not this lane's): an `Action` for a server path, so the
+   state list's links need not be Markdown.
+
+## Lines in other lanes' files (part 2)
+
+- Rule 3, the call only: `bare_page_start(…, true)` in `graphs.rs:113`, `backups.rs:160`,
+  `dropin.rs:217`, `new_end.rs:87`; `(…, false)` in `refused.rs:45`, `refused.rs:97`,
+  `pages.rs:1659`. `keep_banner(*seconds, life.keep_seconds(), …)` in `pages.rs:294` and its test
+  at `pages.rs:2127`. `job_screen(…, Vec::new())` in `lifecycle.rs:791`.
+- Glass, beside the `/prefs` handler: `Asked { glass }` and its line in `Asked::of`, and
+  `glass: asked.glass.as_deref() != Some("off")` in `draw`'s one `Frame` (`pages.rs`); `glass:
+  true` in each test `Frame` (`pages.rs` twice, `concepts.rs`, `html.rs`). A new test at the end
+  of `handler_tests.rs`.
