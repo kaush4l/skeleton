@@ -557,9 +557,8 @@ impl Job for Blocklist {
                 FieldKind::Lines { example: "ads.example.com".into(), max_lines: most },
                 s.block.iter().map(DomainName::to_string).collect::<Vec<_>>().join("\n"),
             )
-            // Blocking a name (a bank's, an account login's) cuts everyone
-            // at home off it: an agent's change waits for the owner
-            // (round-4 SEC-1).
+            // Blocking a name (a bank's, a login's) cuts everyone at home off
+            // it: an agent's change waits for the owner (round-4 SEC-1).
             .advanced(),
             Field::new(
                 "exempt",
@@ -576,7 +575,8 @@ impl Job for Blocklist {
                 "Where a device that skips the blocklist gets its answers (9.9.9.9 is Quad9). Needed when a device is listed above.",
                 FieldKind::Text { max_len: 15 },
                 s.exempt_server.map(|a| a.to_string()).unwrap_or_default(),
-            ),
+            )
+            .needed_with("exempt"),
             Field::new(
                 "exempt_server_ipv6",
                 "IPv6 name server for those devices",

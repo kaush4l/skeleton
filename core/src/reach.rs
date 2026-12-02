@@ -81,6 +81,13 @@ pub fn impact_of(about: &WayAbout, command: &Command) -> Impact {
     allowing(about, command).map(|change| change.impact).max().unwrap_or(Impact::High)
 }
 
+/// Why this command is high impact: the `does` of the first high change
+/// in the way's declaration that allows it (UI-39). `None` when no high
+/// change allows it.
+pub fn high_reason(about: &WayAbout, command: &Command) -> Option<&'static str> {
+    allowing(about, command).find(|change| change.impact == Impact::High).map(|change| change.does)
+}
+
 /// Every reason a plan's commands may not run: a command (or undo command)
 /// the way did not declare, or a secret on a command line, where other users
 /// of the machine can read it (`/proc/<pid>/cmdline`). Secrets go into files.

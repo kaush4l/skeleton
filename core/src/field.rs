@@ -41,6 +41,13 @@ pub const SOURCE: &str = file!();
 /// own: a whole form post or MCP request is at most `request_limit_kib`.
 pub const LONGEST_LIST_LINE: usize = 4096;
 
+/// A word of a list's line still to be filled in: a suggested line leaves
+/// it for the owner ("printer tcp ? 10.77.0.150"), and a row sends it for a
+/// cell left empty inside the row, so the job's reader names that column
+/// instead of reading the line a word short (UI-33, UI-34). A page draws
+/// it as an empty box marked "?".
+pub const UNFILLED: &str = "?";
+
 /// Unicode "format" characters (general category Cf) that can hide or
 /// reorder text: the soft hyphen, Arabic and Syriac marks, the Mongolian
 /// vowel separator, zero-width spaces and joiners, left-to-right and
@@ -105,6 +112,11 @@ pub struct Field {
     /// to keep the name the router has"), so emptying it is no change a
     /// person sees (K-37).
     pub empty_keeps: bool,
+    /// This field must be filled once the list it names has a line (the
+    /// blocklist's server for the devices that skip it): a page that adds a
+    /// line to that list opens on this field while it is empty (UI-34).
+    #[serde(skip)]
+    pub needed_with: Option<String>,
     /// The page this form is on has a guide chapter with a heading for
     /// this field ("More in the guide" links to it).
     pub in_guide: bool,
@@ -235,6 +247,7 @@ impl Field {
             asks_current: false,
             autofocus: false,
             empty_keeps: false,
+            needed_with: None,
             in_guide: true,
             columns: Vec::new(),
             column_choices: Vec::new(),
@@ -272,6 +285,12 @@ impl Field {
     /// not shown as a change.
     pub fn empty_keeps(mut self) -> Field {
         self.empty_keeps = true;
+        self
+    }
+
+    /// This field must be filled once the list `list` has a line.
+    pub fn needed_with(mut self, list: &str) -> Field {
+        self.needed_with = Some(list.to_string());
         self
     }
 

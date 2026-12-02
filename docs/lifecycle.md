@@ -194,7 +194,7 @@ The steps run through the machine, in order. A copy of every file is kept first;
 | Who | Function | File |
 |---|---|---|
 | server | `pages::apply`, `pages::act`: POST /plans/{id}/apply (and /approve), with its CSRF token | `server/src/pages.rs` |
-| server | `pages::confirm_page`: a high-impact plan from a page asks for the password again unless the login is fresh (reauth_window_minutes) | `server/src/pages.rs` |
+| server | `confirm::confirm_page`: a high-impact plan from a page asks for the password again unless the login is fresh (reauth_window_minutes) | `server/src/pages/confirm.rs` |
 | server | `Guard::fresh`, `Guard::confirm`: is the login fresh; check the password again, counted like a login attempt | `server/src/guard.rs` |
 | server | `mcp::apply`: the MCP tool apply | `server/src/mcp.rs` |
 | server | `schedule::tick`, `schedule::run`: a due timetable line: approved, clock synced, its plan within what was approved; then applied and kept as the clock | `server/src/schedule.rs` |

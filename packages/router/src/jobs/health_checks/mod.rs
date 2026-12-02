@@ -174,6 +174,10 @@ pub const STATE: &str = crate::programs::wickd::HEALTH_RESULTS;
 /// The port a name server answers on (RFC 1035).
 const DNS_PORT: u16 = 53;
 
+/// A web check's port when its line leaves it out: the scheme's own (UI-40).
+const HTTP_PORT: u16 = 80;
+const HTTPS_PORT: u16 = 443;
+
 /// The longest check name: short enough for a table and a journal line.
 const NAME_MOST: usize = 32;
 
@@ -610,9 +614,10 @@ fn metrics(seen: &Seen) -> Vec<Metric> {
 ///
 /// - `<name> ping <address> [via <interface>]`
 /// - `<name> tcp <address>:<port>` (IPv6 as `[fd00::1]:22`)
-/// - `<name> http <address>:<port> <host> [<path>] [expect <status>]` (the
+/// - `<name> http <address>[:<port>] <host> [<path>] [expect <status>]` (the
 ///   path is `/` when left out; without `expect`, any 2xx status is up)
-/// - `<name> https ...`, the same over HTTPS (F-53)
+/// - `<name> https ...`, the same over HTTPS (F-53); the port is the
+///   scheme's own (80, 443) when left out (UI-40)
 /// - `<name> dns <server>[:<port>] <name to look up>`
 /// - `<name> service <unit>` (`.service` is added when left out)
 pub fn parse_check(line: &str) -> Result<Check, String> {
@@ -636,18 +641,40 @@ pub fn parse_check(line: &str) -> Result<Check, String> {
         ("http" | "https", [address, host, path, "expect", code]) => web_check(kind, address, host, path, Some(code))?,
         ("dns", [server, name]) => Target::Dns { server: socket_to_test(server, Some(DNS_PORT))?, name: dns_name(name)? },
         ("service", [unit]) => Target::Service { unit: unit_name(unit)? },
-        ("ping" | "tcp" | "http" | "https" | "dns" | "service", _) => return Err(format!("a {kind} check is written: {}.", shape(kind))),
+        // UI-40: a site named where its address goes (or a whole address of a page).
+        ("http" | "https", [site, ..]) if site.parse::<IpAddr>().is_err() && site.parse::<SocketAddr>().is_err() => {
+            let host = site.trim_start_matches("https://").trim_start_matches("http://").split(['/', ':']).next().unwrap_or(site);
+            return Err(format!(
+                "{} names the site's address as well as its name, so no name lookup can move the test: find the address of {host} with the name lookup on the Diagnostics page, then write: <name> {kind} <that address> {host}.",
+                kind_words(kind)
+            ));
+        }
+        ("ping" | "tcp" | "http" | "https" | "dns" | "service", _) => {
+            return Err(format!("{} is written: {}.", kind_words(kind), shape(kind)))
+        }
         _ => return Err(format!("\"{kind}\" is not a kind of test; use ping, tcp, http, https, dns or service.")),
     };
     Ok(Check { name, target })
+}
+
+/// A kind of check as a sentence says it: "an HTTPS check".
+fn kind_words(kind: &str) -> &'static str {
+    match kind {
+        "ping" => "A ping check",
+        "tcp" => "A TCP check",
+        "http" => "An HTTP check",
+        "https" => "An HTTPS check",
+        "dns" => "A DNS check",
+        _ => "A service check",
+    }
 }
 
 fn shape(kind: &str) -> &'static str {
     match kind {
         "ping" => "<name> ping <address> [via <interface>]",
         "tcp" => "<name> tcp <address>:<port>",
-        "http" => "<name> http <address>:<port> <host> [<path>] [expect <status>]",
-        "https" => "<name> https <address>:<port> <host> [<path>] [expect <status>]",
+        "http" => "<name> http <address>[:<port>] <host> [<path>] [expect <status>] (port 80 when left out)",
+        "https" => "<name> https <address>[:<port>] <host> [<path>] [expect <status>] (port 443 when left out)",
         "dns" => "<name> dns <server> <name to look up>",
         _ => "<name> service <unit>",
     }
@@ -656,8 +683,10 @@ fn shape(kind: &str) -> &'static str {
 /// A web check (`http` or `https`): every part read by its own reader.
 fn web_check(kind: &str, address: &str, host: &str, path: &str, expect: Option<&str>) -> Result<Target, String> {
     let expect = expect.map(expected_status).transpose()?;
-    let (address, host, path) = (socket_to_test(address, None)?, dns_name(host)?, web_path(path)?);
-    Ok(Target::Http { address, host, path, expect, tls: kind == "https" })
+    let tls = kind == "https";
+    let port = if tls { HTTPS_PORT } else { HTTP_PORT };
+    let (address, host, path) = (socket_to_test(address, Some(port))?, dns_name(host)?, web_path(path)?);
+    Ok(Target::Http { address, host, path, expect, tls })
 }
 
 /// The status a web check expects: three digits, 100 to 599 (RFC 9110
@@ -1382,6 +1411,25 @@ pub fn concept() -> crate::concept::Concept {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// UI-40: a web check's port is the scheme's own when left out (443 for
+    /// https, 80 for http); a site named instead of its address is told where
+    /// to find the address; the refusal reads "an HTTPS check".
+    #[test]
+    fn a_web_check_takes_the_schemes_port_and_says_how_to_find_an_address() {
+        let Ok(Check { target: Target::Http { address, tls: true, .. }, .. }) = parse_check("site https 93.184.215.14 example.com") else {
+            panic!("an https check with no port parses");
+        };
+        assert_eq!(address.port(), 443);
+        let Ok(Check { target: Target::Http { address, tls: false, .. }, .. }) = parse_check("shop http 10.77.0.5 shop.home.arpa") else {
+            panic!("an http check with no port parses");
+        };
+        assert_eq!(address.port(), 80);
+        let named = parse_check("site https example.com").err().unwrap_or_default();
+        assert!(named.contains("An HTTPS check") && named.contains("Diagnostics") && named.contains("example.com"), "{named}");
+        let url = parse_check("site https https://example.com/").err().unwrap_or_default();
+        assert!(url.contains("Diagnostics") && url.contains("example.com"), "{url}");
+    }
 
     #[test]
     fn its_numbers_come_from_the_recorded_board() {

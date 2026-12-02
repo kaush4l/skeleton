@@ -256,9 +256,9 @@ pub const PLACES: &[Spot] = &[
     spot(
         Stage::Apply,
         Part::Server,
-        &["pages::confirm_page"],
+        &["confirm::confirm_page"],
         "a high-impact plan from a page asks for the password again unless the login is fresh (reauth_window_minutes)",
-        SERVER_PAGES,
+        crate::pages::confirm::SOURCE,
     ),
     spot(
         Stage::Apply,

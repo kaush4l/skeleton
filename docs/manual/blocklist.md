@@ -121,7 +121,11 @@ the page says so.
 
 ## The ways
 
-### NetworkManager's dnsmasq, a hosts file of blocked names
+### the home network's dnsmasq, a hosts file of blocked names
+
+Whichever dnsmasq answers names on the home network does the work:
+NetworkManager's while the home network is shared, the address pool's own
+once it is routed. The plan names it the same way in both.
 
 Trade-off: every device at home is covered at once and nothing extra runs;
 it cannot see devices that use their own encrypted DNS or fixed addresses,
