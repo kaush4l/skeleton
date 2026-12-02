@@ -182,6 +182,7 @@ Every value here is passed in by the caller and returned by value or by borrow.
 | how a change ended | the last undo and its cause, and how each plan ended: values kept in memory, never journal sentences read back (A169) | `Ended`, `LastUndo`, `UndoCause`, `endings::by_itself` | `server/src/lifecycle/endings.rs` |
 | places | where each stage happens in the code, for `/lifecycle` and `docs/lifecycle.md` | `PLACES`, `Spot`, `Part`, `places::markdown` | `server/src/places.rs` |
 | pages | the HTML routes: overview, job pages, plans, guide, lifecycle, old menus, login | `pages::routes`, `pages::job_page`, `pages::propose`, `pages::act` | `server/src/pages.rs` |
+| password again | "Is it you?" before a high-impact Apply or approval, by GET after the POST (UI-38), with the change's own reasons (A199) | `confirm::confirm`, `confirm::to_confirm` | `server/src/pages/confirm.rs` |
 | status page's shape | four tiles under the title, what waits and how the network has been open, every other card a shut fold (UX-35) | `status::status_tiles`, `status::status_tree` | `server/src/pages/status.rs` |
 | HTML renderer | draws a `Node` tree as HTML, every value escaped | `html::node`, `html::draw` | `server/src/html.rs` |
 | escaping | every value written into a page goes through it; below both the renderer and the skins (ARCH-13) | `escape::escape` | `server/src/escape.rs` |
@@ -232,7 +233,7 @@ sends a ping and a name lookup: `read` means "changes nothing", not "sends nothi
 | `undo` | apply | undoes a change the same token applied | `Lifecycle::undo` |
 
 **The routes.** `/` overview; `/c/{job}` a job (GET draws, POST proposes); `/plans/{plan}`
-and `/plans/{plan}/apply`, `/plans/{plan}/approve`, `/plans/{plan}/decline`; `/keep`,
+and `/plans/{plan}/apply`, `/plans/{plan}/confirm` (the password again, by GET), `/plans/{plan}/approve`, `/plans/{plan}/decline`; `/keep`,
 `/undo`; `/old/{layout}` and `/old/{layout}/{number}` an old product's menu and its pages;
 `/guide` and `/guide/{page}` the manual; `/concepts` every job on one page; `/lifecycle` the
 stages; `/state` and `/state/{table}` the state view; `/graphs`; `/backups` and `/backups/{name}`; `/import/dd-wrt` the DD-WRT import;
