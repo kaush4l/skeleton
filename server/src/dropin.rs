@@ -214,7 +214,7 @@ async fn refused(wick: &web::Data<Wick>, req: &HttpRequest, code: StatusCode, sa
 /// The form: a box to paste `nvram show` into, or a file. Plain HTML (a
 /// file input is not one of the fields jobs declare), like `/backups`.
 async fn form(req: HttpRequest, wick: web::Data<Wick>) -> HttpResponse {
-    let head = crate::html::bare_page_start("Settings from DD-WRT", crate::html::theme_of(&req).as_deref(), "", true);
+    let head = crate::html::bare_page_start("Settings from DD-WRT", crate::html::theme_of(&req).as_deref(), "", crate::guard::role(&req));
     let Some(owner) = owner(&req) else {
         return refused(&wick, &req, StatusCode::FORBIDDEN, "Only the logged-in owner may bring settings across.").await;
     };

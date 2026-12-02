@@ -199,7 +199,9 @@ Every value here is passed in by the caller and returned by value or by borrow.
 | schedules runner | runs a due timetable line the owner approved, as the clock | `schedule::tick`, `schedule::lines`, `Runner` | `server/src/schedule.rs` |
 | health tick | asks the armed health checks' probes when due, counts them, writes the results file | `health::health_forever`, `health::round`, `Monitor` | `server/src/health.rs` |
 | live graphs | the speed page, read only while someone watches | `/graphs`, `graphs::rate` | `server/src/graphs.rs` |
-| live page | the dashboard read in two seconds: internet, devices now, the router, what waits; JSON for its script | `/live`, `/api/live`, `/live.js`, `live::gather` | `server/src/live.rs` |
+| live page | the Dashboard view read in two seconds: internet, devices now, the router, blocked names and health checks, what waits; JSON for its script | `/live`, `/api/live`, `/live.js`, `live::gather` | `server/src/live.rs` |
+| roles | a login's role (admin, developer, household) and the four views: which view an address belongs to, which role may see it, deny by default | `roles::view_of`, `roles::may`, `View::allows` | `server/src/roles.rs` |
+| views | the one top nav's own pages (Home, Developer, Admin) and the door that answers 403 to a role a view is not open to | `/home`, `/dev`, `/admin`, `views::door`, `views::home_screen` | `server/src/views.rs` |
 | pacing a connection's reads | each accepted connection is read through a pacer: a step of 4 KiB while it waits for a request, a body's length while the guard reads it, nothing while a request is answered or its answer not yet taken, so pipelined requests are not read ahead (RUN-21) | `Paced`, `Pace`, `READ_STEP`, `reading::stream_of` | `server/src/reading.rs` |
 | steady answers | the outermost layer around every request: refuses too big a head, cuts a late answer (503), turns a panic into a 500, times each answer by kind; `/api/wickd` gives those times (A147) | `steady::steady`, `Steady`, `steady::watch_worker`, `steady::on_connect`, `steady::watch_panics` | `server/src/steady.rs` |
 | auto check | runs the fixed list of read-only checks for the owner, an agent or the health tick; keeps the newest reports | `Wick::run_auto_check`, `auto_check::Reports` | `server/src/auto_check.rs` |
@@ -234,7 +236,7 @@ sends a ping and a name lookup: `read` means "changes nothing", not "sends nothi
 | `keep` | apply | keeps a low-impact change the same token applied | `Lifecycle::keep` |
 | `undo` | apply | undoes a change the same token applied | `Lifecycle::undo` |
 
-**The routes.** `/` overview; `/c/{job}` a job (GET draws, POST proposes); `/plans/{plan}`
+**The routes.** `/` overview (the Admin view); `/home` the Home view, `/dev` the Developer console, `/admin` the owner's settings in one list (`views.rs`); `/c/{job}` a job (GET draws, POST proposes); `/plans/{plan}`
 and `/plans/{plan}/apply`, `/plans/{plan}/confirm` (the password again, by GET), `/plans/{plan}/approve`, `/plans/{plan}/decline`; `/keep`,
 `/undo`; `/old/{layout}` and `/old/{layout}/{number}` an old product's menu and its pages;
 `/guide` and `/guide/{page}` the manual; `/concepts` every job on one page; `/lifecycle` the
@@ -350,17 +352,17 @@ chapter says what each option does in full.
 <!-- jobs: made by jobs_part() in packages/router/tests/every_concept_is_explained.rs; a test checks this part -->
 ### Uplink (`uplink`)
 
-- **Expert term:** WAN: DHCP client or fixed address, PPPoE (RFC 2516), provider VLAN (802.1Q), MAC clone, MTU, someone else's Wi-Fi, USB tethering; IPv6 SLAAC/DHCPv6 client; captive-portal check (RFC 8952, 8910, 8908)
-- **Issue it solves:** The router's own road to the internet: a cable (with a login, or a phone on USB), or someone else's Wi-Fi.
+- **Expert term:** WAN: DHCP client or fixed address, PPPoE (RFC 2516), provider VLAN (802.1Q), MAC clone, MTU, public Wi-Fi, USB tethering; IPv6 SLAAC/DHCPv6 client; captive-portal check (RFC 8952, 8910, 8908)
+- **Issue it solves:** The router's own road to the internet: a cable (with a login, or a phone on USB), or public Wi-Fi.
 - **Code:** `packages/router/src/jobs/uplink/mod.rs`; **chapter:** [uplink.md](../manual/uplink.md)
 - **From wickd:** at restart: kept by the machine across a restart
 - **Numbers it reports:** `uplink_connected`, `internet`, `uplink_addresses`, `uplink_ipv6_addresses`, `other_uplinks`, `lease_seconds`, `uplink_signal`, `uplink_rate`
 
 | Way | Id | Trade-off | Hands over | File |
 |---|---|---|---|---|
-| Cable (NetworkManager Ethernet profile) | `cable` | The steadiest road: a cable from the provider's box (or a phone shared over USB) into an Ethernet port, nothing to join and no password, with the port's hardware address, packet size and VLAN tag; it needs a cable, and each change brings the port up again (a few seconds without internet). | yes | `packages/router/src/jobs/uplink/cable.rs` |
-| Login on the cable (PPPoE, NetworkManager) | `pppoe` | The usual way onto DSL and many fibre lines: the router logs in with the provider's name and password (and its VLAN, if it has one); packets are 8 bytes smaller, each change rewrites the whole profile file and logs in again, and it needs pppd installed. | yes | `packages/router/src/jobs/uplink/pppoe.rs` |
-| Someone else's Wi-Fi (NetworkManager Wi-Fi client) | `wifi-client` | No cable needed: join a hotel's or a phone's Wi-Fi on a second radio; it is slower and less steady than a cable, often behind a sign-in page and someone else's address sharing, and each change rewrites the whole profile file and joins again. | yes | `packages/router/src/jobs/uplink/wifi_client.rs` |
+| Cable | `cable` | The steadiest road: a cable from the provider's box (or a phone shared over USB) into an Ethernet port, nothing to join and no password, with the port's hardware address, packet size and VLAN tag; it needs a cable, and each change brings the port up again (a few seconds without internet). | yes | `packages/router/src/jobs/uplink/cable.rs` |
+| Login on the cable (PPPoE) | `pppoe` | The usual way onto DSL and many fibre lines: the router logs in with the provider's name and password (and its VLAN, if it has one); packets are 8 bytes smaller, each change rewrites the whole profile file and logs in again, and it needs pppd installed. | yes | `packages/router/src/jobs/uplink/pppoe.rs` |
+| Public Wi-Fi | `wifi-client` | No cable needed: join a hotel's or a phone's Wi-Fi on a second radio; it is slower and less steady than a cable, often behind a sign-in page and someone else's address sharing, and each change rewrites the whole profile file and joins again. | yes | `packages/router/src/jobs/uplink/wifi_client.rs` |
 
 | Key | Label | Kind | Default | First start (recorded board) | Level | From | What it does |
 |---|---|---|---|---|---|---|---|
@@ -371,7 +373,7 @@ chapter says what each option does in full.
 | `check_internet` | Check the internet | on or off | `off` | as default | basic | job | When on, each time this page is looked at the router asks the check address once through the uplink, to tell whether the internet works or a sign-in page is in the way. That address learns the router's public address. |
 | `check_address` | Check address | text, up to 200 bytes | `http://connectivitycheck.gstatic.com/generate_20` ... | as default | advanced | job | The web address the check asks. It must answer "204, no content". The default is the one Android phones use. Use one you run yourself if you prefer. |
 | `check_seconds` | Longest the internet check waits | number, from 1 to 15 seconds | `5` | as default | advanced | job | How long the internet check waits for an answer before it says there is none. |
-| `join_seconds` | Longest the uplink may take to come up | number, from 5 to 90 seconds | `15` | as default | advanced | job | After a change, NetworkManager must have the uplink up (joined and with an address) within this time, or the change counts as failed and is undone. Keep it below wickd's own time limit for one command (20 s unless wickd.json says otherwise). |
+| `join_seconds` | Longest the uplink may take to come up | number, from 5 to 90 seconds | `15` | as default | advanced | job | After a change, the uplink must be up (joined and with an address) within this time, or the change counts as failed and is undone. Keep it below wickd's own time limit for one command (20 s unless wickd.json says otherwise). |
 | `way` | Way | choice: `cable`, `pppoe`, `wifi-client` | `cable` | `wifi-client` | advanced | every way (handover) | Which program does this job. Choosing another makes one plan: the work of the way in use comes off, the new way's goes on, and if you do not press Keep in time, all of it goes back. |
 | `cable_mac` | Borrowed hardware address | text, up to 17 bytes | (empty) | (way not in use) | basic | cable | Empty: the port's own hardware address. Type another device's (the old router's, like 02:00:00:00:00:1a) only when the provider serves just the device it knew. |
 | `mtu` | Largest packet (MTU) | number, from 0 to 9000 bytes | `0` | (way not in use) | advanced | cable, pppoe | The largest packet the uplink sends, in bytes. 0 leaves it to the port (1500 on almost every Ethernet port). Lower it only when the provider says so; from 1280, the least IPv6 allows. |

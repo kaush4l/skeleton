@@ -102,6 +102,7 @@ use actix_web::HttpResponse;
 use wick_router::journal::{Journal, NO_PLAN};
 
 use crate::config::{Scope, TokenEntry};
+use crate::roles::Role;
 use crate::secrets;
 
 /// This file, for the lifecycle view.
@@ -146,11 +147,26 @@ const MOST_DOUBLINGS: u32 = 8;
 pub enum Visitor {
     /// A logged-in person (or anyone, with `--dev`), and the CSRF token
     /// their forms must carry.
-    Owner { session: String, csrf: String },
+    Owner { session: String, csrf: String, role: Role },
     /// An agent with an MCP token: the token's name and what it may do.
     Agent { token: String, scope: Scope },
     /// Nobody yet (the login page, the stylesheet).
     Public,
+}
+
+impl Visitor {
+    /// The role of whoever asks: a login's own; nobody else has one.
+    pub fn role(&self) -> Option<Role> {
+        match self {
+            Visitor::Owner { role, .. } => Some(*role),
+            Visitor::Agent { .. } | Visitor::Public => None,
+        }
+    }
+}
+
+/// The role of whoever sent this request, once the gate let it in.
+pub fn role(req: &actix_web::HttpRequest) -> Option<Role> {
+    actix_web::HttpMessage::extensions(req).get::<Visitor>().and_then(Visitor::role)
 }
 
 /// The name the one unnamed token of older versions is listed under.
@@ -332,6 +348,9 @@ struct Session {
     /// Whether a use from another place was journaled: one line a session,
     /// however often it is tried.
     told_elsewhere: bool,
+    /// What this login may see and do (`views.rs`). The owner's password
+    /// makes an admin's; no other login exists yet.
+    role: Role,
 }
 
 /// What a request's session cookie comes to.
@@ -721,7 +740,7 @@ impl Guard {
 
     fn owner_from_cookie(&self, headers: &HeaderMap, source: IpAddr) -> Cookie {
         if self.dev {
-            return Cookie::Owner(Visitor::Owner { session: "dev".into(), csrf: self.dev_csrf.clone() });
+            return Cookie::Owner(Visitor::Owner { session: "dev".into(), csrf: self.dev_csrf.clone(), role: Role::Admin });
         }
         let Some(id) = cookie_for(self.tls, headers, SESSION_COOKIE) else { return Cookie::Absent };
         let mut sessions = lock(&self.sessions);
@@ -736,7 +755,7 @@ impl Guard {
             return Cookie::Elsewhere { id, made_from: session.source };
         }
         session.last = now;
-        Cookie::Owner(Visitor::Owner { session: id, csrf: session.csrf.clone() })
+        Cookie::Owner(Visitor::Owner { session: id, csrf: session.csrf.clone(), role: session.role })
     }
 
     /// The refusal for session `id` used from another place, journaled the
@@ -942,8 +961,20 @@ impl Guard {
             let Some(oldest) = sessions.iter().min_by_key(|(_, s)| s.created).map(|(k, _)| k.clone()) else { break };
             sessions.remove(&oldest);
         }
-        sessions.insert(id.clone(), Session { csrf, created: now, last: now, source, confirmed: now, told_elsewhere: false });
+        sessions.insert(
+            id.clone(),
+            Session { csrf, created: now, last: now, source, confirmed: now, told_elsewhere: false, role: Role::Admin },
+        );
         Ok(id)
+    }
+
+    /// Give session `id` another role: no login does this yet (P-1); the
+    /// tests use it to show what each role meets.
+    #[cfg(test)]
+    pub fn give_role(&self, id: &str, role: Role) {
+        if let Some(session) = lock(&self.sessions).get_mut(id) {
+            session.role = role;
+        }
     }
 
     pub fn end_session(&self, id: &str) {
@@ -1557,7 +1588,7 @@ mod tests {
 
     #[test]
     fn csrf_tokens_must_match_exactly() {
-        let owner = Visitor::Owner { session: "s".into(), csrf: "abc".into() };
+        let owner = Visitor::Owner { session: "s".into(), csrf: "abc".into(), role: Role::Admin };
         let form = |v: &str| vec![("csrf".to_string(), v.to_string())];
         assert!(Guard::csrf_ok(&owner, &form("abc")));
         assert!(!Guard::csrf_ok(&owner, &form("abd")));

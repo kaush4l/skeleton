@@ -15,7 +15,7 @@ Every job (the count is in [concepts.md](docs/engineering/concepts.md), made fro
 is a page with its settings form, plan, keep window and guide, in three
 layouts (DD-WRT's tabs, OpenWrt's side menu, a simple one):
 
-- **The links**: uplink (a cable, PPPoE, or someone else's Wi-Fi; a provider's VLAN, MTU,
+- **The links**: uplink (a cable, PPPoE, or public Wi-Fi; a provider's VLAN, MTU,
   a borrowed hardware address), home network (other networks and VLAN ports), wireless
   network (a guest Wi-Fi name, roaming help, transmit power, a survey, Enterprise),
   guest network, next-generation addresses (IPv6, with a prefix from the uplink and

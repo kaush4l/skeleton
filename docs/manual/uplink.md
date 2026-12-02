@@ -7,7 +7,7 @@ The road can be a cable from the internet company's box, plugged into the
 router. On many lines the router must also log in on that cable, with a
 name and a password from the internet company (PPPoE). A phone can be the
 road too: plugged into the router's USB port with its sharing turned on, it
-looks just like a cable. Or the road can be someone else's Wi-Fi: in a
+looks just like a cable. Or the road can be public Wi-Fi: in a
 hotel, the router joins the hotel's Wi-Fi just like a phone would, and
 shares it with every device at home.
 
@@ -101,7 +101,7 @@ impact, and without Keep everything goes back, the old uplink included
 - **Moving to a cable**: plug the provider's cable in first. Without a
   cable in a port, NetworkManager makes no profile to drive, and the plan
   is refused with that sentence.
-- **Moving to someone else's Wi-Fi**: give the network's name and password.
+- **Moving to public Wi-Fi**: give the network's name and password.
 - **The old way's profile stays.** A login or a Wi-Fi network you leave
   keeps its profile and password, but no longer comes up by itself
   (`connection.autoconnect no`) and is taken down now; coming back
@@ -109,7 +109,7 @@ impact, and without Keep everything goes back, the old uplink included
 - A choice that would change nothing on the machine is refused, never
   saved as a plan with nothing to run.
 
-### Cable (NetworkManager Ethernet profile)
+### Cable
 
 Trade-off: the steadiest road, a cable from the provider's box (or a phone
 shared over USB) into an Ethernet port, nothing to join and no password,
@@ -145,7 +145,7 @@ this way is not in use there, and its page says so with the port names.
   brings it up at once instead of waiting for an address that never comes).
   A port profile with IPv6 addresses typed in is refused: clear them first.
 
-### Login on the cable (PPPoE, NetworkManager)
+### Login on the cable (PPPoE)
 
 Trade-off: the usual way onto DSL and many fibre lines: the router logs in
 with the provider's name and password (and its VLAN, if it has one);
@@ -176,7 +176,7 @@ NetworkManager runs `pppd` for it.
 - Cannot: a fixed address (the provider hands it out when the line logs
   in), a PPPoE service name, or a packet larger than 1492 (RFC 4638).
 
-### Someone else's Wi-Fi (NetworkManager Wi-Fi client)
+### Public Wi-Fi
 
 Trade-off: no cable needed, join a hotel's or a phone's Wi-Fi on a second
 radio; it is slower and less steady than a cable, often behind a sign-in page
@@ -360,7 +360,7 @@ and `vlan.id`.
 ### Way
 
 Which way runs the uplink: a cable, a login on the cable (PPPoE), or
-someone else's Wi-Fi. Choosing another makes one handover plan (see "The
+public Wi-Fi. Choosing another makes one handover plan (see "The
 ways"). Always high impact. In the DD-WRT layout this is the closest to
 "WAN Connection Type". Default: the way found running when wickd first
 started; on a machine where none runs yet, the first that can run here,
@@ -391,19 +391,19 @@ command line, and kept only in files readable by their owner. Expert note:
 
 ### Wi-Fi network to join
 
-Someone else's Wi-Fi only: the other network's name, exactly as a phone
+Public Wi-Fi only: the other network's name, exactly as a phone
 shows it. This page accepts plain characters only (letters, digits, spaces
 and punctuation, without `\` and `;`), at most 32. Expert note: SSID.
 
 ### Its security
 
-Someone else's Wi-Fi only: WPA2 with a password (most networks), WPA3 with a
+Public Wi-Fi only: WPA2 with a password (most networks), WPA3 with a
 password, or open (no password; usually a sign-in page follows). Default:
 WPA2 (password). Expert note: `key-mgmt` `wpa-psk`, `sae` or none.
 
 ### Its password
 
-Someone else's Wi-Fi only: the other network's password, 8 to 63 plain
+Public Wi-Fi only: the other network's password, 8 to 63 plain
 characters. Leave it empty to keep the current one. It is never shown again,
 never put on a command line, and kept only in files readable by their owner.
 Expert note: WPA passphrase.
@@ -413,7 +413,7 @@ Expert note: WPA passphrase.
 Every uplink step is **high impact**: a wrong value cuts the internet, and
 with it anyone reaching the router through it.
 
-Someone else's Wi-Fi, one step:
+Public Wi-Fi, one step:
 
 1. write `/etc/NetworkManager/system-connections/guest-a9000.nmconnection`
    (mode 0600), the whole profile: its name, its id (uuid; a new profile gets

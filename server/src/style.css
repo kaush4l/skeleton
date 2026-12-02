@@ -2176,6 +2176,8 @@ main h1 { view-transition-name: wick-title }
    reads at 4.5:1 on every layer (core::theme's tests), so both themes and
    the system's own colours hold. The tab's sign: a dot inside a ring. */
 nav.tools .sign-live { --sign: radial-gradient(circle at 12px 12px, #000 0 3.5px, transparent 4px 6.5px, #000 7px 9px, transparent 9.5px) 0 0 / 24px 24px no-repeat }
+/* Home's sign (views.rs): a roof over a house. */
+nav.tools .sign-home { --sign: conic-gradient(from 135deg at 12px 3px, #000 90deg, transparent 0) 0 0 / 24px 12px no-repeat, linear-gradient(#000 0 0) 6px 11px / 12px 10px no-repeat }
 main.live { width: 100%; max-width: 46rem; margin-inline: auto; gap: 14px }
 main.live > h1 { margin-inline: calc(var(--card-pad) + 1px) }
 main.live .live-note { margin: 0 calc(var(--card-pad) + 1px); color: var(--muted) }

@@ -332,6 +332,7 @@ mod tests {
                 mode: crate::config::Mode::Observe,
                 csrf: "t",
                 logged_in: true,
+                role: Some(crate::roles::Role::Admin),
                 theme: "auto",
                 glass: true,
                 banners: Vec::new(),
@@ -346,7 +347,7 @@ mod tests {
             unique.sort_unstable();
             unique.dedup();
             assert_eq!(unique.len(), ids.len(), "{}: every id once", layout.id);
-            assert!(html.contains("href=\"/concepts\""), "{}: the frame links here", layout.id);
+            assert!(html.contains("href=\"/dev\""), "{}: the frame links to its view", layout.id);
             for concept in &concepts {
                 let id = concept.about().id;
                 assert!(html.contains(&format!("href=\"/c/{id}\"")), "{}: {id}'s page is linked", layout.id);

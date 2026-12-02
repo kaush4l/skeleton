@@ -84,7 +84,7 @@ pub fn card(life: &mut Lifecycle, job: &str, now: std::time::Duration) -> Node<w
 /// A plain page, drawn as HTML here (like the login form), in the theme
 /// the visitor chose: `body` is already escaped.
 fn page(req: &HttpRequest, title: &str, body: &str) -> HttpResponse {
-    let mut html = bare_page_start(title, theme_of(req).as_deref(), "", true);
+    let mut html = bare_page_start(title, theme_of(req).as_deref(), "", crate::guard::role(req));
     html.push_str(&format!(
         "<div class=\"frame simple\"><main id=\"main\"><section class=\"card\"><h1>{}</h1>{body}<p><a href=\"/c/{}#section-new-end\">Back to Tunnel</a></p></section></main></div></body></html>",
         escape(title),
@@ -108,7 +108,7 @@ fn form_html(csrf: &str, ask_password: bool, problem: Option<&str>) -> String {
 }
 
 async fn form_page(req: HttpRequest, wick: web::Data<Wick>) -> HttpResponse {
-    let Some(Visitor::Owner { session, csrf }) = owner(&req) else {
+    let Some(Visitor::Owner { session, csrf, .. }) = owner(&req) else {
         return refused(&wick, &req, OWNER_ONLY).await;
     };
     page(&req, "A new end's config", &form_html(&csrf, !wick.guard.fresh(&session), None))
@@ -119,7 +119,7 @@ async fn show_once(req: HttpRequest, wick: web::Data<Wick>, form: Form) -> HttpR
     if !Guard::csrf_ok(&visitor, &form) {
         return refused(&wick, &req, crate::pages::FORGED).await;
     }
-    let Visitor::Owner { session, csrf } = visitor else { return refused(&wick, &req, OWNER_ONLY).await };
+    let Visitor::Owner { session, csrf, .. } = visitor else { return refused(&wick, &req, OWNER_ONLY).await };
     if !wick.guard.fresh(&session) {
         let password = form.iter().rev().find(|(k, _)| k == "password").map(|(_, v)| v.clone()).unwrap_or_default();
         let source = req.peer_addr().map(|a| a.ip()).unwrap_or(IpAddr::from([0, 0, 0, 0]));
@@ -236,7 +236,7 @@ mod tests {
     fn a_form_without_its_token_gets_the_forged_page() {
         let (wick, folder) = crate::handler_tests::wick("new-end-forged");
         let req = TestRequest::post().uri(PATH).to_http_request();
-        req.extensions_mut().insert(Visitor::Owner { session: "s".into(), csrf: "right".into() });
+        req.extensions_mut().insert(Visitor::Owner { session: "s".into(), csrf: "right".into(), role: crate::roles::Role::Admin });
         let form = web::Form(vec![("csrf".to_string(), "wrong".to_string())]);
         let (code, body) = read(actix_web::rt::System::new().block_on(show_once(req, wick, form)));
         assert_eq!(code, 403);

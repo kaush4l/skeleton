@@ -114,7 +114,7 @@ pub const MTU: Parameter = Parameter {
 pub const WAY: WayAbout = WayAbout {
     job: "uplink",
     id: "pppoe",
-    title: "Login on the cable (PPPoE, NetworkManager)",
+    title: "Login on the cable (PPPoE)",
     trade_off: "The usual way onto DSL and many fibre lines: the router logs in with the provider's name and password (and its VLAN, if it has one); packets are 8 bytes smaller, each change rewrites the whole profile file and logs in again, and it needs pppd installed.",
     reads: &[
         nmcli::READ_LIST,

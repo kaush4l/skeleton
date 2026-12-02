@@ -74,6 +74,7 @@ mod places;
 mod reading;
 mod refused;
 mod reset;
+mod roles;
 mod schedule;
 mod secrets;
 mod state;
@@ -82,6 +83,7 @@ mod steady;
 mod structure;
 mod text;
 mod tls;
+mod views;
 #[cfg(test)]
 mod web_tests;
 mod wick;
@@ -830,6 +832,7 @@ fn app(
         .app_data(web::FormConfig::default().limit(request_limit))
         .app_data(web::PayloadConfig::new(request_limit))
         .wrap(middleware::from_fn(wick::look_before_job_pages))
+        .wrap(middleware::from_fn(views::door))
         .wrap(middleware::from_fn(gate::gate))
         .wrap(middleware::from_fn(steady::steady))
         .configure(pages::routes)
@@ -840,6 +843,7 @@ fn app(
         .configure(new_end::routes)
         .configure(graphs::routes)
         .configure(live::routes)
+        .configure(views::routes)
         .configure(monitor::routes)
         .configure(api::routes)
         .configure(steady::routes)

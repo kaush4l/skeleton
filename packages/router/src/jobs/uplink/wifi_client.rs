@@ -63,7 +63,7 @@ const WIFI: &str = "802-11-wireless";
 pub const WAY: WayAbout = WayAbout {
     job: "uplink",
     id: "wifi-client",
-    title: "Someone else's Wi-Fi (NetworkManager Wi-Fi client)",
+    title: "Public Wi-Fi",
     trade_off: "No cable needed: join a hotel's or a phone's Wi-Fi on a second radio; it is slower and less steady than a cable, often behind a sign-in page and someone else's address sharing, and each change rewrites the whole profile file and joins again.",
     reads: &[
         nmcli::READ_LIST,
@@ -435,7 +435,7 @@ fn rewrites(new: &Settings, own: &Own, facts: &Facts) -> bool {
 /// makes it from the file's path.
 fn profile_file(profile: &str, uuid: Option<&str>, interface: &str, s: &Settings, own: &Own) -> Option<String> {
     let mut file = Keyfile::new(
-        "Written by wick-router (uplink, someone else's Wi-Fi). Every value comes from a checked setting; the plan showed this whole file.",
+        "Written by wick-router (uplink, public Wi-Fi). Every value comes from a checked setting; the plan showed this whole file.",
     )
     .group("connection")
     .set("id", profile);

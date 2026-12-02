@@ -49,9 +49,9 @@ mod markdown;
 mod rows;
 mod stylesheet;
 
-pub use frame::*;
 #[cfg(test)]
-use frame::{on_tool, shape_class, TOOLS};
+use frame::shape_class;
+pub use frame::*;
 pub use markdown::markdown;
 
 pub use stylesheet::stylesheet;
@@ -879,6 +879,7 @@ mod tests {
             mode: Mode::Observe,
             csrf: "t",
             logged_in: true,
+            role: Some(crate::roles::Role::Admin),
             theme: "auto",
             glass: true,
             banners: vec![Node::card(vec![Node::body("An agent asks")])],
@@ -954,6 +955,7 @@ mod tests {
                 mode: Mode::Observe,
                 csrf: "t",
                 logged_in: true,
+                role: Some(crate::roles::Role::Admin),
                 theme: "dark",
                 glass: true,
                 banners: Vec::new(),
@@ -967,11 +969,11 @@ mod tests {
             let opening = format!("<html lang=\"en\"{skin} data-layout=\"{}\" data-theme=\"dark\">", shape_class(layout.frame));
             assert!(out.contains(&opening), "{opening}\n{out}");
             let marked = if Skin::of(layout).is_some() {
-                "<a href=\"/guide\" aria-current=\"page\">Guide</a>"
+                "<a href=\"/dev\" aria-current=\"page\">Developer</a>"
             } else {
-                "<a href=\"/guide\" class=\"sign-guide\" aria-current=\"page\"><span>Guide</span></a>"
+                "<a href=\"/dev\" class=\"sign-state\" aria-current=\"page\"><span>Developer</span></a>"
             };
-            assert!(out.contains(marked), "the tool in use is marked");
+            assert!(out.contains(marked), "the view in use is marked");
             if Skin::of(layout).is_some() {
                 assert!(out.contains("<option value=\"dark\" selected>dark</option>"), "a skin keeps the plain list");
                 assert!(!out.contains("class=\"modes\""), "a skin keeps the top bar it was drawn for");
@@ -1276,6 +1278,7 @@ mod tests {
             mode: Mode::Observe,
             csrf: "t",
             logged_in: true,
+            role: Some(crate::roles::Role::Admin),
             theme: "auto",
             glass: true,
             banners: Vec::new(),
@@ -1476,7 +1479,7 @@ mod tests {
         assert!(job.contains("<button type=\"button\" class=\"menu-tab sign-menu\" popovertarget=\"menu\" aria-current=\"true\"><span>Menu</span></button>"), "{job}");
         assert_eq!(job.matches("aria-current").count(), 1, "{job}");
         let status = tools("/");
-        assert!(status.contains("<a href=\"/\" class=\"sign-status\" aria-current=\"page\"><span>Status</span></a>"), "{status}");
+        assert!(status.contains("<a href=\"/\" class=\"sign-status\" aria-current=\"page\"><span>Admin</span></a>"), "{status}");
         assert_eq!(status.matches("aria-current").count(), 1, "{status}");
         let tab = rules_for("nav.tools :is(a, .menu-tab)").replace(' ', "");
         for part in ["min-height:56px", "flex-direction:column", "font-size:var(--caption)", "font-weight:500", "white-space:nowrap"] {
@@ -1484,17 +1487,13 @@ mod tests {
         }
         let sign = rules_for("nav.tools :is(a, .menu-tab)::before").replace(' ', "");
         assert!(sign.contains("width:24px") && sign.contains("height:24px") && sign.contains("mask:var(--sign)"), "{sign}");
-        for name in ["status", "guide", "concepts", "lifecycle", "menu"] {
+        for name in ["status", "live", "home", "state", "menu"] {
             assert!(rules_for(&format!("nav.tools .sign-{name}")).contains("--sign:"), "a sign for {name}");
         }
         assert!(rules_for("nav.tools .menu-tab[aria-current]").contains("var(--lens)"));
-        // K-73: a tool's word fits a phone's tab under its sign whole: nine
-        // letters at most. "Lifecycle" opens a page that keeps its title;
-        // since Live came first (b6-live) it is in the menu on a phone.
-        for (_, label, _) in TOOLS {
-            assert!(label.chars().count() <= 9, "{label} is too long for the tab bar");
-        }
-        assert!(status.contains("<a href=\"/lifecycle\" class=\"sign-lifecycle more\"><span>Lifecycle</span></a>"), "{status}");
+        // K-73: a view's word fits a phone's tab under its sign whole: nine
+        // letters at most (views.rs checks each), and all four fit.
+        assert!(status.contains("<a href=\"/dev\" class=\"sign-state\"><span>Developer</span></a>"), "{status}");
         assert!(
             rules_for("nav.tools :is(a, .menu-tab)").contains("flex-basis: auto"),
             "on the narrowest phones a tab is as wide as its word"
@@ -2068,23 +2067,15 @@ mod tests {
         assert!(out.contains("id=\"f-deep\""), "{out}");
     }
 
-    /// The state view is a tool: in the bar from 1024 px, in Simple's menu
-    /// below that (a phone's tab bar holds five, Menu one of them); its own
-    /// tables' pages light it too.
+    /// The views are the one top nav: four tabs, all on a phone's bar;
+    /// the state's own tables' pages light Developer, the view they are in.
     #[test]
-    fn the_state_is_a_tool_and_a_phone_finds_it_in_the_menu() {
+    fn the_state_lights_the_developer_view() {
         let layouts = wick_router::layout::built_in(&wick_router::registry::all_ids()).unwrap_or_default();
         let out = page("Address leases", &simple_frame(&layouts, "/state/leases"), &Node::column(vec![Node::title("Address leases")]));
-        assert!(out.contains("<a href=\"/state\" class=\"sign-state more\" aria-current=\"page\"><span>State</span></a>"), "{out}");
-        assert!(out.contains("<li class=\"more current\"><a href=\"/state\">State</a></li>"), "{out}");
-        assert!(
-            out.contains("class=\"menu-tab sign-menu\" popovertarget=\"menu\" aria-current=\"true\""),
-            "on a phone Menu holds State, so it is lit"
-        );
-        assert!(on_tool("/state/leases?x=1", "/state") && !on_tool("/statement", "/state") && !on_tool("/guide", "/"));
-        assert!(rules_for("nav.tools a.more").contains("display: none"));
-        assert!(minify(STYLE)
-            .contains("@media (min-width: 1024px){nav.tools a.more{display: inline-flex}nav.menu.simple li.more{display: none}}"));
+        assert!(out.contains("<a href=\"/dev\" class=\"sign-state\" aria-current=\"page\"><span>Developer</span></a>"), "{out}");
+        assert!(out.contains("class=\"menu-tab sign-menu\" popovertarget=\"menu\"><span>Menu</span>"), "Menu is not lit: {out}");
+        assert!(!out.contains("class=\"more"), "no view is pushed into the menu");
     }
 
     /// A word for a screen reader only stands beside what the eye reads,
@@ -2157,10 +2148,10 @@ mod tests {
     /// login and a refusal do not.
     #[test]
     fn a_frameless_owners_page_has_the_bar() {
-        let owners = bare_page_start("Live speed", None, "", true);
-        assert!(owners.contains("<header class=\"top bare\"><a class=\"brand\" href=\"/\">"), "{owners}");
-        assert!(owners.contains("<a href=\"/state\" class=\"sign-state more\"><span>State</span></a></nav></header>"), "{owners}");
-        assert!(!bare_page_start("Log in", None, "", false).contains("<header"), "the login has no bar");
+        let owners = bare_page_start("Live speed", None, "", Some(crate::roles::Role::Admin));
+        assert!(owners.contains("<header class=\"top bare\"><a class=\"brand\" href=\"/live\">"), "{owners}");
+        assert!(owners.contains("<a href=\"/\" class=\"sign-status\"><span>Admin</span></a></nav></header>"), "{owners}");
+        assert!(!bare_page_start("Log in", None, "", None).contains("<header"), "the login has no bar");
     }
 
     /// UX-12: under reduced motion a fold and a list change in place: the

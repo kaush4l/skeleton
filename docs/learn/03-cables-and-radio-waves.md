@@ -64,7 +64,7 @@ as if they were plugged into the same box.
    largest packet is 1492 bytes instead of 1500.
 3. A **phone over USB** (expert: **USB tethering**). A phone sharing its internet
    through a USB cable looks to the router like one more Ethernet port.
-4. **Someone else's Wi-Fi** (expert: Wi-Fi **client**, or station). In a hotel the
+4. **Public Wi-Fi** (expert: Wi-Fi **client**, or station). In a hotel the
    router joins the hotel's Wi-Fi, just like a phone would, and shares it with
    every device at home. It needs a second radio, because the first one runs the
    home Wi-Fi. The lab's board does exactly this.
@@ -102,9 +102,8 @@ Two more words belong to the cable roads:
 ## Try it in the lab
 
 1. Open **Uplink** (<http://127.0.0.1:8199/c/uplink>). Under **How this job is
-   done** you see the three ways a router can be connected: **Cable (NetworkManager
-   Ethernet profile)** (available), **Login on the cable (PPPoE, NetworkManager)**
-   (available) and **Someone else's Wi-Fi (NetworkManager Wi-Fi client)**, which is
+   done** you see the three ways a router can be connected: **Cable** (available), **Login on the cable (PPPoE)**
+   (available) and **Public Wi-Fi**, which is
    **in use**. Each says what it costs: "it is slower and less steady than a cable,
    often behind a sign-in page and someone else's address sharing".
    <!-- lab: uplink -->

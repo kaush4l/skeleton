@@ -144,7 +144,21 @@ pub struct Live {
     /// Devices beyond [`MOST_ROWS`], not sent.
     pub more: usize,
     pub router: Router,
+    pub shield: Shield,
     pub waiting: Waiting,
+}
+
+/// What the blocklist turned away and how the health checks stand, each
+/// read from its job's numbers at its last look (found by the number's id).
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct Shield {
+    /// Names the blocklist answers with nothing.
+    pub blocked: Option<String>,
+    /// Questions turned away since midnight (when counting is on).
+    pub turned_away: Option<String>,
+    /// Health checks up and down.
+    pub checks_up: Option<String>,
+    pub checks_down: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
@@ -186,6 +200,30 @@ pub struct Row {
     /// Not on the router's Wi-Fi: no station list counts it, so no speed
     /// comes here (the Usage page counts it, with root).
     pub cable: bool,
+    /// The Devices page's own Pause and Wake buttons for this device, for
+    /// the Home view (`views.rs`): each opens a plan, so never sent as JSON.
+    #[serde(skip)]
+    pub actions: Vec<(String, Action)>,
+}
+
+/// The device row's buttons the Home view offers a person: the Devices
+/// page's own, found by their words.
+const HOME_BUTTONS: [&str; 2] = ["Pause", "Wake"];
+
+/// The buttons in a row's cells whose words are in [`HOME_BUTTONS`].
+fn home_buttons(row: &[Node<Action>]) -> Vec<(String, Action)> {
+    fn walk(node: &Node<Action>, out: &mut Vec<(String, Action)>) {
+        match node {
+            Node::Button { label, on_press, .. } if HOME_BUTTONS.contains(&label.as_str()) => out.push((label.clone(), on_press.clone())),
+            Node::Column { children, .. } | Node::Row { children, .. } | Node::Card { children } => {
+                children.iter().for_each(|c| walk(c, out))
+            }
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    row.iter().for_each(|cell| walk(cell, &mut out));
+    out
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
@@ -216,7 +254,7 @@ async fn show(req: HttpRequest, wick: web::Data<Wick>, memory: web::Data<Mutex<M
         return HttpResponse::InternalServerError().content_type("text/plain; charset=utf-8").body("wickd could not finish the reading.");
     };
     let theme = crate::html::theme_of(&req);
-    HttpResponse::Ok().content_type("text/html; charset=utf-8").body(page(&live, theme.as_deref()))
+    HttpResponse::Ok().content_type("text/html; charset=utf-8").body(page(&live, theme.as_deref(), crate::guard::role(&req)))
 }
 
 /// `GET /api/live`: the same, as JSON.
@@ -375,8 +413,14 @@ pub fn read(sources: Sources, machine: &dyn Machine, memory: &mut Memory) -> Liv
         wickd: sources.wickd_kb.map(|kb| Reading::Bytes(kb.saturating_mul(1024)).text()),
     };
 
+    let shield = Shield {
+        blocked: known("names_blocked"),
+        turned_away: known("turned_away_today"),
+        checks_up: known("checks_up"),
+        checks_down: known("checks_down"),
+    };
     let waiting = Waiting { count: sources.waiting.len(), line: waiting_words(&sources.waiting) };
-    Live { at: clock_now(), every: sources.every, asks: 0, internet, house, devices: rows, more, router, waiting }
+    Live { at: clock_now(), every: sources.every, asks: 0, internet, house, devices: rows, more, router, shield, waiting }
 }
 
 /// The device rows of the Devices page's table, read as data: each cell's
@@ -415,6 +459,7 @@ fn device_rows(page: &Node<Action>) -> Vec<Row> {
                 signal,
                 // "7 min 24 s (444 s)": the words before the seconds.
                 joined: cell(row, joined).map(|j| j.split(" (").next().unwrap_or_default().to_string()),
+                actions: home_buttons(row),
             }
         })
         .collect()
@@ -544,14 +589,14 @@ fn or_dash(value: Option<&String>) -> String {
 /// The whole page, drawn from one tick. Every place the script writes
 /// into carries `data-live="<part>.<name>"`; the rows are rebuilt from the
 /// list. Without the script it is a snapshot and says so.
-pub fn page(live: &Live, theme: Option<&str>) -> String {
+pub fn page(live: &Live, theme: Option<&str>, role: Option<crate::roles::Role>) -> String {
     let script = format!("<script src=\"{}\" defer></script>", crate::assets::asset_url("/live.js"));
-    let mut out = crate::html::bare_page_start("Live", theme, &script, true);
+    let mut out = crate::html::bare_page_start("Dashboard", theme, &script, role);
     // `path` names a field of the JSON (`internet.uplink`), where the script writes.
     let cell = |path: &str, value: Option<&String>| format!("<dd data-live=\"{path}\">{}</dd>", or_dash(value));
     let _ = write!(
         out,
-        "<div class=\"frame simple\"><main id=\"main\" class=\"live\" data-every=\"{}\"><h1>Live</h1><p class=\"live-note\" id=\"live-note\" role=\"status\">A snapshot read at <span data-live=\"at\">{}</span>. Reload the page to read again.</p>",
+        "<div class=\"frame simple\"><main id=\"main\" class=\"live\" data-every=\"{}\"><h1>Dashboard</h1><p class=\"muted live-what\">One way in (the internet: a cable or public Wi-Fi), one way out (the home Wi-Fi), with a privacy guard and ad block between them.</p><p class=\"live-note\" id=\"live-note\" role=\"status\">A snapshot read at <span data-live=\"at\">{}</span>. Reload the page to read again.</p>",
         live.every,
         escape(&live.at)
     );
@@ -605,6 +650,17 @@ pub fn page(live: &Live, theme: Option<&str>) -> String {
         cell("router.temperature", r.temperature.as_ref()),
         cell("router.up", r.up.as_ref()),
         cell("router.wickd", r.wickd.as_ref()),
+    );
+
+    // Blocked and health.
+    let b = &live.shield;
+    let _ = write!(
+        out,
+        "<section class=\"card live-part\" aria-labelledby=\"live-shield\"><h2 id=\"live-shield\">Blocked and health</h2><dl class=\"live-pairs\"><div><dt>Names blocked</dt>{}</div><div><dt>Turned away today</dt>{}</div><div><dt>Health checks up</dt>{}</div><div><dt>Health checks down</dt>{}</div></dl><p class=\"muted\"><a href=\"/c/blocklist\">Blocklist</a> · <a href=\"/c/health-checks\">Health checks</a></p></section>",
+        cell("shield.blocked", b.blocked.as_ref()),
+        cell("shield.turned_away", b.turned_away.as_ref()),
+        cell("shield.checks_up", b.checks_up.as_ref()),
+        cell("shield.checks_down", b.checks_down.as_ref()),
     );
 
     // What waits for the owner: one line, linked.
@@ -760,7 +816,7 @@ mod tests {
         assert_eq!(phone.address.as_deref(), Some("10.77.0.203"));
         assert!(phone.joined.is_some() && !phone.cable);
         assert_eq!(live.house.down.as_deref(), Some("800.0 kbit/s"));
-        let html = page(&live, None);
+        let html = page(&live, None, Some(crate::roles::Role::Admin));
         let house = html.find("House down").unwrap_or(usize::MAX);
         let name = html.find("<span class=\"live-name\">pixel-9</span>").unwrap_or(0);
         assert!(house < name, "the house on top, then the rows: {html}");
@@ -889,7 +945,7 @@ mod tests {
         let said = Arc::new(Said::new(1 << 20));
         let started = Instant::now();
         let live = read(sources(&jobs, &said, Duration::from_secs(10), Duration::ZERO), &board, &mut Memory::default());
-        let html = page(&live, None);
+        let html = page(&live, None, Some(crate::roles::Role::Admin));
         let took = started.elapsed();
         let json = serde_json::to_string(&live).unwrap_or_default();
         eprintln!("live: {} bytes of JSON, {} of page, {took:?} to read and draw", json.len(), html.len());

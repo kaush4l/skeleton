@@ -2,7 +2,7 @@
 //!
 //! In plain words: the home network is a quiet street, and the uplink is the
 //! road from that street to the rest of the world. It can be a cable from the
-//! provider's box, or someone else's Wi-Fi (a hotel's, a phone's). Either way
+//! provider's box, or public Wi-Fi (a hotel's, a phone's). Either way
 //! the router needs an address on that road, the next router to hand its
 //! letters to, and someone to ask for names. Often all three are handed out
 //! automatically; sometimes you type them in. And in hotels a sign-in page
@@ -82,8 +82,8 @@ use crate::programs::{internet_check, ip, iw, nmcli};
 pub const ABOUT: wick_core::About = wick_core::About {
     id: "uplink",
     title: "Uplink",
-    expert: "WAN: DHCP client or fixed address, PPPoE (RFC 2516), provider VLAN (802.1Q), MAC clone, MTU, someone else's Wi-Fi, USB tethering; IPv6 SLAAC/DHCPv6 client; captive-portal check (RFC 8952, 8910, 8908)",
-    summary: "The router's own road to the internet: a cable (with a login, or a phone on USB), or someone else's Wi-Fi.",
+    expert: "WAN: DHCP client or fixed address, PPPoE (RFC 2516), provider VLAN (802.1Q), MAC clone, MTU, public Wi-Fi, USB tethering; IPv6 SLAAC/DHCPv6 client; captive-portal check (RFC 8952, 8910, 8908)",
+    summary: "The router's own road to the internet: a cable (with a login, or a phone on USB), or public Wi-Fi.",
     parameters: &[CHECK_SECONDS, JOIN_SECONDS],
     guide: include_str!("../../../../../docs/manual/uplink.md"),
     source: file!(),
@@ -103,7 +103,7 @@ pub const CHECK_SECONDS: Parameter = Parameter {
 pub const JOIN_SECONDS: Parameter = Parameter {
     key: "join_seconds",
     label: "Longest the uplink may take to come up",
-    help: "After a change, NetworkManager must have the uplink up (joined and with an address) within this time, or the change counts as failed and is undone. Keep it below wickd's own time limit for one command (20 s unless wickd.json says otherwise).",
+    help: "After a change, the uplink must be up (joined and with an address) within this time, or the change counts as failed and is undone. Keep it below wickd's own time limit for one command (20 s unless wickd.json says otherwise).",
     unit: "seconds",
     default: 15,
     min: 5,
@@ -138,7 +138,7 @@ pub const AUTOCONNECT: Allow = Allow::Program { program: "nmcli", args: &["conne
 pub const TAKE_DOWN: Allow = Allow::Program { program: "nmcli", args: &["connection", "down", "*"] };
 
 /// The stop of a way whose work is one profile that logs in or joins (PPPoE,
-/// someone else's Wi-Fi): the profile stays, with its password, but no
+/// public Wi-Fi): the profile stays, with its password, but no
 /// longer comes up by itself, and goes down now, so the new way's uplink
 /// carries the internet. Undo lets it come up by itself again and brings
 /// it up within the time limit. Nothing when the profile is not up.
@@ -383,7 +383,7 @@ impl Job for Uplink {
 
 /// The numbers the uplink measures now, from its look: is it connected,
 /// how many addresses it holds, does the internet answer, how long its
-/// address is lent, the signal of someone else's Wi-Fi, and how many other
+/// address is lent, the signal of public Wi-Fi, and how many other
 /// roads lead out. What a failed look would have said is not known,
 /// never zero (BD-05).
 fn metrics(seen: &Seen) -> Vec<Metric> {
@@ -689,7 +689,7 @@ fn page(s: &Settings, seen: &Seen) -> Node<Action> {
     let mut rows = vec![
         ("Connected", "link and address", if seen.connected { "yes".to_string() } else { "no".to_string() }),
         ("Through", "WAN interface", seen.interface.clone().map(|i| format!("{i} ({})", seen.medium)).unwrap_or_else(unknown)),
-        ("Profile", "NetworkManager connection", seen.profile.clone().unwrap_or_else(unknown)),
+        ("Profile", "connection profile", seen.profile.clone().unwrap_or_else(unknown)),
         ("Address", "IPv4 address", joined(&addresses)),
         ("Next router", "default gateway", seen.gateway.clone().unwrap_or_else(unknown)),
         ("Name servers", "DNS servers", joined(&seen.name_servers)),
@@ -798,7 +798,7 @@ fn port_card(seen: &Seen) -> Node<Action> {
     for (port, what) in &seen.phones {
         card.push(Node::row(vec![
             Node::badge("phone over USB", Status::Neutral),
-            Node::body(format!("{port} is {what}. NetworkManager gives it a cable profile of its own: the cable way drives it like any cable, and another way shows it as one more road to the internet.")),
+            Node::body(format!("{port} is {what}. It gets a cable profile of its own: the cable way drives it like any cable, and another way shows it as one more road to the internet.")),
         ]));
     }
     if seen.phones.is_empty() {
@@ -824,7 +824,7 @@ mod tests {
         let on_board = crate::simulated::test_board::on_the_board(concept());
         assert_eq!(on_board("uplink_connected"), Some(Reading::State { words: "connected".into(), good: Some(true) }));
         assert_eq!(on_board("uplink_addresses"), Some(Reading::Count(1)));
-        assert_eq!(on_board("uplink_signal"), Some(Reading::Dbm(-63)), "the board's uplink is someone else's Wi-Fi");
+        assert_eq!(on_board("uplink_signal"), Some(Reading::Dbm(-63)), "the board's uplink is public Wi-Fi");
         assert_eq!(on_board("uplink_rate"), Some(Reading::BitsPerSecond(270_000_000)), "the speed the radios agreed, not traffic");
         assert_eq!(on_board("lease_seconds"), Some(Reading::Seconds(3600)));
         assert!(matches!(on_board("internet"), Some(Reading::Unknown(why)) if why.contains("the check is off")));
