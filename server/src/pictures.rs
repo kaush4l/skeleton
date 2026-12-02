@@ -155,12 +155,41 @@ pub fn history_svg(history: &History, from: u64, until: u64, title: &str, better
         }
         _ => String::new(),
     };
-    format!(
-        "<figure class=\"history\">{svg}{scale}{}<figcaption><strong>{}</strong>: {}</figcaption></figure>",
-        axis(until - from),
-        escape(title),
-        escape(&words)
-    )
+    // Its figures as the number tiles every page draws, under its name
+    // (UX-43); the sentence stays the picture's spoken label, and is the
+    // caption itself while nothing was read.
+    let caption = match figures(&summary, better, show) {
+        Some(tiles) => format!("<figcaption><strong>{}</strong></figcaption>{tiles}", escape(title)),
+        None => format!("<figcaption><strong>{}</strong>: {}</figcaption>", escape(title), escape(&words)),
+    };
+    format!("<figure class=\"history\">{svg}{scale}{}{caption}</figure>", axis(until - from))
+}
+
+/// A history's figures as number tiles: the usual value, 1 in 20, 1 in
+/// 100, the worst, and how many were missed; none while nothing was read.
+fn figures(summary: &Summary, better: Better, show: &dyn Fn(u64) -> Reading) -> Option<String> {
+    if summary.read == 0 {
+        return None;
+    }
+    let tail = summary.tail(better);
+    let (worst, terms) = match better {
+        Better::Lower => ("Highest", ["p50", "p95", "p99", "max"]),
+        Better::Higher => ("Lowest", ["p50", "p5", "p1", "min"]),
+    };
+    let tile = |id: &str, plain: &str, term: &str, value: Option<u64>| {
+        let reading = value.map_or_else(|| Reading::Unknown("not read".into()), show);
+        wick_core::Metric::new(id, plain, term, reading)
+    };
+    let items = vec![
+        tile("usual", "Usually", terms[0], summary.p50),
+        tile("one-in-20", "1 in 20", terms[1], tail.one_in_20),
+        tile("one-in-100", "1 in 100", terms[2], tail.one_in_100),
+        tile("worst", worst, terms[3], tail.worst),
+        wick_core::Metric::new("missed", "Missed", "of all", Reading::Count(summary.missed as u64)),
+    ];
+    let mut out = String::new();
+    crate::html::draw(&wick_core::Node::Metrics { items }, &mut crate::html::Pen::new(""), &mut out);
+    Some(out)
 }
 
 /// The time marks under a picture of the last `seconds`: when it starts,
@@ -464,6 +493,25 @@ mod tests {
             tail_at(&html),
             Some("110.".into()),
             "the tail line sits at the low reading (-80 dBm: the scale's floor, 8 % above the edge), not the top"
+        );
+    }
+
+    #[test]
+    fn a_historys_figures_are_tiles_under_a_short_caption() {
+        // UX-43: the caption is the history's name; its figures are number
+        // tiles; the sentence stays the picture's spoken label.
+        let mut values = vec![Some(12); 98];
+        values.extend([Some(380), Some(900)]);
+        let html = history_svg(&history(&values), 0, 2_000, "internet, answer times", Better::Lower, &Reading::Milliseconds);
+        let caption = html.split("<figcaption>").nth(1).and_then(|c| c.split("</figcaption>").next()).unwrap_or_default();
+        assert!(caption.chars().count() <= 60, "{caption}");
+        assert!(html.contains("</figcaption><dl class=\"metrics\">"), "{html}");
+        assert!(html.contains("1 in 100") && html.contains("Missed"), "{html}");
+        assert!(html.contains("aria-label=\"internet, answer times: usually 12 ms"), "{html}");
+        let empty = history_svg(&history(&[None, None]), 0, 2_000, "internet, answer times", Better::Lower, &Reading::Milliseconds);
+        assert!(
+            empty.contains("<figcaption><strong>internet, answer times</strong>: 2 missed of 2: nothing could be read</figcaption>"),
+            "{empty}"
         );
     }
 

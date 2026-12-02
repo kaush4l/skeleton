@@ -32,7 +32,8 @@
 use std::fmt::Write as _;
 
 use actix_web::{web, HttpMessage, HttpRequest, HttpResponse};
-use wick_core::Answer;
+use wick_core::metric::Reading as Figure;
+use wick_core::{Answer, Metric, Node};
 use wick_router::jobs::usage::{self, link_counters};
 use wick_router::programs::ip;
 
@@ -133,21 +134,51 @@ pub fn page(speeds: &[(String, Vec<(f64, f64)>)], note: Option<&str>, pace: Opti
     for (name, points) in speeds {
         let (rx, tx) = points.last().copied().unwrap_or_default();
         let chart = if peak(points) > 0.0 {
-            format!("<span class=\"scale\" aria-hidden=\"true\">{}</span>{}", rate(peak(points)), svg(name, points))
+            format!("<span class=\"scale\" aria-hidden=\"true\">{}</span>{}{}", rate(peak(points)), svg(name, points), axis(pace))
         } else {
             "<p class=\"empty\">no traffic yet</p>".to_string()
         };
         let _ = write!(
             out,
-            "<section class=\"card\"><h2>{}</h2><p class=\"readings\">now <span class=\"received-text\">{} received</span>, <span class=\"sent-text\">{} sent</span>; peak {}</p><div class=\"chart\">{chart}</div></section>",
+            "<section class=\"card\"><h2>{}</h2>{}<div class=\"chart\">{chart}</div></section>",
             escape(name),
-            rate(rx),
-            rate(tx),
-            rate(peak(points)),
+            figures(rx, tx, peak(points))
         );
     }
     out.push_str("<p><a href=\"/c/usage\">Back to Usage</a></p></main></div></body></html>");
     out
+}
+
+/// A connection's figures as the number tiles every page draws, not a
+/// sentence (UX-43): received now, sent now, the window's highest.
+fn figures(received: f64, sent: f64, highest: f64) -> String {
+    let tile = |id: &str, plain: &str, term: &str, bits: f64| Metric::new(id, plain, term, Figure::BitsPerSecond(bits.max(0.0) as u64));
+    let items = vec![
+        tile("received", "Received now", "download", received),
+        tile("sent", "Sent now", "upload", sent),
+        tile("highest", "Highest", "peak in the window", highest),
+    ];
+    let mut out = String::new();
+    crate::html::draw(&Node::Metrics { items }, &mut crate::html::Pen::new(""), &mut out);
+    out
+}
+
+/// The time marks under a picture (UX-43, K-17): how long ago its left
+/// edge is (the readings kept, at the page's pace), its middle, and now.
+/// Paused, the page cannot say how far apart its readings are.
+fn axis(pace: Option<i64>) -> String {
+    let span = pace.map_or(0, |seconds| seconds.unsigned_abs() * (READINGS_KEPT.saturating_sub(1)) as u64);
+    let (first, middle) = if span > 0 { (ago(span), ago(span / 2)) } else { ("first reading".to_string(), String::new()) };
+    format!("<p class=\"axis\" aria-hidden=\"true\"><span>{first}</span><span>{middle}</span><span>now</span></p>")
+}
+
+/// A moment `seconds` before now: "3 min ago", "45 s ago".
+fn ago(seconds: u64) -> String {
+    if seconds >= 120 {
+        format!("{} min ago", (seconds + 30) / 60)
+    } else {
+        format!("{seconds} s ago")
+    }
 }
 
 /// The links that change the pace: a track of equal segments, each offered
@@ -237,6 +268,21 @@ mod tests {
         let html = page(&[], None, None, None);
         assert!(!html.contains("http-equiv=\"refresh\""));
         assert!(html.contains(">Read once more</a>") && html.contains("href=\"/graphs?every=5\""));
+    }
+
+    #[test]
+    fn a_live_graph_has_time_marks_and_its_figures_are_tiles() {
+        // UX-43, K-17: under the picture, how long ago its left edge is, its
+        // middle and now; the figures as number tiles, not a sentence.
+        let busy = page(&[("eth0".into(), vec![(1_000_000.0, 200_000.0), (3_000_000.0, 500_000.0)])], None, Some(3), None);
+        assert!(
+            busy.contains("<p class=\"axis\" aria-hidden=\"true\"><span>3 min ago</span><span>88 s ago</span><span>now</span></p>"),
+            "{busy}"
+        );
+        assert!(busy.contains("<dl class=\"metrics\">") && busy.contains("Received now") && busy.contains("Highest"), "{busy}");
+        assert!(!busy.contains("class=\"readings\""), "no sentence of figures");
+        let paused = page(&[("eth0".into(), vec![(1_000_000.0, 0.0)])], None, None, None);
+        assert!(paused.contains("<span>first reading</span><span></span><span>now</span>"), "{paused}");
     }
 
     #[test]

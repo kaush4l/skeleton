@@ -1677,6 +1677,10 @@ svg.graph .area-bottom { stop-color: var(--received); stop-opacity: 0 }
    across the bottom. */
 figure.history { margin: 4px 0 0; display: grid; grid-template-columns: minmax(44px, max-content) minmax(0, 1fr); gap: 4px 8px }
 figure.history > figcaption { grid-column: 1 / -1; margin-top: 4px }
+/* A history's figures: the tiles every page draws, compact under it (UX-43). */
+figure.history > dl.metrics { grid-column: 1 / -1; grid-template-columns: repeat(auto-fill, minmax(min(100%, 6.25rem), 1fr)); gap: 6px }
+figure.history > dl.metrics .metric { min-block-size: 0; padding: 8px 10px }
+figure.history > dl.metrics dd { font-size: var(--heading); margin-top: 2px }
 figure.history .scale { grid-column: 1; grid-row: 1; display: flex; flex-direction: column; justify-content: space-between; align-items: flex-end; margin: 0; white-space: nowrap }
 figure.history :is(.scale, svg text) { font-size: var(--caption); letter-spacing: var(--caption-tracking); font-variant-numeric: tabular-nums }
 figure.history .scale, svg.history .p50-name { color: var(--muted); fill: var(--muted) }
@@ -1697,6 +1701,8 @@ div.timeline { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0
 div.timeline ul.lanes { list-style: none; margin: 0; padding: 0 }
 div.timeline li { height: 18px; line-height: 18px; white-space: nowrap }
 :is(div.timeline, figure.history) p.axis { grid-column: 2; display: flex; justify-content: space-between; margin: 4px 0 0; font-variant-numeric: tabular-nums }
+/* The live graph's time marks under its picture (UX-43). */
+.chart p.axis { display: flex; justify-content: space-between; margin: 4px 0 0; font-size: var(--caption); letter-spacing: var(--caption-tracking); color: var(--muted); font-variant-numeric: tabular-nums }
 figure.history p.axis { grid-row: 2; margin: 0; font-size: var(--caption); letter-spacing: var(--caption-tracking); color: var(--muted) }
 svg.timeline .lane { fill: rgb(var(--text-rgb) / .03); stroke: var(--hairline) }
 svg.timeline .outage { fill: var(--problem) }
