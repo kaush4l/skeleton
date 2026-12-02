@@ -207,6 +207,8 @@ pub fn draw(n: &Node<Action>, pen: &mut Pen, out: &mut String) {
                 (TextRole::Body, true) => ("<p class=\"nowrap\">", "</p>"),
                 (TextRole::Muted, false) => ("<p class=\"muted\">", "</p>"),
                 (TextRole::Muted, true) => ("<p class=\"muted nowrap\">", "</p>"),
+                // Inline, so it is read with the words it stands beside.
+                (TextRole::Spoken, _) => ("<span class=\"spoken\">", "</span>"),
             };
             out.push_str(open);
             if pen.in_cell {
@@ -2746,6 +2748,19 @@ mod tests {
         assert!(rules_for("nav.tools a.more").contains("display: none"));
         assert!(minify(STYLE)
             .contains("@media (min-width: 1024px){nav.tools a.more{display: inline-flex}nav.menu.simple li.more{display: none}}"));
+    }
+
+    /// A word for a screen reader only stands beside what the eye reads,
+    /// inline and hidden from sight (the state view's "not counted").
+    #[test]
+    fn spoken_words_are_read_and_not_shown() {
+        let out = draw(&Node::row(vec![Node::muted("-"), Node::spoken("not counted")]));
+        assert!(
+            out.contains("<p class=\"muted nowrap\">-</p><span class=\"spoken\">not counted</span>")
+                || out.contains("<p class=\"muted\">-</p><span class=\"spoken\">not counted</span>"),
+            "{out}"
+        );
+        assert!(rules_for(".spoken").contains("clip-path: inset(50%)"));
     }
 
     /// UX-12: under reduced motion a fold and a list change in place: the

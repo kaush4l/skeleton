@@ -58,7 +58,17 @@ pub const SOURCE: &str = file!();
 /// Each shared card starts with an anchor (`page-ways`, `page-settings`,
 /// `page-reach`, `page-read`, `learn`), so the guide's contents can link to
 /// a chapter (`/c/<job>#section-learn`) and the row can link to each part.
-pub fn job_screen(about: &About, ways: &[WayStatus], page: Node<Action>, fields: Vec<Field>, answers: &Answers) -> Node<Action> {
+/// `state`: the rows of the state view this job reads and changes (the
+/// server makes them, `server/src/state/page.rs`), a reference fold of its
+/// own after its options; none, no fold.
+pub fn job_screen(
+    about: &About,
+    ways: &[WayStatus],
+    page: Node<Action>,
+    fields: Vec<Field>,
+    answers: &Answers,
+    state: Vec<Node<Action>>,
+) -> Node<Action> {
     let active = ways.iter().find(|w| w.active && w.missing.is_empty());
     let mut cards = Vec::new();
     let mut reference = Vec::new();
@@ -93,6 +103,11 @@ pub fn job_screen(about: &About, ways: &[WayStatus], page: Node<Action>, fields:
     }
     if !fields.is_empty() {
         reference.push(options_card(&fields, &[]));
+    }
+    if !state.is_empty() {
+        let mut card = vec![Node::anchor(STATE_ANCHOR), Node::heading("Its state: what it reads and changes")];
+        card.extend(state);
+        reference.push(Node::card(card));
     }
     if let Some(way) = active {
         reference.push(declaration(&way.about));
@@ -208,6 +223,9 @@ fn folded(node: Node<Action>) -> Node<Action> {
 
 /// The anchor of the settings form on a job's page.
 pub const SETTINGS_ANCHOR: &str = "page-settings";
+
+/// The anchor of a job's state fold on its page.
+pub const STATE_ANCHOR: &str = "page-state";
 
 /// The anchor of a job's guide chapter on its page: the guide's contents
 /// link to `/c/<job>#section-learn`.
@@ -1178,7 +1196,7 @@ mod tests {
                 offered: false,
             },
         ];
-        let shown = text(&job_screen(&ABOUT, &ways, Node::body("facts"), Vec::new(), &Answers::new()));
+        let shown = text(&job_screen(&ABOUT, &ways, Node::body("facts"), Vec::new(), &Answers::new(), Vec::new()));
         assert!(shown.contains("in use") && shown.contains("fast but fragile"));
         assert!(shown.contains("not installed here") && shown.contains("apt install hostapd"));
         assert!(shown.contains("systemctl restart *  (high impact: restarts a service)"), "the declaration shows each change's impact");
@@ -1204,14 +1222,14 @@ mod tests {
     fn with_no_way_available_the_page_says_so_instead_of_breaking() {
         let need = Need { thing: Thing::Program("iw"), why: "reads the radio", install: "apt install iw" };
         let ways = vec![WayStatus { about: WAY, missing: vec![need], active: true, hands_over: false, offered: false }];
-        let shown = text(&job_screen(&ABOUT, &ways, Node::body("facts"), Vec::new(), &Answers::new()));
+        let shown = text(&job_screen(&ABOUT, &ways, Node::body("facts"), Vec::new(), &Answers::new(), Vec::new()));
         assert!(shown.contains("needs something") && !shown.contains("facts"));
     }
 
     #[test]
     fn the_guide_is_on_the_page() {
         let about = About { guide: "# Wi-Fi\n\nA story.", ..ABOUT };
-        let shown = text(&job_screen(&about, &[], Node::body("facts"), Vec::new(), &Answers::new()));
+        let shown = text(&job_screen(&about, &[], Node::body("facts"), Vec::new(), &Answers::new(), Vec::new()));
         assert!(shown.contains("A story."));
     }
 
@@ -1400,7 +1418,7 @@ mod tests {
         let ways = vec![WayStatus { about: WAY, missing: vec![], active: true, hands_over: false, offered: false }];
         let facts = Node::card(vec![Node::anchor("status"), Node::heading("Now")]);
         let fields = vec![Field::new("name", "Name", "n", "", FieldKind::Text { max_len: 8 }, "x")];
-        let screen = job_screen(&about, &ways, facts, fields, &Answers::new());
+        let screen = job_screen(&about, &ways, facts, fields, &Answers::new(), Vec::new());
         let anchors = screen.anchors();
         for id in ["page-ways", "status", SETTINGS_ANCHOR, "page-reach", "page-read", GUIDE_ANCHOR] {
             assert!(anchors.contains(&id), "{id} missing: {anchors:?}");
@@ -1501,6 +1519,22 @@ mod tests {
     /// is a shut fold named by its heading, and still listed under "On this
     /// page".
     #[test]
+    fn a_jobs_state_is_a_reference_fold_after_its_options() {
+        let ways = vec![WayStatus { about: WAY, missing: vec![], active: true, hands_over: false, offered: false }];
+        let facts = Node::column(vec![Node::card(vec![Node::anchor("status"), Node::heading("Now"), Node::body("up")])]);
+        let fields = vec![Field::new("name", "Name", "n", "", FieldKind::Text { max_len: 8 }, "x")];
+        let state = vec![Node::link("Address leases", Action::to_section("leases"))];
+        let screen = job_screen(&ABOUT, &ways, facts.clone(), fields.clone(), &Answers::new(), state);
+        let folds = parts(&screen);
+        let at = folds.iter().position(|p| p == "fold: Its state: what it reads and changes");
+        let options = folds.iter().position(|p| p == "fold: Every option");
+        assert!(at.is_some() && options < at, "{folds:?}");
+        assert!(screen.anchors().contains(&STATE_ANCHOR));
+        let none = parts(&job_screen(&ABOUT, &ways, facts, fields, &Answers::new(), Vec::new()));
+        assert!(!none.iter().any(|p| p.contains("Its state")), "no rows, no fold");
+    }
+
+    #[test]
     fn change_settings_in_the_row_lands_on_the_forms_first_control() {
         let ways = vec![WayStatus { about: WAY, missing: vec![], active: true, hands_over: false, offered: false }];
         let facts = Node::column(vec![Node::card(vec![Node::anchor("status"), Node::heading("Now"), Node::body("up")])]);
@@ -1508,7 +1542,7 @@ mod tests {
             Field::new("deep", "Deep", "d", "", FieldKind::Text { max_len: 8 }, "x").advanced(),
             Field::new("name", "Name", "n", "", FieldKind::Text { max_len: 8 }, "x"),
         ];
-        let screen = job_screen(&ABOUT, &ways, facts, fields, &Answers::new());
+        let screen = job_screen(&ABOUT, &ways, facts, fields, &Answers::new(), Vec::new());
         let Node::Column { children, .. } = &screen else { panic!("a column") };
         let Some(Node::Row { children: links, .. }) = children.get(1) else { panic!("the row of parts second") };
         assert!(links.iter().any(|l| matches!(l, Node::Link { label, to: Action::ToSection { section } } if label == "Change settings" && section == "f-name")), "{links:?}");
@@ -1527,7 +1561,7 @@ mod tests {
             metrics_card(vec![Metric::new("devices", "Devices", "hosts", crate::metric::Reading::Count(2))]),
         ]);
         let fields = vec![Field::new("name", "Name", "n", "", FieldKind::Text { max_len: 8 }, "x")];
-        let screen = job_screen(&about, &ways, facts, fields, &Answers::new());
+        let screen = job_screen(&about, &ways, facts, fields, &Answers::new(), Vec::new());
         assert_eq!(
             parts(&screen),
             [
@@ -1555,7 +1589,7 @@ mod tests {
         let fields = vec![Field::new("name", "Name", "SSID", "", FieldKind::Text { max_len: 32 }, "Home")];
         let ways = vec![WayStatus { about: WAY, missing: vec![], active: true, hands_over: false, offered: false }];
         let metrics = metrics_card(vec![Metric::new("devices", "Devices", "hosts", crate::metric::Reading::Count(2))]);
-        let screen = job_screen(&ABOUT, &ways, metrics, fields, &Answers::new());
+        let screen = job_screen(&ABOUT, &ways, metrics, fields, &Answers::new(), Vec::new());
         assert!(screen.anchors().contains(&OPTIONS_ANCHOR) && screen.anchors().contains(&METRICS_ANCHOR));
         let sections: Vec<&str> = screen.sections().into_iter().map(|(id, _)| id).collect();
         assert!(sections.contains(&OPTIONS_ANCHOR) && sections.contains(&METRICS_ANCHOR), "{sections:?}");

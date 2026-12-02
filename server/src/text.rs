@@ -90,7 +90,7 @@ fn walk(n: &Node<Action>, lines: &mut Vec<String>) {
         Node::Text { text, role } => match role {
             TextRole::Title => lines.push(format!("# {}", clean(text))),
             TextRole::Heading => lines.push(format!("## {}", clean(text))),
-            TextRole::Body | TextRole::Muted => lines.push(clean(text)),
+            TextRole::Body | TextRole::Muted | TextRole::Spoken => lines.push(clean(text)),
         },
         Node::Code { text } => lines.extend(text.lines().take(MOST_CODE_LINES).map(|l| format!("    {}", clean(l)))),
         Node::Table { columns, rows } => {

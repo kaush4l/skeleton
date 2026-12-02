@@ -788,7 +788,7 @@ impl Lifecycle {
                 Some(extra) => Node::column(vec![concept.page(), extra]),
                 None => concept.page(),
             };
-            return Some(job_screen(&concept.about(), &concept.ways(), page, concept.fields(), &answers));
+            return Some(job_screen(&concept.about(), &concept.ways(), page, concept.fields(), &answers, Vec::new()));
         }
         let planned = registry::PLANNED.iter().find(|a| a.id == id)?;
         Some(not_built_screen(planned, &elsewhere(&self.layouts, id)))
