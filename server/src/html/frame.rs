@@ -16,6 +16,8 @@ pub struct Frame<'a> {
     pub mode: Mode,
     pub csrf: &'a str,
     pub logged_in: bool,
+    /// The login's role: which views the top nav shows (`views.rs`).
+    pub role: Option<crate::roles::Role>,
     /// "auto", "light" or "dark".
     pub theme: &'a str,
     /// Glass, or solid layers: the visitor's choice in Layout and theme
@@ -142,9 +144,10 @@ pub fn theme_of(req: &actix_web::HttpRequest) -> Option<String> {
 /// bring back, the live graphs): the same head as a framed page, in the
 /// visitor's theme and wick's own look, then `<body>`. `extra_head` is
 /// written into the head as it is (our own markup, never a visitor's).
-/// `bar`: an owner's page (not the login or a refusal) gets the bar's
-/// brand and tools, so it says where it is and has a way round (UX-46).
-pub fn bare_page_start(title: &str, theme: Option<&str>, extra_head: &str, bar: bool) -> String {
+/// `bar`: a login's page (not the login or a refusal) gets the bar's
+/// brand and the views its role may see, so it says where it is and has a
+/// way round (UX-46).
+pub fn bare_page_start(title: &str, theme: Option<&str>, extra_head: &str, bar: Option<crate::roles::Role>) -> String {
     let theme = match theme {
         Some(chosen @ ("light" | "dark")) => format!(" data-theme=\"{chosen}\""),
         _ => String::new(),
@@ -154,12 +157,12 @@ pub fn bare_page_start(title: &str, theme: Option<&str>, extra_head: &str, bar: 
         escape(title),
         crate::assets::asset_url("/style.css")
     );
-    if bar {
-        out.push_str("<a class=\"skip\" href=\"#main\">Skip to the page</a><header class=\"top bare\"><a class=\"brand\" href=\"/\"><span class=\"mark\" aria-hidden=\"true\"></span><span class=\"name\">wick-router</span></a><nav class=\"tools\" aria-label=\"Tools\">");
-        for (index, (path, label, sign)) in TOOLS.iter().enumerate() {
-            // As in the frame: past a phone's tabs, shown from 1024 px.
-            let more = if index >= TABS_ON_A_PHONE { " more" } else { "" };
-            out.push_str(&format!("<a href=\"{path}\" class=\"sign-{sign}{more}\"><span>{label}</span></a>"));
+    if let Some(role) = bar {
+        out.push_str(&format!("<a class=\"skip\" href=\"#main\">Skip to the page</a><header class=\"top bare\"><a class=\"brand\" href=\"{}\"><span class=\"mark\" aria-hidden=\"true\"></span><span class=\"name\">wick-router</span></a><nav class=\"tools\" aria-label=\"Views\">", crate::roles::home_of(Some(role))));
+        let here = path_of_title(title);
+        for view in crate::roles::shown_to(Some(role)) {
+            let current = if here == Some(view) { " aria-current=\"page\"" } else { "" };
+            out.push_str(&format!("<a href=\"{}\" class=\"sign-{}\"{current}><span>{}</span></a>", view.path(), view.sign(), view.label()));
         }
         out.push_str("</nav></header>");
     }
@@ -174,28 +177,26 @@ pub(super) fn shape_class(shape: Shape) -> &'static str {
     }
 }
 
-/// The tools in the bar: where each goes, its words, and the sign a phone's
-/// tab bar draws over them (`sign-<name>` in the stylesheet). A word fits a
-/// phone's tab whole, so at most nine letters: "Lifecycle" opens the page
-/// titled "How a change happens" (K-73).
-pub(super) const TOOLS: [(&str, &str, &str); 6] = [
-    ("/live", "Live", "live"),
-    ("/", "Status", "status"),
-    ("/guide", "Guide", "guide"),
-    ("/concepts", "Concepts", "concepts"),
-    ("/lifecycle", "Lifecycle", "lifecycle"),
-    ("/state", "State", "state"),
-];
+/// Which view a page drawn without the frame belongs to, by its title:
+/// only the Dashboard is such a page among the views.
+fn path_of_title(title: &str) -> Option<crate::roles::View> {
+    (title == "Dashboard").then_some(crate::roles::View::Dashboard)
+}
 
-/// How many tools a phone's tab bar holds beside Menu: five tabs fit 360
-/// px whole, six do not. The tools after these are in Simple's menu below
-/// 1024 px and in the bar from 1024, where the menu is a rail.
-const TABS_ON_A_PHONE: usize = 4;
+/// Does this login get the menu of settings? Only an admin's: every item
+/// in it is a job's settings.
+fn admin_menu(frame: &Frame) -> bool {
+    frame.logged_in && frame.role == Some(crate::roles::Role::Admin)
+}
 
-/// Is this page the tool at `path`, or one of its own pages (`/state/dhcp`)?
-pub(super) fn on_tool(page: &str, path: &str) -> bool {
-    let page = page.split(['?', '#']).next().unwrap_or(page);
-    page == path || (path != "/" && page.starts_with(path) && page[path.len()..].starts_with('/'))
+/// Is this page in the menu of settings rather than a view's own page (a
+/// job's page, a plan, an old menu item)? Then the Menu tab is current.
+fn settings_menu(frame: &Frame) -> bool {
+    let path = frame.path.split(['?', '#']).next().unwrap_or(frame.path);
+    admin_menu(frame)
+        && frame.layout.frame == Shape::Simple
+        && crate::roles::View::ALL.iter().all(|v| v.path() != path)
+        && crate::roles::view_of(path) == crate::roles::View::Admin
 }
 
 /// The top bar: the name, the mode the machine is in, the tools, and (when
@@ -215,7 +216,8 @@ fn header(title: &str, frame: &Frame, out: &mut String) {
     // scrolled away (style.css), so every screen says where it is. A tap on
     // it goes back to the top. Screen readers have the h1; keyboards skip it.
     out.push_str(&format!(
-        "<header class=\"top\"><a class=\"brand\" href=\"/\"><span class=\"mark\" aria-hidden=\"true\"></span><span class=\"name\">wick-router</span></a><a class=\"page-title\" href=\"#main\" tabindex=\"-1\" aria-hidden=\"true\">{}</a>",
+        "<header class=\"top\"><a class=\"brand\" href=\"{}\"><span class=\"mark\" aria-hidden=\"true\"></span><span class=\"name\">wick-router</span></a><a class=\"page-title\" href=\"#main\" tabindex=\"-1\" aria-hidden=\"true\">{}</a>",
+        crate::roles::home_of(frame.role),
         escape(title)
     ));
     if let Some(glance) = &frame.glance {
@@ -232,18 +234,20 @@ fn header(title: &str, frame: &Frame, out: &mut String) {
         Mode::Apply => badge("warning", "Apply", "apply mode"),
     };
     let machine = if frame.machine == "simulated" { badge("warning", "Simulated", "simulated machine") } else { String::new() };
-    out.push_str(&format!("<div class=\"modes\">{mode}{machine}</div><nav class=\"tools\" aria-label=\"Tools\">"));
-    for (index, (path, label, sign)) in TOOLS.iter().enumerate() {
-        let current = if on_tool(frame.path, path) { " aria-current=\"page\"" } else { "" };
-        let more = if index >= TABS_ON_A_PHONE { " more" } else { "" };
-        out.push_str(&format!("<a href=\"{path}\" class=\"sign-{sign}{more}\"{current}><span>{label}</span></a>"));
+    // The one top nav: the views this login's role may see (`views.rs`),
+    // the one the page belongs to marked current.
+    out.push_str(&format!("<div class=\"modes\">{mode}{machine}</div><nav class=\"tools\" aria-label=\"Views\">"));
+    let here = crate::roles::view_of(frame.path);
+    for view in crate::roles::shown_to(frame.role) {
+        let current = if view == here && !settings_menu(frame) { " aria-current=\"page\"" } else { "" };
+        out.push_str(&format!("<a href=\"{}\" class=\"sign-{}\"{current}><span>{}</span></a>", view.path(), view.sign(), view.label()));
     }
-    // Simple's menu opens from a tab where it is not a rail beside the page
-    // (a popover: Escape and a tap outside close it, with no script). On a
-    // page no tool owns (a job's page) it is the current tab.
-    if frame.logged_in && frame.layout.frame == Shape::Simple {
-        let tabs = &TOOLS[..TABS_ON_A_PHONE];
-        let current = if tabs.iter().any(|(path, ..)| on_tool(frame.path, path)) { "" } else { " aria-current=\"true\"" };
+    // Simple's menu of settings opens from a tab where it is not a rail
+    // beside the page (a popover: Escape and a tap outside close it, with
+    // no script). It is the admin's: on a page of settings (a job's page)
+    // it is the current tab.
+    if admin_menu(frame) && frame.layout.frame == Shape::Simple {
+        let current = if settings_menu(frame) { " aria-current=\"true\"" } else { "" };
         out.push_str(&format!(
             "<button type=\"button\" class=\"menu-tab sign-menu\" popovertarget=\"menu\"{current}><span>Menu</span></button>"
         ));
@@ -287,17 +291,17 @@ fn header(title: &str, frame: &Frame, out: &mut String) {
 /// layout and theme picker inline, and the menu inside it when the skin
 /// wants it there.
 fn skin_header(frame: &Frame, mode: &str, machine: &str, out: &mut String) {
-    out.push_str("<header class=\"top\"><a class=\"brand\" href=\"/\">wick-router</a>");
+    out.push_str(&format!("<header class=\"top\"><a class=\"brand\" href=\"{}\">wick-router</a>", crate::roles::home_of(frame.role)));
     if let Some(glance) = &frame.glance {
         crate::look::draw_glance(glance, out);
     }
     if Skin::of(frame.layout).is_some_and(Skin::menu_on_top) {
         menu(frame, out);
     }
-    out.push_str(&format!("{mode}{machine}<nav class=\"tools\" aria-label=\"Tools\">"));
-    for (path, label, _) in TOOLS {
-        let current = if frame.path == path { " aria-current=\"page\"" } else { "" };
-        out.push_str(&format!("<a href=\"{path}\"{current}>{label}</a>"));
+    out.push_str(&format!("{mode}{machine}<nav class=\"tools\" aria-label=\"Views\">"));
+    for view in crate::roles::shown_to(frame.role) {
+        let current = if crate::roles::view_of(frame.path) == view { " aria-current=\"page\"" } else { "" };
+        out.push_str(&format!("<a href=\"{}\"{current}>{}</a>", view.path(), view.label()));
     }
     if frame.logged_in {
         out.push_str(&format!(
@@ -347,7 +351,7 @@ fn part_label(part: &Part) -> &str {
 }
 
 fn menu(frame: &Frame, out: &mut String) {
-    if !frame.logged_in {
+    if !admin_menu(frame) {
         return;
     }
     let layout = frame.layout;
@@ -415,13 +419,6 @@ fn menu(frame: &Frame, out: &mut String) {
                 out.push_str("</ul></details>");
             }
             out.push_str("<ul class=\"after\">");
-            // The tools a phone's tab bar has no room for (Simple's sheet).
-            if layout.frame == Shape::Simple {
-                for (path, label, _) in &TOOLS[TABS_ON_A_PHONE..] {
-                    let current = if on_tool(frame.path, path) { " class=\"more current\"" } else { " class=\"more\"" };
-                    out.push_str(&format!("<li{current}><a href=\"{path}\">{label}</a></li>"));
-                }
-            }
             not_here_link(frame, on_list, out);
             out.push_str("</ul></nav>");
         }

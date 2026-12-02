@@ -103,7 +103,7 @@ pub const MTU: Parameter = Parameter {
 pub const WAY: WayAbout = WayAbout {
     job: "uplink",
     id: "cable",
-    title: "Cable (NetworkManager Ethernet profile)",
+    title: "Cable",
     trade_off: "The steadiest road: a cable from the provider's box (or a phone shared over USB) into an Ethernet port, nothing to join and no password, with the port's hardware address, packet size and VLAN tag; it needs a cable, and each change brings the port up again (a few seconds without internet).",
     reads: &[
         nmcli::READ_LIST,

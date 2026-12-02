@@ -77,6 +77,7 @@ async fn show(req: HttpRequest, wick: web::Data<Wick>) -> HttpResponse {
         note.as_deref(),
         pace,
         theme.as_deref(),
+        crate::guard::role(&req),
     ))
 }
 
@@ -109,9 +110,15 @@ fn read_counters(wick: &Wick) -> Result<Reading, String> {
 
 /// The whole page: one picture per connection, busiest first. `pace` is
 /// how often it reloads itself, in seconds; `None` when paused.
-pub fn page(speeds: &[(String, Vec<(f64, f64)>)], note: Option<&str>, pace: Option<i64>, theme: Option<&str>) -> String {
+pub fn page(
+    speeds: &[(String, Vec<(f64, f64)>)],
+    note: Option<&str>,
+    pace: Option<i64>,
+    theme: Option<&str>,
+    role: Option<crate::roles::Role>,
+) -> String {
     let refresh = pace.map(|s| format!("<meta http-equiv=\"refresh\" content=\"{s}\">")).unwrap_or_default();
-    let mut out = crate::html::bare_page_start("Live speed", theme, &refresh, true);
+    let mut out = crate::html::bare_page_start("Live speed", theme, &refresh, role);
     // The title on the air, as on every other page; the cards under it.
     out.push_str("<div class=\"frame simple\"><main id=\"main\"><div class=\"column\"><h1>Live speed of each connection</h1></div><section class=\"card\">");
     match pace {
@@ -256,7 +263,7 @@ mod tests {
         let mut readings = crate::wick::speeds::Readings::default();
         readings.add(reading(0, 0, 0));
         readings.add(reading(3, 3_000_000, 300_000));
-        let html = page(&readings.speeds(), None, Some(10), None);
+        let html = page(&readings.speeds(), None, Some(10), None, None);
         assert!(html.contains("<meta http-equiv=\"refresh\" content=\"10\">"));
         assert!(html.contains("<svg") && html.contains("<polyline class=\"received\""));
         assert!(!html.contains("<script") && !html.contains("style=\""), "the content security policy allows neither");
@@ -265,7 +272,7 @@ mod tests {
 
     #[test]
     fn a_paused_page_does_not_reload_and_offers_to_read_once_more() {
-        let html = page(&[], None, None, None);
+        let html = page(&[], None, None, None, None);
         assert!(!html.contains("http-equiv=\"refresh\""));
         assert!(html.contains(">Read once more</a>") && html.contains("href=\"/graphs?every=5\""));
     }
@@ -274,14 +281,14 @@ mod tests {
     fn a_live_graph_has_time_marks_and_its_figures_are_tiles() {
         // UX-43, K-17: under the picture, how long ago its left edge is, its
         // middle and now; the figures as number tiles, not a sentence.
-        let busy = page(&[("eth0".into(), vec![(1_000_000.0, 200_000.0), (3_000_000.0, 500_000.0)])], None, Some(3), None);
+        let busy = page(&[("eth0".into(), vec![(1_000_000.0, 200_000.0), (3_000_000.0, 500_000.0)])], None, Some(3), None, None);
         assert!(
             busy.contains("<p class=\"axis\" aria-hidden=\"true\"><span>3 min ago</span><span>88 s ago</span><span>now</span></p>"),
             "{busy}"
         );
         assert!(busy.contains("<dl class=\"metrics\">") && busy.contains("Received now") && busy.contains("Highest"), "{busy}");
         assert!(!busy.contains("class=\"readings\""), "no sentence of figures");
-        let paused = page(&[("eth0".into(), vec![(1_000_000.0, 0.0)])], None, None, None);
+        let paused = page(&[("eth0".into(), vec![(1_000_000.0, 0.0)])], None, None, None, None);
         assert!(paused.contains("<span>first reading</span><span></span><span>now</span>"), "{paused}");
     }
 
@@ -290,14 +297,14 @@ mod tests {
         // UX-24: the page has the shape of every other page: its title
         // before any card; the pace a track of five equal segments with
         // its label outside; a picture with nothing to draw says so.
-        let html = page(&[], None, None, None);
+        let html = page(&[], None, None, None, None);
         let title = html.find("<h1>").unwrap_or(usize::MAX);
         assert!(title < html.find("<section class=\"card\">").unwrap_or(0), "{html}");
         assert!(html.contains("<span class=\"muted\">Reload every</span><nav aria-label=\"Reload pace\" class=\"pace\">"), "{html}");
         assert!(html.contains("aria-current=\"true\">Pause</a></nav>"), "{html}");
-        let quiet = page(&[("eth0".into(), vec![(0.0, 0.0), (0.0, 0.0)])], None, Some(10), None);
+        let quiet = page(&[("eth0".into(), vec![(0.0, 0.0), (0.0, 0.0)])], None, Some(10), None, None);
         assert!(quiet.contains("<p class=\"empty\">no traffic yet</p>") && !quiet.contains("class=\"scale\""), "{quiet}");
-        let first = page(&[("eth0".into(), Vec::new())], None, Some(10), None);
+        let first = page(&[("eth0".into(), Vec::new())], None, Some(10), None, None);
         assert!(
             first.contains("<h2>eth0</h2>") && first.contains("no traffic yet"),
             "a connection's card is drawn before its first reading: {first}"

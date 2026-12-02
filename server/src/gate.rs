@@ -185,7 +185,7 @@ mod tests {
     /// limit; the owner's import gets the importer's own limit, nobody else.
     #[test]
     fn only_the_owners_import_may_be_larger_than_the_request_limit() {
-        let owner = Visitor::Owner { session: "s".into(), csrf: "c".into() };
+        let owner = Visitor::Owner { session: "s".into(), csrf: "c".into(), role: crate::roles::Role::Admin };
         let agent = Visitor::Agent { token: "t".into(), scope: Scope::Apply };
         let most = 64 * 1024;
         assert_eq!(body_most_for(&owner, &Method::POST, IMPORT_PATH, most), IMPORT_MOST);

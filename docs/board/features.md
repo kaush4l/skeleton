@@ -60,7 +60,7 @@ The uplink (expert: WAN) is the router's own road to the internet.
 | 1.2 | A fixed address from the provider | static IP | **built** `uplink › kind` (`addressing`, `address`, `gateway`, `name_servers`) | T2 | | |
 | 1.3 | A line that asks for a user name and password | PPPoE | **built** `uplink › kind` (`pppoe_user`, `pppoe_password`, `pppoe_port`) | T1 | | needs the `ppp` package; never tried on a real line (O22) |
 | 1.4 | The provider's tag on the line | WAN VLAN (802.1Q) | **built** `uplink › vlan` (`vlan_id`) | T3 | | |
-| 1.5 | Use someone else's Wi-Fi as the internet (a hotel, a phone's hotspot) | client or station mode, WISP (OpenWrt: Travelmate) | **built** `uplink › wifi` (`wifi_network`, `wifi_password`) | T2 | | needs a second radio; the board is online this way today |
+| 1.5 | Use public Wi-Fi as the internet (a hotel, a phone's hotspot) | client or station mode, WISP (OpenWrt: Travelmate) | **built** `uplink › wifi` (`wifi_network`, `wifi_password`) | T2 | | needs a second radio; the board is online this way today |
 | 1.6 | See the Wi-Fi networks around and pick one | Site Survey › Join; Scan | **partly**: the name is typed; there is no list to pick from | T2 | F-1 | the architect's design: a request that looks for networks, then the list (R1) |
 | 1.7 | Be told when a sign-in page stands in the way | captive portal detection (RFC 8910, RFC 8908) | **built** `uplink › status` (`check_internet`) | T2 | | off until the owner turns it on; signing in by script is not planned (no scripts, P-01) |
 | 1.8 | A phone's internet over a USB cable | USB tethering (RNDIS, ipheth, NCM) | **built** `uplink › tether` | T2 | | no phone was ever recorded: tested with hand-written answers |

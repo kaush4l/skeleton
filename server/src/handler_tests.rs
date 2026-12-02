@@ -232,6 +232,59 @@ fn a_logged_in_owner_gets_job_pages_and_the_api() {
     let _ = std::fs::remove_dir_all(folder);
 }
 
+/// The four views: the admin's login sees and opens all four from one top
+/// nav; a household login only Home, a developer's the Dashboard and the
+/// Developer console; neither sends a settings form (`roles.rs`).
+#[test]
+fn each_role_sees_only_its_views() {
+    let (wick, folder) = wick("views");
+    let (cookie, _) = owner(&wick);
+    let household = wick.guard.start_session([127, 0, 0, 1].into()).unwrap_or_default();
+    wick.guard.give_role(&household, crate::roles::Role::Household);
+    let developer = wick.guard.start_session([127, 0, 0, 1].into()).unwrap_or_default();
+    wick.guard.give_role(&developer, crate::roles::Role::Developer);
+    run(async move {
+        let app = init_service(app(wick, REQUEST_LIMIT)).await;
+        let status = |path: &'static str, cookie: String| {
+            let request = get(path).insert_header(("cookie", cookie)).to_request();
+            let app = &app;
+            async move {
+                let answer = call_service(app, request).await;
+                (answer.status(), String::from_utf8_lossy(&read_body(answer).await).into_owned())
+            }
+        };
+        for path in ["/live", "/home", "/dev", "/admin", "/"] {
+            let (code, html) = status(path, cookie.clone()).await;
+            assert_eq!(code, StatusCode::OK, "{path}");
+            let nav = html.split("aria-label=\"Views\">").nth(1).and_then(|n| n.split("</nav>").next()).unwrap_or_default().to_string();
+            for view in ["/live", "/home", "/dev"] {
+                assert!(nav.contains(&format!("href=\"{view}\"")), "{path}: {nav}");
+            }
+            assert!(nav.contains("href=\"/\"") && nav.contains("Admin"), "{path}: {nav}");
+        }
+        let household = format!("{SESSION_COOKIE}={household}");
+        let (code, html) = status("/home", household.clone()).await;
+        assert_eq!(code, StatusCode::OK);
+        assert!(
+            html.contains("Is the internet OK?") && !html.contains("href=\"/dev\"") && !html.contains("popovertarget=\"menu\""),
+            "{html}"
+        );
+        for path in ["/live", "/dev", "/state", "/", "/c/blocklist", "/admin", "/api/jobs"] {
+            assert_eq!(status(path, household.clone()).await.0, StatusCode::FORBIDDEN, "household: {path}");
+        }
+        let developer = format!("{SESSION_COOKIE}={developer}");
+        for path in ["/live", "/dev", "/state", "/concepts"] {
+            assert_eq!(status(path, developer.clone()).await.0, StatusCode::OK, "developer: {path}");
+        }
+        for path in ["/home", "/", "/c/blocklist", "/admin"] {
+            assert_eq!(status(path, developer.clone()).await.0, StatusCode::FORBIDDEN, "developer: {path}");
+        }
+        let form = post("/c/blocklist").insert_header(("cookie", developer.as_str())).to_request();
+        assert_eq!(call_service(&app, form).await.status(), StatusCode::FORBIDDEN, "no settings form but an admin's");
+    });
+    let _ = std::fs::remove_dir_all(folder);
+}
+
 #[test]
 fn an_agent_gets_only_the_tools_its_scope_allows_and_never_the_owners_forms() {
     let (wick, folder) = wick("agent");

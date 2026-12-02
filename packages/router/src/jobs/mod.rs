@@ -5,7 +5,7 @@
 //! The links: how the router reaches the internet and the home.
 //!
 //! - [`uplink`]: the road to the internet (ways: a cable, a login on the
-//!   cable (PPPoE), someone else's Wi-Fi; they hand over).
+//!   cable (PPPoE), public Wi-Fi; they hand over).
 //! - [`home_network`]: the home bridge and its address (ways: NetworkManager
 //!   bridge in shared mode, or a plain routed bridge; they hand over).
 //! - [`wireless_network`]: the Wi-Fi (ways: hostapd, NetworkManager hotspot).

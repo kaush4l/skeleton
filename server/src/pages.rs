@@ -362,6 +362,7 @@ fn draw(wick: &Wick, asked: &Asked, title: &str, here: &Here, body: Node<Action>
         mode,
         csrf: visitor.csrf(),
         logged_in,
+        role: visitor.role(),
         theme: &theme,
         glass: asked.glass.as_deref() != Some("off"),
         banners,
@@ -1655,7 +1656,7 @@ async fn login_page(req: HttpRequest, wick: web::Data<Wick>) -> HttpResponse {
 
 fn login_form(wick: &Wick, theme: Option<&str>, problem: Option<&str>, note: Option<&str>, next: &str) -> HttpResponse {
     let Ok(token) = secrets::token() else { return HttpResponse::InternalServerError().body("wickd could not make a security token.") };
-    let mut body = crate::html::bare_page_start("Log in", theme, "", false);
+    let mut body = crate::html::bare_page_start("Log in", theme, "", None);
     body.push_str("<div class=\"frame simple login\"><main><section class=\"card\"><span class=\"mark\" aria-hidden=\"true\"></span><h1>wick-router</h1>");
     if !wick.guard.has_password() {
         body.push_str("<p>No admin password is set, so nobody can log in yet. On the router, run <code>wickd password</code>, then start wickd again.</p>");
@@ -1891,6 +1892,7 @@ mod tests {
                     mode: Mode::Observe,
                     csrf: "t",
                     logged_in: true,
+                    role: Some(crate::roles::Role::Admin),
                     theme: "auto",
                     glass: true,
                     banners: Vec::new(),
@@ -2277,6 +2279,7 @@ mod tests {
                     mode: Mode::Observe,
                     csrf: "t",
                     logged_in: true,
+                    role: Some(crate::roles::Role::Admin),
                     theme: "auto",
                     glass: true,
                     banners: vec![wick_core::screen::keep_banner(60, 90, "Gatekeeper", "gatekeeper")],
