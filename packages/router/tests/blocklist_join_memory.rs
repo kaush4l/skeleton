@@ -39,7 +39,7 @@ const UNIQUE: usize = 500_000;
 fn joining_half_a_million_names_stays_bounded() -> Result<(), String> {
     let files = Memory::default();
     let (a, b) = (list(0, 300_000), list(200_000, UNIQUE));
-    let source = |id: &str, text: &str| Source { id: id.into(), hash: fingerprint(text).1 };
+    let source = |id: &str, text: &str| Source { id: id.into(), hash: Some(fingerprint(text).1) };
     let recipe = Recipe {
         exact: Part { lists: vec![source("stevenblack", &a), source("phishing-army", &b)], most_names: 2_000_000, ..Part::default() },
         wildcard: Part::default(),

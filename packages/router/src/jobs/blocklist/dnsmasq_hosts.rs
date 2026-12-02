@@ -68,17 +68,22 @@
 //! What Apply does:
 //!
 //! - **fetch** (when a chosen list has no download yet, or the owner asked):
-//!   one step per list, `curl` with the list's fixed address, HTTPS only,
-//!   the size cap and the time limit from the parameters, into its download
-//!   file. Low impact: nothing reads that file yet. Undo removes it. The
-//!   list in use stays as it was (last known good); the next plan reads the
-//!   download, checks every line, and only then uses it.
-//! - **use** (when every chosen list is downloaded): write the recipe and
-//!   run `wickd blocklist-build exact`, which writes the blocklist files
-//!   from the lists and your own names, the allow list and the router's
-//!   needs taken out (low impact: dnsmasq re-reads them, nobody drops, and
-//!   nothing the router needs can be in them). With no list and no name,
-//!   the files are removed.
+//!   the first step, one `curl` per list (shown under Advanced), with the
+//!   list's fixed address, HTTPS only, the size cap and the time limit
+//!   from the parameters, into its download file. Low impact, and never
+//!   undone: a download is only a cache the build reads, so Keep or undo
+//!   leaves it. A download that fails is skipped (the journal says why)
+//!   and the rest go on.
+//! - **use**, in the same plan: write the recipe and run `wickd
+//!   blocklist-build exact`, which reads every chosen download (one
+//!   fetched by this plan without a fingerprint, so a failed one is
+//!   skipped; when none of the chosen lists is there it fails, and the
+//!   plan is undone: nothing changes), joins them, and writes the
+//!   blocklist files from the lists and your own names, the allow list
+//!   and the router's needs taken out (low impact: dnsmasq re-reads its
+//!   hosts folder by itself, nobody drops, and nothing the router needs
+//!   can be in them). Its undo puts the files back as they were. With no
+//!   list and no name, the files are removed.
 //! - the first time only, wick's shared folders are turned on: one
 //!   high-impact step that restarts the home network
 //!   ([`crate::programs::dnsmasq::turn_on_folders`]).
@@ -266,14 +271,14 @@ pub const WAY: WayAbout = WayAbout {
         Allow::File { path: EXEMPT_TABLE.file },
     ],
     changes: &[
-        fetch!(STEVENBLACK, "downloads StevenBlack's list into a file nothing reads yet"),
-        fetch!(OISD_SMALL, "downloads OISD's small list into a file nothing reads yet"),
-        fetch!(HAGEZI_LIGHT, "downloads Hagezi's Light list into a file nothing reads yet"),
-        fetch!(PHISHING_ARMY, "downloads Phishing Army's list into a file nothing reads yet"),
-        fetch!(HAGEZI_FAKE, "downloads Hagezi's Fake list into a file nothing reads yet"),
-        fetch!(OISD_NSFW_SMALL, "downloads OISD's NSFW small list into a file nothing reads yet"),
-        fetch!(HAGEZI_GAMBLING_MINI, "downloads Hagezi's Gambling mini list into a file nothing reads yet"),
-        fetch!(HAGEZI_DOH, "downloads Hagezi's list of encrypted DNS servers into a file nothing reads yet"),
+        fetch!(STEVENBLACK, "downloads StevenBlack's list into the downloads folder, a cache only the build reads"),
+        fetch!(OISD_SMALL, "downloads OISD's small list into the downloads folder, a cache only the build reads"),
+        fetch!(HAGEZI_LIGHT, "downloads Hagezi's Light list into the downloads folder, a cache only the build reads"),
+        fetch!(PHISHING_ARMY, "downloads Phishing Army's list into the downloads folder, a cache only the build reads"),
+        fetch!(HAGEZI_FAKE, "downloads Hagezi's Fake list into the downloads folder, a cache only the build reads"),
+        fetch!(OISD_NSFW_SMALL, "downloads OISD's NSFW small list into the downloads folder, a cache only the build reads"),
+        fetch!(HAGEZI_GAMBLING_MINI, "downloads Hagezi's Gambling mini list into the downloads folder, a cache only the build reads"),
+        fetch!(HAGEZI_DOH, "downloads Hagezi's list of encrypted DNS servers into the downloads folder, a cache only the build reads"),
         // A list of the owner's own, by its address (round-4 F-31): checked
         // as an HTTPS address of a name on the internet before it gets here,
         // and only the owner may add one (an advanced field).
@@ -300,11 +305,11 @@ pub const WAY: WayAbout = WayAbout {
                     "?",
                 ],
             },
-            "downloads a list you added by its address into a file nothing reads yet",
+            "downloads a list you added by its address into the downloads folder, a cache only the build reads",
         ),
         Change::low(
             Allow::File { path: "/var/lib/wick-blocklist/*.download" },
-            "removes a download nothing uses (when a fetch is undone, or its list was turned off)",
+            "removes a download nothing uses (its list was turned off)",
         ),
         // Only ever removed by a plan (the build writes them): every name
         // they held answers again, so an agent's removal waits (SEC-10).
@@ -625,43 +630,16 @@ impl Way<Blocklist> for DnsmasqHosts {
 
     fn plan(&self, old: &Settings, new: &Settings, _own: &Own, seen: &Seen, facts: &Facts) -> Plan {
         let mut steps: Vec<Step> = tailscale_step(new, seen, facts).into_iter().collect();
-        if new.fetch_now || waiting(new, seen) {
-            for list in CATALOGUE.iter().filter(|l| new.chose(l) && (new.fetch_now || seen.fetched(l.id).is_none())) {
-                let args = fetch_args(new, list.download, list.url);
-                steps.push(
-                    Step::new(format!("Download {} (nothing is blocked yet: blocking starts with the next check and Apply)", list.title))
-                        .run(Command::program_with("curl", args))
-                        .undo(Command::remove_file(list.download))
-                        .notice(format!(
-                            "The router downloads the list from {}; that site learns the router's internet address.",
-                            list.host
-                        )),
-                );
-            }
-            // Only from the address checked at the last look (SEC-15): a
-            // list added just now is looked up first, so its fetch waits.
-            let pinned = |l: &OwnList| own_site(facts, l).ok();
-            for (list, pin) in
-                new.own_lists.iter().filter(|l| new.fetch_now || seen.fetched(&l.id()).is_none()).filter_map(|l| Some((l, pinned(l)?)))
-            {
-                let download = list.download();
-                let mut args = fetch_args(new, &download, list.url());
-                args.splice(args.len() - 3..args.len() - 3, ["--resolve".to_string(), pin]);
-                steps.push(
-                    Step::new(format!("Download your list {} (nothing is blocked yet: blocking starts with the next check and Apply)", list.url()))
-                        .run(Command::program_with("curl", args))
-                        .undo(Command::remove_file(&download))
-                        .notice(format!(
-                            "The router downloads the list from {}; that site learns the router's internet address, and wick reads only the names in it.",
-                            list.host()
-                        )),
-                );
-            }
-            steps.extend(forget_unchosen(old, new, seen));
-            steps.extend(exempt_steps(new, seen, facts));
-            return Plan::new(steps);
-        }
-        let recipe = recipe(new, seen, facts);
+        // One Apply does it all (the owner's bug: two rounds, and the
+        // downloads undone with the first one's keep window): the lists
+        // still to fetch are downloaded first, in the same plan, and the
+        // build steps below read them. A download that fails is skipped
+        // and the rest go on; the build skips its list, and when no list
+        // is there at all it fails, so nothing is changed.
+        let fresh = fetch_step(new, seen, facts);
+        let fresh_ids = fresh.as_ref().map(|(_, ids)| ids.clone()).unwrap_or_default();
+        steps.extend(fresh.map(|(step, _)| step));
+        let recipe = recipe(new, seen, facts, &fresh_ids);
         let recipe_text = serde_json::to_string_pretty(&recipe).unwrap_or_default();
         let built = &facts.summary;
         let exact_stamp = Some(build::stamp(&recipe.exact));
@@ -750,19 +728,24 @@ fn own_site(facts: &Facts, list: &OwnList) -> Result<String, String> {
 
 /// What the build is asked for: the chosen downloads with the fingerprints
 /// this look saw, your own names, and the router's needs.
-fn recipe(s: &Settings, seen: &Seen, facts: &Facts) -> Recipe {
+fn recipe(s: &Settings, seen: &Seen, facts: &Facts, fresh: &[String]) -> Recipe {
     // Your own lists' sites stay reachable, so they can be fetched again.
     let mut needed = needed_names(&facts.dot_names);
     needed.extend(s.own_lists.iter().map(|l| l.host().to_string()));
     let allow: Vec<String> = s.allow.iter().map(|n| n.as_str().to_string()).collect();
     let most_names = u64::try_from(s.tuning.get(&MOST_NAMES)).unwrap_or(0);
-    let sources = |matches: Matches| -> Vec<Source> {
-        s.chosen()
-            .filter(|l| l.matches == matches)
-            .filter_map(|l| seen.fetched(l.id).map(|f| Source { id: l.id.to_string(), hash: f.hash }))
-            .collect()
+    // A list this plan downloads has no fingerprint yet: the build reads
+    // what the download left (`None`).
+    let source = |id: String| -> Option<Source> {
+        if fresh.contains(&id) {
+            return Some(Source { id, hash: None });
+        }
+        seen.fetched(&id).map(|f| Source { hash: Some(f.hash), id })
     };
-    let own = s.own_lists.iter().filter_map(|l| seen.fetched(&l.id()).map(|f| Source { id: l.id(), hash: f.hash }));
+    let sources = |matches: Matches| -> Vec<Source> {
+        s.chosen().filter(|l| l.matches == matches).filter_map(|l| source(l.id.to_string())).collect()
+    };
+    let own = s.own_lists.iter().filter_map(|l| source(l.id()));
     Recipe {
         exact: Part {
             lists: sources(Matches::Exactly).into_iter().chain(own).collect(),
@@ -792,7 +775,7 @@ fn part_counts(ids: Vec<String>, joined: Option<&build::JoinedLists>, seen: &See
     let mut counts = match joined {
         Some(j) if same => j.counts,
         _ => {
-            let sum = wanted.iter().filter_map(|id| seen.fetched(id)).map(|f| f.count).sum();
+            let sum = wanted.iter().map(|id| expected_names(id, seen)).sum();
             build::Counts { from_lists: sum, unique: sum, ..build::Counts::default() }
         }
     };
@@ -814,9 +797,19 @@ fn exact_says(recipe: &Recipe, s: &Settings, seen: &Seen) -> String {
     )
 }
 
-/// The chosen ids of one kind that were downloaded.
-fn fetched_ids(s: &Settings, seen: &Seen, matches: Matches) -> Vec<String> {
-    s.chosen().filter(|l| l.matches == matches && seen.fetched(l.id).is_some()).map(|l| l.id.to_string()).collect()
+/// How many names a list holds: its download's count, or, before it is
+/// downloaded, the catalogue's typical count (your own list: not known).
+fn expected_names(id: &str, seen: &Seen) -> usize {
+    match seen.fetched(id) {
+        Some(f) => f.count,
+        None => CATALOGUE.iter().find(|l| l.id == id).map_or(0, |l| l.typical_names as usize),
+    }
+}
+
+/// The chosen ids of one kind: every one is downloaded, or downloaded by
+/// the plan before its build.
+fn fetched_ids(s: &Settings, _seen: &Seen, matches: Matches) -> Vec<String> {
+    s.chosen().filter(|l| l.matches == matches).map(|l| l.id.to_string()).collect()
 }
 
 /// The most exact names the build could write: the chosen hosts and plain
@@ -824,13 +817,79 @@ fn fetched_ids(s: &Settings, seen: &Seen, matches: Matches) -> Vec<String> {
 /// be allowed or needed).
 fn exact_counts(s: &Settings, seen: &Seen) -> build::Counts {
     let mut ids = fetched_ids(s, seen, Matches::Exactly);
-    ids.extend(s.own_lists.iter().map(OwnList::id).filter(|id| seen.fetched(id).is_some()));
+    ids.extend(s.own_lists.iter().map(OwnList::id));
     part_counts(ids, seen.joined_exact.as_ref(), seen, s.block.len())
 }
 
 /// The most wildcard names the build could write, joined.
 fn wildcard_counts(s: &Settings, seen: &Seen) -> build::Counts {
     part_counts(fetched_ids(s, seen, Matches::AndBelow), seen.joined_wildcard.as_ref(), seen, 0)
+}
+
+/// The downloads this plan makes, as its first step, and the ids it
+/// downloads: the chosen lists not downloaded yet (or all of them, when
+/// the owner asked to fetch again). The step says in one sentence what
+/// will be blocked; its `curl` lines are under Advanced. Each may fail
+/// without failing the plan (the build skips that list), and none is
+/// undone: a download is only a cache, nothing reads it but the build,
+/// and Keep or undo leaves it for the next plan.
+fn fetch_step(new: &Settings, seen: &Seen, facts: &Facts) -> Option<(Step, Vec<String>)> {
+    let mut commands: Vec<Command> = Vec::new();
+    let mut ids: Vec<String> = Vec::new();
+    let mut sites: Vec<String> = Vec::new();
+    for list in CATALOGUE.iter().filter(|l| new.chose(l) && (new.fetch_now || seen.fetched(l.id).is_none())) {
+        commands.push(Command::program_with("curl", fetch_args(new, list.download, list.url)));
+        ids.push(list.id.to_string());
+        sites.push(list.host.to_string());
+    }
+    // Only from the address checked at the last look (SEC-15): a list
+    // added just now is looked up first, so its fetch waits.
+    let pinned = |l: &OwnList| own_site(facts, l).ok();
+    for (list, pin) in
+        new.own_lists.iter().filter(|l| new.fetch_now || seen.fetched(&l.id()).is_none()).filter_map(|l| Some((l, pinned(l)?)))
+    {
+        let download = list.download();
+        let mut args = fetch_args(new, &download, list.url());
+        args.splice(args.len() - 3..args.len() - 3, ["--resolve".to_string(), pin]);
+        commands.push(Command::program_with("curl", args));
+        ids.push(list.id());
+        sites.push(list.host().to_string());
+    }
+    if commands.is_empty() {
+        return None;
+    }
+    let mut step = Step::new(blocks_sentence(new, seen)).advanced().notice(format!(
+        "The router downloads {} from {}; each site learns the router's internet address. A list that cannot be downloaded is skipped (the journal says why) and the rest are used; if none can be, nothing is changed.",
+        if commands.len() == 1 { "the list" } else { "the lists" },
+        sites.join(", ")
+    ));
+    for command in commands {
+        step = step.run_or_skip(command);
+    }
+    Some((step, ids))
+}
+
+/// What one Apply will block, in one sentence: the chosen lists, about
+/// how many names (before joining, from each list's last download or the
+/// catalogue's typical count), and how dnsmasq takes them up.
+fn blocks_sentence(new: &Settings, seen: &Seen) -> String {
+    let mut lists: Vec<String> = new.chosen().map(|l| l.title.to_string()).collect();
+    let own = new.own_lists.len();
+    if own > 0 {
+        lists.push(format!("{own} list{} of your own", if own == 1 { "" } else { "s" }));
+    }
+    let names: usize = new.chosen().map(|l| expected_names(l.id, seen)).sum::<usize>()
+        + new.own_lists.iter().map(|l| expected_names(&l.id(), seen)).sum::<usize>();
+    let about = if names > 0 { format!(", about {names} names before joining") } else { String::new() };
+    let wide = if new.chosen().any(|l| l.matches == Matches::AndBelow) {
+        " (names blocked with everything under them are read when the home network restarts, a step below)"
+    } else {
+        ""
+    };
+    format!(
+        "Block the names on {}{about}: download the lists, join them without repeats into the hosts file the home network's dnsmasq reads, and dnsmasq takes them up by itself, nobody drops{wide}",
+        lists.join(", ")
+    )
 }
 
 /// The downloads of lists that are no longer chosen, removed, so wickd
@@ -1473,19 +1532,22 @@ mod tests {
     }
 
     #[test]
-    fn choosing_a_list_first_fetches_it_with_fixed_options_at_low_impact() {
+    fn choosing_a_list_fetches_and_builds_it_in_one_plan_at_low_impact() {
         let proposal = propose(&adopted(this_job()), &[("list_stevenblack", "on")]);
         assert!(proposal.is_ready(), "{:?}", proposal.problems());
         let step = &proposal.plan().steps[0];
+        assert!(step.says.starts_with("Block the names on StevenBlack unified hosts"), "{}", step.says);
         assert_eq!(
             step.commands[0].shown(),
             "curl --disable --proto =https --tlsv1.2 --fail --silent --show-error --create-dirs --max-filesize 4194304 --max-time 15 --output /var/lib/wick-blocklist/stevenblack.download https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts"
         );
-        assert_eq!(step.undo[0].shown(), "remove /var/lib/wick-blocklist/stevenblack.download");
-        assert_eq!(proposal.plan().steps.len(), 1, "the list is used with the next Apply, once it was read and checked");
+        assert!(step.may_fail(0) && step.is_advanced(), "a failed download is skipped; the curl lines are under Advanced");
+        assert!(step.undo.is_empty(), "a download is a cache: Keep or undo leaves it");
         assert_eq!(step.impact(), Impact::Low, "the fetch itself");
+        let shown: Vec<String> = proposal.plan().steps.iter().flat_map(|s| &s.commands).map(Command::shown).collect();
+        assert!(shown.iter().any(|c| c.ends_with("blocklist-build exact")), "the build runs in the same plan: {shown:?}");
         let small = propose(&adopted(this_job()), &[("list_oisd_small", "on")]);
-        assert!(small.is_ready() && small.impact() == Impact::Low, "a list that fits the default is low impact: {:?}", small.problems());
+        assert!(small.is_ready(), "{:?}", small.problems());
     }
 
     /// Round-4 F-31: a list of your own is fetched from its address, then
@@ -2276,18 +2338,15 @@ mod tests {
         let refresh = propose(&both, &[("list_stevenblack", "on"), ("list_phishing_army", "on"), ("use_downloaded", "on")]);
         assert_eq!(refresh.impact(), Impact::Low, "{:?}", refresh.plan());
 
-        // Turned off while another list is fetched: the download goes, the
-        // names stay until the next build, and that build waits.
+        // Swapped in one Apply: the new list is downloaded and built in the
+        // same plan, and as the list in use leaves it, it waits for the owner.
         let one = files(&[(PHISHING_ARMY.download, ARMY)]);
         let army = used(&one, &[("list_phishing_army", "on")]);
         let swap = propose(&army, &[("list_phishing_army", "off"), ("list_stevenblack", "on")]);
-        assert!(swap.plan().steps.iter().any(|s| s.says.starts_with("Download StevenBlack")), "{:?}", swap.plan());
-        apply(&swap, &one);
+        assert!(swap.plan().steps[0].says.starts_with("Block the names on StevenBlack"), "{:?}", swap.plan());
+        assert_eq!(swap.impact(), Impact::High, "Phishing Army's names leave the built file now: {:?}", swap.plan());
         one.0.borrow_mut().insert(SB.to_string(), STEVENBLACK.to_string());
-        let later = propose(&board(&one), &[("list_stevenblack", "on"), ("use_downloaded", "on")]);
-        assert!(later.is_ready(), "{:?}", later.problems());
-        assert_eq!(later.impact(), Impact::High, "Phishing Army's names leave the built file now: {:?}", later.plan());
-        apply(&later, &one);
+        apply(&swap, &one);
         let after = propose(&board(&one), &[("list_stevenblack", "on"), ("use_downloaded", "on")]);
         assert_eq!(after.impact(), Impact::Low, "once built without it, a refresh is low again");
     }

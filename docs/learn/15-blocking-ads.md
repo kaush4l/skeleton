@@ -90,7 +90,7 @@ Then you write that name on your own **allow** list, and the allow list always w
   the DNS over TLS servers. A list can never cut the router off them.
 - **Fresh lists.** A list is fetched only when you (or a schedule you approved) ask.
   The download uses HTTPS only, at most 4096 KiB and 15 seconds by default; a failed
-  download leaves the last good copy in use.
+  download is skipped and the other lists are used.
 - About **150,000 names** fit by default ("Most blocked names"); every list fits
   on its own, two big ones together usually do not.
 
@@ -101,11 +101,16 @@ Then you write that name on your own **allow** list, and the allow list always w
    chosen" and "not fetched", with its usual size and its licence.
    <!-- lab: blocklist -->
 2. Turn on **Use StevenBlack unified hosts** and press **Check and show the plan**.
-   Step 1: "Download StevenBlack unified hosts (ads and malware) (nothing is blocked
-   yet: blocking starts with the next check and Apply)", low impact. You will notice: "The router downloads the list from
-   raw.githubusercontent.com; that site learns the router's internet address." The
-   command is one `curl` with `--proto =https`, `--max-filesize 4194304` and
-   `--max-time 15`: HTTPS only, at most 4 MiB, at most 15 seconds.
+   One plan does it all. Step 1, low impact: "Block the names on StevenBlack unified
+   hosts (ads and malware), about 80616 names before joining: download the lists, join
+   them without repeats into the hosts file the home network's dnsmasq reads, and
+   dnsmasq takes them up by itself, nobody drops". You will notice: "The router
+   downloads the list from raw.githubusercontent.com; each site learns the router's
+   internet address." Under **Advanced** is the one `curl` with `--proto =https`,
+   `--max-filesize 4194304` and `--max-time 15`: HTTPS only, at most 4 MiB, at most
+   15 seconds. A download that fails is skipped and the others are used; the
+   downloads are a cache, so undo leaves them. The later steps write the recipe and
+   run `wickd blocklist-build exact`; their undo puts the old hosts file back.
    <!-- lab: blocklist | list_stevenblack=on -->
 3. Go back, clear the list, and in **Names to block** (under **Advanced details**)
    type `ads.example.com`. Check
