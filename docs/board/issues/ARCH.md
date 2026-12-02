@@ -20,6 +20,13 @@ the root the two open Highs about memory share. Seven tickets were added, ARCH-1
 **Code structure scores 7.0 of 10**; the shortest list to 9.5 is in
 [the second record](../../judging/swarm-architect-2.md), section 3.6.
 
+**Third pass (the same day; code at `c847705`, then `d13cf98`).** Seven tickets came with the
+hosting designs ([the third record](../../judging/swarm-architect-3.md), 8.1), ARCH-20 to
+ARCH-26: four wait with hosting (ARCH-20, 21, 25, 26), and three were faults in that day's code
+(ARCH-22, 23, 24), two of them mended since (A196, A191). Two more came with the round-5
+decisions: ARCH-27 for the health lane (an HTTPS check has no bound on what it reads) and
+ARCH-28 for the importers (a move of the home network that the pool's fixed addresses stop).
+
 The words used: **module** (anything with an interface and an implementation), **interface**
 (everything a caller must know: types, invariants, ordering, errors), **depth** (much behaviour
 behind a small interface), **seam** (where behaviour can change without editing in place),
@@ -58,6 +65,12 @@ it was a pass-through, if it comes back in N callers it earns its keep.
 | ARCH-6 | Medium | debt | Four ways to fill another job's form, each with its own types |
 | ARCH-13 | Medium | debt | 26 of the server's 35 modules are one circle, through `main.rs` |
 | ARCH-17 | Medium | debt | What the machine said is kept once per job: the same answer is asked and kept up to twenty times |
+| ARCH-20 | Medium | debt | The server knows one package, so a second has no place to plug in |
+| ARCH-21 | Medium | debt | The helper's unit check knows one shape, and it lives far from who writes the unit |
+| ARCH-22 | Medium | bug | A program that will not die holds one of the helper's places for ever |
+| ARCH-23 | Medium | gap | A session is not tied to the address it came from, and browsers do not keep cookies apart by door |
+| ARCH-27 | Medium | gap | An HTTPS check reads the whole page on every round, and the time it reports is the page's |
+| ARCH-28 | Medium | gap | An import that moves the home network to other addresses cannot be finished while the pool holds a fixed address |
 | ARCH-7 | Low | debt | "Read, or not known and why" has four spellings |
 | ARCH-8 | Low | debt | The view tree carries words where the renderer needs types |
 | ARCH-9 | Low | debt | Every part of wickd with its own memory adds a lock to `Wick` and lines to `main.rs` |
@@ -69,6 +82,9 @@ it was a pass-through, if it comes back in N callers it earns its keep.
 | ARCH-16 | Low | debt | A job's parameters are drawn, taken and checked by hand in 25 jobs; a way's are done by the concept |
 | ARCH-18 | Low | debt | Small departures from the lifecycle's order and names: 11 ways, 12 pages, 9 checks, two command builders |
 | ARCH-19 | Low | debt | Eight bounds on what wickd keeps are constants, and the password check's cost has no name |
+| ARCH-24 | Low | gap | `RestrictNamespaces=yes` may do nothing on the board, by systemd's own manual |
+| ARCH-25 | Low | gap | A way can say which programs it needs, not what hardware |
+| ARCH-26 | Low | gap | wick can say how to install what a way needs, and cannot install it |
 
 **First: ARCH-1.** It is the smallest change to production code with the most callers (ten
 files name the main bridge), it only moves readers that already have tests, and the owner's
@@ -707,6 +723,98 @@ on every agent call: ARCH-19 gives the cost a name).
 - **Strength:** Worth exploring
 - **Touches decisions:** A15 (extended to what is kept), A27 (kept). The second record proposes
   P-27 and P-31.
+
+### ARCH-20 · Medium · The server knows one package, so a second has no place to plug in
+- **Kind:** debt
+- **Where:** `server/src/`: `registry::` is written 59 times in 14 files, tests included [m: grep]; `lifecycle.rs:407` builds its jobs from `wick_router::registry::built()`
+- **Seen:** the glossary says a package is a group of jobs one server hosts and the router is the first; the server names the router's registry directly for its jobs, one job, a way, the ids, the areas, the planned list, the job commands and who shows people
+- **Expected:** architecture, "Parts": later packages plug into the same server without touching core
+- **To see it:** `grep -rn "registry::" server/src | wc -l`
+- **Smallest fix:** one module, `server/src/packages.rs`, that joins every package's list behind the same eight names; the server names it and no package
+- **Checks when fixed:** a test package with one job, built only in tests, shows on `/concepts`, in a layout and in the helper's known ways without a line of the server naming it
+- **Touches decisions:** the third record's P-33 (a second package); it waits for the owner's H5.
+
+### ARCH-21 · Medium · The helper's unit check knows one shape, and it lives far from who writes the unit
+- **Kind:** debt
+- **Where:** `server/src/helper_content.rs` `UNIT_KEYS`, `unit_problem`
+- **Seen:** every file under `/etc/systemd/system/` is judged as a schedule's timer; the eight allowed keys are the schedules way's, typed a second time in the server
+- **Expected:** A126: a file wick writes is checked line for line by the reader of the module that writes it. A room needs five more shapes (a room, its link, the slice, a mount, a one-key drop-in)
+- **To see it:** read `unit_problem`: the word "schedule" is in its refusals
+- **Smallest fix:** a table of unit shapes, each a path pattern and a checker owned by the module that writes it (`programs/systemd_timers`, `wick_addons::room`, `wick_addons::store`); the helper picks by path and refuses a path no shape claims
+- **Checks when fixed:** the schedules' unit tests pass unchanged; a unit at a path no shape claims is refused; each shape's writer output passes its own checker for every case its job's tests make
+- **Touches decisions:** A44, A94 and A126 (kept); the third record's P-35.
+
+### ARCH-22 · Medium · A program that will not die holds one of the helper's places for ever
+- **Kind:** bug
+- **Where:** `packages/router/src/linux.rs` `wait_within` (the `kill` and then `wait` at its end)
+- **Seen:** past its time limit a program is sent the stop signal and then waited for with no limit. A program stuck on a dead drive cannot take the signal until its read returns. The helper serves 8 requests at once by default, so eight such questions stop every look and every plan that needs root
+- **Expected:** README, `command_time_limit_seconds`: "A program still running after this is stopped", and the lifecycle goes on
+- **To see it:** in a test, a child that cannot be stopped for a minute: by the code the call returns only after the minute; not run
+- **Smallest fix:** after the stop signal wait a short named time, then give the child to a reaper and return "ran too long"; count the children not yet gone and refuse new programs of the same way while the count is at a named limit
+- **Checks when fixed:** that test returns within the limit plus two seconds; the helper answers a ninth request while eight children hang
+- **Since:** mended in round 5 by the machine builder (`b749dd8`; A196): the kill signal, at most 2 s, then a reaper thread, and no new program while 8 are not gone. One part is left: the count is of all programs together, where this ticket asked for the asking way's own, so eight programs stuck on one drive would refuse every other program too. It has to be by way before any job asks a drive (the third record's SR-2).
+- **Touches decisions:** A196; the third record's P-39.
+
+### ARCH-23 · Medium · A session is not tied to the address it came from, and browsers do not keep cookies apart by door
+- **Kind:** gap
+- **Where:** `server/src/guard.rs` `Session.source` (kept; read only at `:961`)
+- **Seen:** a session cookie is good from any address that may connect. A browser sends a cookie to every door of the same name [p: RFC 6265, section 8.5]. Today nothing else answers on the router's name, so nothing is open
+- **Expected:** the brief's rule: a hosted service can never reach the admin pages. A service given a door on the router's own name would be handed the owner's cookie by the owner's own browser
+- **To see it:** log in from one address; send the cookie from another address that may connect. By the code it is taken (`source` is compared nowhere); not run
+- **Smallest fix:** a session is good only from the address it was made from (a login from another address is a new session); and door forwarding refuses a mesh door until this is so
+- **Checks when fixed:** a cookie replayed from a second address gets the login page and one journal line; the owner's own session is unharmed
+- **Since:** mended in round 5 by the door builder (`f4d7cee`; A191): a login holds only from where it was made. Door forwarding has no mesh door yet, so that half waits with it (the third record's RC-4).
+- **Touches decisions:** A191; A21 (kept); the third record's P-42.
+
+### ARCH-24 · Low · `RestrictNamespaces=yes` may do nothing on the board, by systemd's own manual
+- **Kind:** gap
+- **Where:** `server/systemd/wickd.service`, `server/systemd/wick-helper.service`
+- **Seen:** the manual lists twelve architectures on which the setting is enforced and says it enforces nothing on others; arm and arm64 are not in the list [p: systemd.exec(5), read 2026-12-01]
+- **Expected:** the units' own comments count on it
+- **To see it:** on the board, a short walled service with the setting that tries to make a new network namespace
+- **Smallest fix:** find out first. If it is not enforced: deny the two kernel calls by name in the filter, and say in the unit what is and is not held
+- **Checks when fixed:** the board's record says which; the room's wall lines (2.3) do not count on the setting either way
+- **Touches decisions:** A63 (the units' hardening, and the test that reads them); nothing changes until the board says which.
+
+### ARCH-25 · Low · A way can say which programs it needs, not what hardware
+- **Kind:** gap
+- **Where:** `core/src/declare.rs` `Need`, `Thing`
+- **Seen:** "needs 4 GB left" or "needs a store" has no place in a declaration, so it would be written as a check in each job, and no page could list what fits
+- **Expected:** A16: a way declares, as data, what it needs
+- **Smallest fix:** `Fit` on the way's declaration and one judge in the shared layer (2.6)
+- **Checks when fixed:** every way of the add-on package has a `Fit`; the catalogue page, the job's check and `look` give the same answer on three recorded boards
+- **Touches decisions:** A16 (extended); the third record's P-32.
+
+### ARCH-26 · Low · wick can say how to install what a way needs, and cannot install it
+- **Kind:** gap
+- **Where:** `packages/router/src/jobs/software/mod.rs` `missing_card`; `server/src/helper_content.rs` `command_problem`
+- **Seen:** the Software page prints the install command for the owner to type
+- **Expected:** the owner's "direct integration and support": an add-on is turned on from its page
+- **Smallest fix:** one request of the software job, "install what this way needs": the package is taken from a declared need, never typed; signed as upgrades are (A53); run as a background unit; the plan says it is not undone by Keep
+- **Checks when fixed:** a package that no way declares is refused by the job and again by the helper; the install's words carry the three signature settings
+- **Touches decisions:** A53 (kept: signed, as upgrades are); the third record's 2.6.
+
+### ARCH-27 · Medium · An HTTPS check reads the whole page on every round, and the time it reports is the page's
+- **Kind:** gap
+- **Where:** `packages/router/src/jobs/health_checks/native.rs` `HTTPS_ARGS`, `HTTPS_WRITE_OUT`, `https_look`
+- **Seen:** the check runs `curl ... --output /dev/null --write-out '%{http_code} %{time_total}' --max-time <s>`: nothing bounds the bytes it takes, and the time is to the end of the page. The plain web check (`probe.rs`) reads the status line only. A check pointed at a large page, or at a server that sends without end, moves bytes for the whole of "Wait for an answer" on every round, as root's curl. And a page that grew, or a slower line, reads as a slower server, which the monitor then tells as a slowdown
+- **Expected:** A20 and A52: a test costs little and has one deadline. A166 judges a status, which is known when the head has come. docs/standard.md, section L (bounded inputs, resource limits)
+- **To see it:** the test `a_web_check_over_https_asks_curl_at_the_named_address_and_reads_status_and_time` holds the command: no word in it bounds the size
+- **Smallest fix:** `--max-filesize <bytes>` from a named parameter, and the time read as `%{time_starttransfer}` (the first byte of the answer). curl does not start a page that says it is larger (exit 63), and from curl 8.4.0 it stops one that grows past the cap; before 8.4.0 a page of no stated length is not stopped, so the base's curl decides how much the cap holds. Its write-out is printed whether or not the transfer succeeded, and `%{exitcode}` (7.75.0 on) says which [p: curl.se/docs/manpage.html, read 2026-12-01]. A page over the cap is judged by its status, not told as a failed check; how the status reaches the way when curl ends with 63 is the builder's to find, because a failed program's answer is its error line today
+- **Checks when fixed:** the command carries the cap; a recorded answer of status 200 with exit 63 passes; on the lab's stand-in a large page and a small one from the same server report the same time; the test of switches the check must never carry still passes
+- **Lane:** health (its file). The rule is A166's, as amended in round 5: "not built: a bound on how much of the page it takes"
+- **Touches decisions:** A166 (the amendment's last sentence goes when this is built); A20, A52 (kept).
+
+### ARCH-28 · Medium · An import that moves the home network to other addresses cannot be finished while the pool holds a fixed address
+- **Kind:** gap
+- **Where:** `packages/router/src/jobs/home_network/mod.rs` (a fixed address the pool gives must stay inside a home network), `packages/router/src/jobs/address_pool/mod.rs` `check_fixed` (a fixed address must be inside a home network), `packages/router/src/dropin/mod.rs` `After`
+- **Seen:** the flow builder's record (`docs/judging/b5-flow.md`, "Seen"). On the simulated board, which holds one fixed address (10.77.0.150), an import whose home network is 192.168.50.1/24 stops: the Home network plan is refused ("The address pool gives fixed addresses outside ...: change or remove them on the address pool page first"); the pool's part waits for the Home network plan (A198); and the pool refuses a fixed address outside today's network, so the new ones cannot go in first. Each check is right by itself. Nothing hangs and nothing is lost: both are refusals with a sentence. The person has to remove today's fixed addresses by hand, keep the Home network plan and bring the file again, and the import does not say so
+- **Expected:** A146: a router's settings come across as plans the owner reviews. A router fresh from install holds no fixed address, so there the import goes through. The laptop's showcase, where the drop-in is tried first, always stops; so does any router that has been in use
+- **To see it:** `--machine simulated`, Settings from DD-WRT, a file whose home network is not this router's
+- **Smallest fix:** the import's order learns "before" as well as "after". The pool's part becomes two steps around the Home network plan: first a plan that removes the fixed addresses the new network would strand, saying that they come back in the last step; then the Home network plan; then the pool's range and the file's fixed addresses. No check changes. It is the first recipe of three steps over two jobs (the first record's P-7, ARCH-6): the answers are kept, and each step is proposed when its turn comes
+- **Checks when fixed:** on the simulated board the three plans can each be kept in turn and the pool ends with the file's fixed addresses; with no fixed address the first step is not offered
+- **Lane:** flow (the importers), on ARCH-6's shape
+- **Touches decisions:** A198 (its last sentence goes when this is built); A23 and A146 (kept).
 
 ---
 

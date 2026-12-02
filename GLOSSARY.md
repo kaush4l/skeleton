@@ -515,3 +515,9 @@ Rows the ux, compare and web members proposed (board K-8), and words the docs us
 |---|---|---|
 | **masked** (a unit) | systemd unit masking (`systemctl mask`, a link to `/dev/null`) | The owner's plain word that systemd never start a unit. `wickd install` leaves a mask as it is, says "masked by you: left as it is", and holds that unit: no write, enable, start or restart. Only `--first-guard-on` takes the first guard's mask away, first. |
 | **pin** (a fetch) | resolve-check-pin (curl `--resolve host:port:address`) | The address a site's name had when the router looked, checked to be on the internet and not near the router, then given to curl, so the fetch goes there and nowhere else however the name answers later. A list of your own and the public name's update are pinned (`programs/fetch_pin.rs`). |
+
+## Words added with the decisions of round 5 (the architect, 2026-12-01)
+
+| Word | Expert term | Meaning |
+|---|---|---|
+| **talk share** | a bounded file of its own for lines that record no change (`journal.log.talk`) | Where the journal's lines about looking and asking go while the journal is full: a file of its own, never larger than one journal file, its newest lines kept, shown among the journal's lines by their time. A flood of such lines pushes out only older ones of their kind; logins and changes keep their own room (architecture A192). |
