@@ -20,7 +20,8 @@ documents 7.5, black box 7.4, use 7.2, the look 7.0. The files are in
 [docs/board/issues/](docs/board/issues/) (`…-r5.md`), the lanes' records in
 [docs/judging/](docs/judging/) (`b4-…`, `b5-…`). Lanes still in work are not listed here.
 A short look at two departments after their fixes, on `ac55108`: security 9.3, black box
-9.0.
+9.0. The rules the lanes proposed are decisions A187 to A206 in
+[docs/architecture.md](docs/architecture.md).
 
 #### Added
 
@@ -42,14 +43,16 @@ A short look at two departments after their fixes, on `ac55108`: security 9.3, b
   certificates and the host's name, follows no redirect and sends nothing of the owner's
   (F-53).
 - **From a device's row, "Skip ad block" and "Open a door"** suggest the line on the other
-  job's page, where the owner checks and keeps it (UI-17, F-82, in part: a suggested line
-  cannot yet be edited on its page).
+  job's page, where the owner edits, checks and keeps it (UI-17, F-82).
 - **Auto channel that keeps off radar channels**: the access point picks at its start, from
   the channels that need no radar watch (NET-15, F-14).
 - **A first reader for OpenWrt's settings**, with no page yet (F-61, in part). The DD-WRT
   importer now brings a door's allowed senders and the Wi-Fi's country (NET-25, K-43).
-- **The second piece of the state view**: nine tables wickd keeps in memory are declared,
-  each beside its owner (ST-4). No page shows them yet.
+- **The state view has its page**: `/state` lists 31 tables wick keeps or reads (9 in
+  wickd's memory, 8 on disk, 14 on the machine), and `/state/<table>` shows one: what a row
+  is, where it is held, the number that bounds it, and which step writes and reads it. The
+  list asks the machine nothing; a secret value is drawn on no page (ST-2, ST-4, ST-5,
+  ST-6). It is not in the menu yet.
 - **Settings**: after how long an answer nobody takes is cut while the server is nearly full
   (`answer_send_crowded_seconds`), and how much of untaken answers wickd holds before it
   answers 503 (`answers_held_most_mib`) (RUN-12).
@@ -83,8 +86,8 @@ A short look at two departments after their fixes, on `ac55108`: security 9.3, b
   of untaken answers a new request gets 503** before its page is made (RUN-12).
 - **Devices is a list of records and fits its card** (UX-27, K-15); the bar keeps the page's
   title and is one row from 1024 px (UX-29 in part, UX-30); a change waiting for Keep stays
-  in view (UX-26, UX-39 in part); Concepts is 4.2 phone screens where it was 46.2 (UX-35, in
-  part).
+  in view (UX-26, UX-39 in part); Concepts is 4.2 phone screens where it was 46.2, and
+  Status 3.8 where it was 16.6: four tiles first, the rest folded (UX-35).
 - **The menu rail is reached in 9 Tab presses** where it took 38 to 154 (UI-22); the banners
   that ask for a decision reach 4.5:1 (UI-23); the phone's fourth tab is called "Lifecycle"
   (K-73, UX-31).
@@ -120,6 +123,10 @@ A short look at two departments after their fixes, on `ac55108`: security 9.3, b
 - **Folds, the rail and help notes move in Safari's engine** (UX-28); an open list fits a
   phone and its rows are 44 px on touch (UX-32, UX-33, UX-37); the chosen theme reads at
   night (UX-34).
+- **A road typed without `out` no longer plans itself again at every Check**; a next hop is
+  "link down" on the kernel's word (K-88); HTB counts the line type's usual overhead and
+  smallest packet, as CAKE does (K-89); a channel DD-WRT or OpenWrt chose itself is imported
+  as "chosen at start".
 - **A WPA3-only join code carries `R:1`** (NET-29); the channel table is ranked once a page
   where it was ranked four times (RUN-14); names on the channel map no longer overlap
   (K-54).

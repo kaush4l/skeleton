@@ -515,3 +515,16 @@ Rows the ux, compare and web members proposed (board K-8), and words the docs us
 |---|---|---|
 | **masked** (a unit) | systemd unit masking (`systemctl mask`, a link to `/dev/null`) | The owner's plain word that systemd never start a unit. `wickd install` leaves a mask as it is, says "masked by you: left as it is", and holds that unit: no write, enable, start or restart. Only `--first-guard-on` takes the first guard's mask away, first. |
 | **pin** (a fetch) | resolve-check-pin (curl `--resolve host:port:address`) | The address a site's name had when the router looked, checked to be on the internet and not near the router, then given to curl, so the fetch goes there and nowhere else however the name answers later. A list of your own and the public name's update are pinned (`programs/fetch_pin.rs`). |
+
+## Words added by the state view's page (ST-2, ST-5, ST-6, 2026-12-01)
+
+| Word | Expert term | Meaning here |
+|---|---|---|
+| **machine table** | kernel or daemon table, read on demand | A table of the state the machine holds and wick only reads (the road map, the firewall, the devices on the Wi-Fi), declared beside the program's reader with the read a way must declare to ask it (`wick_router::programs::TABLES`). The state view asks its one question only when its page is opened, as an active way that declared it. |
+| **written files** | managed configuration files | The files the ways declare they may write for the programs wick drives (dnsmasq's, hostapd's, NetworkManager's), one row a way and file on `/state/written-files`; their text is never shown. |
+
+## Words added with the decisions of round 5 (the architect, 2026-12-01)
+
+| Word | Expert term | Meaning |
+|---|---|---|
+| **talk share** | a bounded file of its own for lines that record no change (`journal.log.talk`) | Where the journal's lines about looking and asking go while the journal is full: a file of its own, never larger than one journal file, its newest lines kept, shown among the journal's lines by their time. A flood of such lines pushes out only older ones of their kind; logins and changes keep their own room (architecture A192). |

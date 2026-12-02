@@ -71,6 +71,7 @@
 //! board on 2026-12-01: phy0 is the access point's radio, which can listen
 //! for radar; phy1 the uplink's USB radio, which cannot).
 
+use wick_core::state;
 use wick_core::{Allow, Change, Command, Look};
 
 pub const READ_DEVICES: Allow = Allow::Program { program: "iw", args: &["dev"] };
@@ -1109,6 +1110,75 @@ fn add_he_widths(band: &mut Vec<u32>, line: &str) {
             band.push(*width);
         }
     }
+}
+
+// ------------------------------------------------ the state view (ST-2)
+
+/// `iw dev`: the interfaces on the router's radios. The names are the
+/// router's own networks (an access point's, or the one it joined).
+pub static RADIOS: state::Table = super::machine_table(
+    ["radios", "The radios", "iw dev", "one interface on a radio: its kind, its network's name, its channel and how loud it sends"],
+    &[
+        state::Column { key: "interface", plain: "Interface", expert: "Interface", shown: state::Shown::Open },
+        state::Column { key: "radio", plain: "Radio", expert: "phy", shown: state::Shown::Open },
+        state::Column { key: "kind", plain: "Kind", expert: "type (AP, managed)", shown: state::Shown::Open },
+        state::Column { key: "name", plain: "Network name", expert: "ssid", shown: state::Shown::Open },
+        state::Column { key: "channel", plain: "Channel", expert: "channel", shown: state::Shown::Open },
+        state::Column { key: "width", plain: "Width", expert: "width (MHz)", shown: state::Shown::Open },
+        state::Column { key: "power", plain: "Sends at", expert: "txpower (dBm)", shown: state::Shown::Open },
+    ],
+    &super::read_at_look("devices", "parse_devices"),
+    file!(),
+);
+
+/// The rows of [`RADIOS`].
+pub fn radios_rows(text: &str) -> Result<Vec<state::Row>, String> {
+    let row = |r: Radio| {
+        state::Row::new()
+            .cell("interface", r.interface)
+            .cell("radio", r.phy)
+            .cell("kind", r.kind)
+            .cell("name", super::or_dash(r.ssid))
+            .cell("channel", super::or_dash(r.channel))
+            .cell("width", super::or_dash(r.width_mhz.map(|w| format!("{w} MHz"))))
+            .cell("power", super::or_dash(r.power_mbm.map(|p| format!("{} dBm", p / 100))))
+    };
+    Ok(parse_devices(text).into_iter().map(row).collect())
+}
+
+/// `iw dev <interface> station dump`, for each access point: the devices
+/// joined to the router's Wi-Fi. A row is a person's device: personal.
+pub static STATIONS: state::Table = super::machine_table(
+    [
+        "stations",
+        "Devices on the Wi-Fi",
+        "iw dev <interface> station dump",
+        "one device joined to an access point: its hardware address, its signal, how long it has been joined and its bytes",
+    ],
+    &[
+        state::Column { key: "interface", plain: "Access point", expert: "dev", shown: state::Shown::Open },
+        state::Column { key: "hardware", plain: "Hardware address", expert: "Station", shown: state::Shown::Personal },
+        state::Column { key: "signal", plain: "Signal", expert: "signal (dBm)", shown: state::Shown::Open },
+        state::Column { key: "joined", plain: "Joined for", expert: "connected time (s)", shown: state::Shown::Open },
+        state::Column { key: "received", plain: "Bytes from it", expert: "rx bytes", shown: state::Shown::Open },
+        state::Column { key: "sent", plain: "Bytes to it", expert: "tx bytes", shown: state::Shown::Open },
+    ],
+    &super::read_at_look("stations", "parse_stations"),
+    file!(),
+);
+
+/// The rows of [`STATIONS`], from one access point's station dump (the
+/// state view adds which access point).
+pub fn stations_rows(text: &str) -> Result<Vec<state::Row>, String> {
+    let row = |s: Station| {
+        state::Row::new()
+            .cell("hardware", s.mac)
+            .cell("signal", super::or_dash(s.signal_dbm.map(|d| format!("{d} dBm"))))
+            .cell("joined", super::or_dash(s.connected_seconds.map(|c| format!("{c} s"))))
+            .cell("received", super::or_dash(s.rx_bytes))
+            .cell("sent", super::or_dash(s.tx_bytes))
+    };
+    Ok(parse_stations(text).into_iter().map(row).collect())
 }
 
 #[cfg(test)]

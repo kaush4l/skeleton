@@ -23,6 +23,7 @@
 
 use std::net::IpAddr;
 
+use wick_core::state::{Column, Row, Shown, Table};
 use wick_core::{Allow, Look};
 
 pub const READ_STATUS: Allow = Allow::Program { program: "resolvectl", args: &["status"] };
@@ -160,6 +161,42 @@ pub fn parse_query(text: &str) -> Vec<IpAddr> {
         }
     }
     found
+}
+
+// ------------------------------------------------ the state view (ST-2)
+
+/// `resolvectl status`: who answers the router's own questions for names,
+/// for the whole system and for each link.
+pub static NAME_SERVERS: Table = super::machine_table(
+    [
+        "name-servers",
+        "Who answers names",
+        "resolvectl status",
+        "one link (or Global): its name servers, the one in use, its search names and its switches",
+    ],
+    &[
+        Column { key: "link", plain: "Link", expert: "Link", shown: Shown::Open },
+        Column { key: "servers", plain: "Name servers", expert: "DNS Servers", shown: Shown::Open },
+        Column { key: "current", plain: "In use", expert: "Current DNS Server", shown: Shown::Open },
+        Column { key: "names", plain: "Search names", expert: "DNS Domain", shown: Shown::Open },
+        Column { key: "switches", plain: "Switches", expert: "Protocols", shown: Shown::Open },
+    ],
+    &super::read_at_look("status", "parse_status"),
+    file!(),
+);
+
+/// The rows of [`NAME_SERVERS`]: Global first, then each link.
+pub fn name_servers_rows(text: &str) -> Result<Vec<Row>, String> {
+    let status = parse_status(text)?;
+    let row = |b: Block| {
+        Row::new()
+            .cell("link", b.name)
+            .cell("servers", b.servers.join(" "))
+            .cell("current", super::or_dash(b.current_server))
+            .cell("names", b.domains.join(" "))
+            .cell("switches", b.protocols.join(" "))
+    };
+    Ok(std::iter::once(status.global).chain(status.links).map(row).collect())
 }
 
 #[cfg(test)]

@@ -20,14 +20,19 @@
 //!
 //! Expert terms: introspection of in-memory state, per-part accounting.
 
+mod disk;
+mod machine;
+pub mod page;
+
 use wick_core::state::{Counted, Row};
 
 use crate::wick::{lock, Wick};
 
+pub use page::routes;
+
 /// Every table in wickd's memory, in the order the view draws them, each
 /// counted by its own part under its own lock, one lock at a time, with at
 /// most `rows` rows copied out (0 for the list).
-#[cfg_attr(not(test), expect(dead_code, reason = "the state page (ST-6), the API (ST-7) and the agent tool (ST-8) draw it"))]
 pub fn memory(wick: &Wick, rows: usize) -> Vec<(Counted, Vec<Row>)> {
     let now = wick.now();
     let mut tables = crate::lifecycle::said::tables(&wick.life(), now, rows);
@@ -185,5 +190,87 @@ mod tests {
         let Some((counted, rows)) = sessions else { panic!("the sessions table") };
         assert_eq!((counted.rows, rows.len()), (3, 2));
         assert!(counted.fullest.is_some_and(|f| f >= counted.bytes));
+    }
+    /// A Wick whose journal is a file in `folder/state`, as wickd's is.
+    fn wick_with_files(name: &str) -> (Wick, std::path::PathBuf) {
+        let (data, folder) = crate::handler_tests::wick(name);
+        let Ok(wick) = std::sync::Arc::try_unwrap(data.into_inner()) else { panic!("one Wick") };
+        let journal = wick_router::journal::Journal::in_file(folder.join("state/journal.log"), 1 << 20, 2);
+        (Wick { journal, ..wick }, folder)
+    }
+
+    /// The cells of every row and every drawn tree, as text.
+    fn everything_drawn(tables: &[(Counted, Vec<Row>)]) -> String {
+        let mut all = String::new();
+        for (counted, rows) in tables {
+            all.push_str(&serde_json::to_string(&(counted, rows)).unwrap_or_default());
+            let drawn: wick_core::Node<()> = wick_core::state::table(counted, rows, wick_core::state::Viewer::Page, 200);
+            all.push_str(&drawn.labels().join("\n"));
+        }
+        all
+    }
+
+    /// ST-5: no file's text is in any disk table, whoever wrote it: the
+    /// files hold a marker word, and it is drawn nowhere.
+    #[test]
+    fn no_files_text_is_in_any_disk_table() {
+        const MARKER: &str = "MARKER-st5-file-text";
+        let (wick, folder) = wick_with_files("state-disk-text");
+        let state = folder.join("state");
+        let _ = wick.journal.note("-", "wickd started");
+        for (path, text) in [
+            (state.join("journal.key"), MARKER.to_string()),
+            (state.join("pending-apply.json"), format!("{{\"plan\":\"{MARKER}\"}}")),
+            (state.join("schedule-approvals.json"), format!("[\"{MARKER}\"]")),
+            (state.join("tls/key.pem"), MARKER.to_string()),
+            (state.join("tls/certificate.pem"), MARKER.to_string()),
+            (folder.join("settings/wickd.json"), format!("{{\"admin_password_hash\":\"{MARKER}\"}}")),
+            (folder.join("settings/uplink.json"), format!("{{\"settings\":{{\"password\":\"{MARKER}\"}}}}")),
+        ] {
+            let _ = std::fs::create_dir_all(path.parent().unwrap_or(&folder));
+            assert!(std::fs::write(&path, text).is_ok(), "{}", path.display());
+        }
+        let tables = disk::disk(&wick, &|_| 200);
+        let _ = std::fs::remove_dir_all(&folder);
+        let drawn = everything_drawn(&tables);
+        assert!(!drawn.contains(MARKER), "a file's text was drawn");
+        let found = |id: &str| tables.iter().find(|(c, _)| c.table.id == id).map(|(c, rows)| (c.rows, c.bytes, rows.len()));
+        assert_eq!(found("journal-key"), Some((1, MARKER.len(), 1)), "the key is counted, never read");
+        assert!(found("undo-record").is_some_and(|(rows, bytes, _)| rows == 1 && bytes > MARKER.len()));
+        assert!(found("tls").is_some_and(|(rows, _, _)| rows == 2));
+        assert!(found("journal").is_some_and(|(rows, bytes, _)| rows == 1 && bytes > 0));
+        assert!(drawn.contains("kept secret"), "the owner is told a secret column exists");
+    }
+
+    /// ST-5: every file a way declares it may write is a row of
+    /// `written-files`, and the list reads no line of any file.
+    #[test]
+    fn every_file_a_way_declares_is_a_row_and_the_list_reads_no_line() {
+        let (wick, folder) = wick_with_files("state-disk-written");
+        let _ = wick.journal.note("-", "MARKER-st5-a-journal-line");
+        let declared: BTreeSet<String> = wick_router::registry::built()
+            .iter()
+            .flat_map(|c| c.ways())
+            .flat_map(|w| w.about.changes.iter().filter(|c| matches!(c.allow, wick_core::Allow::File { .. })).map(|c| c.allow.shown()))
+            .collect();
+        let tables = disk::disk(&wick, &|_| usize::MAX);
+        let listed = disk::disk(&wick, &|_| 0);
+        let _ = std::fs::remove_dir_all(&folder);
+        let written = tables
+            .iter()
+            .find(|(c, _)| c.table.id == "written-files")
+            .map(|(_, rows)| everything_drawn(&[(Counted::new(&disk::WRITTEN_FILES, 0, 0), rows.clone())]));
+        let written = written.unwrap_or_default();
+        assert!(declared.len() > 20, "the ways declare files: {}", declared.len());
+        for path in &declared {
+            assert!(written.contains(path.as_str()), "{path} is declared and not a row");
+        }
+        assert!(listed.iter().all(|(_, rows)| rows.is_empty()), "the list copies no row");
+        assert!(!everything_drawn(&listed).contains("MARKER-st5"), "the list reads no journal line");
+        for (counted, _) in &tables {
+            assert_eq!(counted.table.held, wick_core::state::Held::Disk, "{}", counted.table.id);
+            let missing = counted.table.functions_not_in(&source(counted.table.source));
+            assert!(missing.is_empty(), "{} names {missing:?}, not in {}", counted.table.id, counted.table.source);
+        }
     }
 }

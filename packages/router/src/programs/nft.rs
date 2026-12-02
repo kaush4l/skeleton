@@ -57,6 +57,7 @@ use std::net::IpAddr;
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use serde_json::Value;
+use wick_core::state;
 use wick_core::{Allow, Command, Look, Problem, Step};
 
 pub const READ_RULESET: Allow = Allow::Program { program: "nft", args: &["-j", "list", "ruleset"] };
@@ -1073,6 +1074,41 @@ pub fn plan_unload(own: &OwnTable, state: &TableState, says: &str, notice: &str)
 /// Does the boot file load wick's tables (holds [`BOOT_LINE`])?
 pub fn loads_at_boot(boot_file: Option<&str>) -> bool {
     boot_file.is_some_and(|text| text.lines().map(str::trim).any(|line| line == BOOT_LINE))
+}
+
+// ------------------------------------------------ the state view (ST-2)
+
+/// `nft -j list ruleset`: every rule of every firewall table, wick's
+/// (`wick_*`, one a job) and the other programs'. A rule may name a
+/// device's address, so its text is personal.
+pub static FIREWALL: state::Table = super::machine_table(
+    [
+        "firewall",
+        "The firewall",
+        "nft -j list ruleset",
+        "one rule: the table and chain it is in, what it is for, and what it matches and does",
+    ],
+    &[
+        state::Column { key: "table", plain: "Table", expert: "family and name", shown: state::Shown::Open },
+        state::Column { key: "chain", plain: "Chain", expert: "chain", shown: state::Shown::Open },
+        state::Column { key: "for", plain: "What it is for", expert: "comment", shown: state::Shown::Open },
+        state::Column { key: "rule", plain: "Rule", expert: "expr, as nft prints it", shown: state::Shown::Personal },
+    ],
+    &super::read_at_look("ruleset", "parse_ruleset"),
+    file!(),
+);
+
+/// The rows of [`FIREWALL`], from `nft -j list ruleset`'s answer.
+pub fn firewall_rows(text: &str) -> Result<Vec<state::Row>, String> {
+    let ruleset = parse_ruleset(text)?;
+    let row = |r: &Rule| {
+        state::Row::new()
+            .cell("table", format!("{} {}", r.family, r.table))
+            .cell("chain", r.chain.clone())
+            .cell("for", super::or_dash(r.comment.clone()))
+            .cell("rule", r.shown())
+    };
+    Ok(ruleset.rules.iter().map(row).collect())
 }
 
 #[cfg(test)]

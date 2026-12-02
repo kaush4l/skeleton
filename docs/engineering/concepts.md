@@ -22,7 +22,7 @@ is made from the code too.
 
 <!-- coverage: made by coverage_part() in packages/router/tests/every_concept_is_explained.rs; a test checks this part -->
 **Coverage, made from the code:** 29 jobs, 41 ways, 314 options on the job pages (122 of them
-numbers; 33 belong to a way, not to the job), 47 shared parameters. Every one has a row
+numbers; 33 belong to a way, not to the job), 48 shared parameters. Every one has a row
 here with the code's own explanation; every job has its chapter, every way a heading, every
 option a heading with its default and, for a number, its unit and range.
 <!-- end of the coverage -->
@@ -164,6 +164,9 @@ Every value here is passed in by the caller and returned by value or by borrow.
 | `Wick` | everything a handler can reach: each part of wickd that keeps something between requests, under its own lock; it names no door (ARCH-13) | `web::Data<Wick>` (an `Arc`); `Wick::look_first`, `Wick::run_auto_check`, `wick::note_off`, `look_before_job_pages` | `server/src/wick.rs` |
 | what parts keep | the wrong passwords of a minute, the live graphs' readings | `WrongPasswords`, `Readings` | `server/src/wick/logins.rs`, `server/src/wick/speeds.rs` |
 | the state in memory | the one list of wickd's parts that keep tables in memory, each counting its own (ST-4): plans, endings, the answers kept, logins, answer times, the monitor's histories, the auto check's reports, the graphs' readings, wrong passwords | `state::memory`; each part's table beside it (`said::tables`, `Guard::sessions_state`, `Steady::answer_times_state`, `health::histories_state`) | `server/src/state.rs` |
+| the state on disk | the one list of wick's files as tables, each counted by the module that writes it from the file's size, never its text (ST-5): the journal and its key, the undo record, wickd.json, the certificate and key, the standing approvals, each job's settings file, every file a way declares it writes | `disk::disk`, `SETTINGS_FILES`, `WRITTEN_FILES`; beside their owners `Journal::state`, `Pending::state`, `config::settings_state`, `tls::state`, `schedule::approvals_state` | `server/src/state/disk.rs` |
+| the state on the machine | the machine tables of `programs::TABLES` for the state view: the list's sizes and ages from what the machine said lately (no question), one table's rows read by asking its one question as an active way that declared it (the devices on the Wi-Fi: one an access point), and the ways that read and change each | `machine::counts`, `machine::read`, `machine::touched_by`, `ASKER` | `server/src/state/machine.rs` |
+| state page | `/state` lists every table wick keeps or reads (memory, disk, machine) with its cap and steps; `/state/{table}` one table's columns, who reads and changes it, how it was read and its rows, at most `state_rows_shown` (ST-6) | `page::list_screen`, `page::table_screen`, `page::counts` | `server/src/state/page.rs` |
 | command line | `wickd`, `wickd` `password`, `token`, `helper`, `apply-kept`, `check`, `install`, `uninstall`, `reset`, `version`, `wake`, `usage-snapshot`; and the commands a job adds (`registry::JOB_COMMANDS`): `blocklist-summary`, `blocklist-build` | `cli::parse`, `Command`, `Serve`, `MachineKind` | `server/src/cli.rs` |
 | `wickd.json` | the server's own settings: mode, tokens' hashes, listen addresses, parameters | `Config`, `Mode` (`Observe`, `Apply`), `Scope` (`Read`, `Plan`, `Apply`), `Autonomy`, `TokenEntry` | `server/src/config.rs` |
 | guard | the rules every connection and request is judged by: who may connect, connection slots, Host, Origin, CSRF, login, token, rate limits | `Guard`, `Peers`, `Slots`, `Slot`, `Visitor`, `Token`, `Limits`, `Refusal` | `server/src/guard.rs` |
@@ -179,6 +182,7 @@ Every value here is passed in by the caller and returned by value or by borrow.
 | how a change ended | the last undo and its cause, and how each plan ended: values kept in memory, never journal sentences read back (A169) | `Ended`, `LastUndo`, `UndoCause`, `endings::by_itself` | `server/src/lifecycle/endings.rs` |
 | places | where each stage happens in the code, for `/lifecycle` and `docs/lifecycle.md` | `PLACES`, `Spot`, `Part`, `places::markdown` | `server/src/places.rs` |
 | pages | the HTML routes: overview, job pages, plans, guide, lifecycle, old menus, login | `pages::routes`, `pages::job_page`, `pages::propose`, `pages::act` | `server/src/pages.rs` |
+| status page's shape | four tiles under the title, what waits and how the network has been open, every other card a shut fold (UX-35) | `status::status_tiles`, `status::status_tree` | `server/src/pages/status.rs` |
 | HTML renderer | draws a `Node` tree as HTML, every value escaped | `html::node`, `html::draw`, `html::escape` | `server/src/html.rs` |
 | rows editor | a list drawn as rows: an input per word (a choice for a column of fixed words), a remove box per row, blank rows to add; marks the cells a problem names (UI-16) | `rows::draw`, `rows::cells_named` | `server/src/html/rows.rs` |
 | text renderer | draws a `Node` tree as text for agents, values cleaned | `text::render`, `text::clean` | `server/src/text.rs` |
@@ -227,7 +231,7 @@ sends a ping and a name lookup: `read` means "changes nothing", not "sends nothi
 and `/plans/{plan}/apply`, `/plans/{plan}/approve`, `/plans/{plan}/decline`; `/keep`,
 `/undo`; `/old/{layout}` and `/old/{layout}/{number}` an old product's menu and its pages;
 `/guide` and `/guide/{page}` the manual; `/concepts` every job on one page; `/lifecycle` the
-stages; `/graphs`; `/backups` and `/backups/{name}`; `/import/dd-wrt` the DD-WRT import;
+stages; `/state` and `/state/{table}` the state view; `/graphs`; `/backups` and `/backups/{name}`; `/import/dd-wrt` the DD-WRT import;
 `/tunnel/new-end` a new tunnel end; `/admin/password`, `/admin/token`, `/admin/revoke`,
 `/admin/sign-out-everywhere`, `/admin/auto-check`; `/api/jobs`, `/api/jobs/{id}` and
 `/api/wickd` (the web server's own answer times); `/mcp`; `/login`, `/logout`, `/prefs`,
@@ -315,6 +319,7 @@ command line. The job pages' parameters are in section 8, with their job.
 | `answer_send_seconds` | Longest time to send one answer | seconds | 30 | 5 to 600 | An answer its browser or agent has not taken this long after it was ready (a client that stopped reading) has its connection closed, so a few such clients cannot hold every connection, and each holds at most one answer meanwhile. A page of 300 KB over a link of 10 KB a second takes 30 seconds. | `server/src/config.rs` |
 | `answer_send_crowded_seconds` | Longest time to send one answer when nearly full | seconds | 2 | 1 to 30 | While all but Connections kept for newcomers of Most connections at once are open, an answer its client has not taken this long after it was ready has its connection closed, so clients that never read cannot keep a reading one waiting for Longest time to send one answer. | `server/src/config.rs` |
 | `answers_held_most_mib` | Most answers waiting to be taken | MiB | 32 | 4 to 512 | While answers that their clients have not taken yet hold more than this, a new request for a page, the API or MCP is answered 503 (try again in a moment) before its page is made, so clients that never read cannot fill wickd's memory. | `server/src/config.rs` |
+| `state_rows_shown` | Rows shown of a state table | rows | 200 | 10 to 5000 | The page /state/<table> shows at most this many rows of a table, and copies no more out of the part that holds it; a line under them says how many there are. The list of tables copies none. | `server/src/config.rs` |
 | `most_headers` | Most header lines in a request | lines | 48 | 16 to 96 | A request with more header lines than this is refused (431) before any page runs. A browser sends about 10 to 20. | `server/src/config.rs` |
 | `header_limit_kib` | Largest request head | KiB | 16 | 4 to 64 | The most a request's first line and headers may be together (cookies count); a larger one is refused (431) before any page runs. | `server/src/config.rs` |
 | `answer_time_seconds` | Longest time for one answer | seconds | 120 | 30 to 900 | An answer not ready this long after its request arrived is cut with 503 (try again). Work already started, such as a change being applied, goes on, and the journal says how it ended. Keep it above 4 times the longest a program may run, so a look at a job is never cut. | `server/src/config.rs` |
