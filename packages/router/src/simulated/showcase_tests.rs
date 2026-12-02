@@ -230,3 +230,43 @@ fn on_the_showcase_a_road_a_plan_made_is_read_back() {
         plan.plan().steps.iter().map(|s| s.commands.iter().map(Command::shown).collect::<Vec<_>>()).collect::<Vec<_>>()
     );
 }
+
+/// The home network out of NetworkManager's shared mode, as a door needs
+/// it: the three handover plans kept on the showcase.
+fn routed(board: &Board) {
+    kept(board, crate::jobs::address_pool::concept(), &[("way", "dnsmasq")]);
+    kept(board, crate::jobs::address_sharing::concept(), &[("way", "wick-table"), ("share", "on"), ("networks", "br-wick")]);
+    kept(board, crate::jobs::home_network::concept(), &[("way", "nm-routed")]);
+}
+
+/// UI-31: after the routed handover, the pool's dnsmasq still lends only
+/// (NetworkManager answered names); the home network names the step left,
+/// and once the address pool is planned again, nothing is left.
+#[test]
+fn after_leaving_shared_mode_the_step_left_is_to_plan_the_address_pool_again() {
+    let board = Board::on(Simulated::showcase());
+    routed(&board);
+    let home = board.adopted(crate::jobs::home_network::concept());
+    assert!(home.next_step().is_some_and(|step| step.contains("Address pool")), "{:?}", home.next_step());
+    let pool = board.adopted(crate::jobs::address_pool::concept());
+    let typed: Vec<(String, String)> = pool.fields().into_iter().map(|f| (f.key, f.value)).collect();
+    kept(&board, crate::jobs::address_pool::concept(), &typed.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect::<Vec<_>>());
+    assert_eq!(board.adopted(crate::jobs::home_network::concept()).next_step(), None);
+}
+
+/// UI-35: with the home network routed and the pool answering names, ad
+/// block is planned against the pool's own dnsmasq: fetched, used, and
+/// the blocked names are in the folder that dnsmasq reads.
+#[test]
+fn with_the_home_network_routed_ad_block_still_blocks() {
+    let board = Board::on(Simulated::showcase());
+    routed(&board);
+    kept(&board, crate::jobs::address_pool::concept(), &[("way", "dnsmasq")]);
+    let conf = board.machine().file("/etc/wick-dnsmasq/br-wick.conf").unwrap_or_default();
+    assert!(conf.contains("hostsdir=/etc/wick/dnsmasq/hosts.d") && !conf.contains("port=0"), "{conf}");
+    kept(&board, crate::jobs::blocklist::concept(), &[("list_stevenblack", "on")]);
+    let shield = kept(&board, crate::jobs::blocklist::concept(), &[("list_stevenblack", "on")]);
+    let built = board.machine().file(crate::jobs::blocklist::build::HOSTS_FILE).unwrap_or_default();
+    assert!(built.contains("ads.example.com"), "{built}");
+    assert!(!page_words(&shield).contains("not in use yet"), "{}", page_words(&shield));
+}

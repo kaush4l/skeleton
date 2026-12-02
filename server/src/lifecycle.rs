@@ -1685,7 +1685,7 @@ mod tests {
     /// address pool's own dnsmasq (files written by hand, synthetic).
     fn dnsmasq_board() -> Simulated {
         let board = Simulated::new().without(Thing::Program("nmcli"));
-        let conf = "# Written by wick-router (address pool, dnsmasq way). wickd rewrites it; change the pool on its page.\ninterface=br-wick\nexcept-interface=lo\nbind-interfaces\ndhcp-range=10.77.0.100,10.77.0.200,3600\ndhcp-leasefile=/var/lib/wick-dnsmasq/br-wick.leases\ndhcp-hostsfile=/etc/wick-dnsmasq/br-wick.hosts\ndhcp-name-match=set:wpad-ignore,wpad\ndhcp-ignore-names=tag:wpad-ignore\n";
+        let conf = "# Written by wick-router (address pool, dnsmasq way). wickd rewrites it; change the pool on its page.\ninterface=br-wick\nexcept-interface=lo\nbind-interfaces\ndhcp-range=10.77.0.100,10.77.0.200,3600\ndhcp-leasefile=/var/lib/wick-dnsmasq/br-wick.leases\ndhcp-hostsfile=/etc/wick-dnsmasq/br-wick.hosts\ndhcp-name-match=set:wpad-ignore,wpad\ndhcp-ignore-names=tag:wpad-ignore\nhostsdir=/etc/wick/dnsmasq/hosts.d\n";
         let _ = wick_router::machine::Machine::run(&board, &dnsmasq::WAY, &Command::write_file("/etc/wick-dnsmasq/br-wick.conf", conf));
         let _ = wick_router::machine::Machine::run(&board, &dnsmasq::WAY, &Command::write_file("/etc/wick-dnsmasq/br-wick.hosts", ""));
         board

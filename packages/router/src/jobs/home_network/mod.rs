@@ -408,6 +408,10 @@ pub struct Seen {
     /// The address pool's own dnsmasq lends on the main bridge (a machine
     /// fact: its unit runs there).
     pub own_pool_runs: Option<bool>,
+    /// That pool lends addresses only and answers no names (its
+    /// configuration from the time NetworkManager answered them); read by
+    /// the routed way only, `None` otherwise (UI-31).
+    pub pool_lends_only: Option<bool>,
     /// A table other than NetworkManager's shares the main network's
     /// addresses (wick's own, from address sharing); `None` when the
     /// running rules could not be read.
@@ -504,6 +508,15 @@ impl Job for HomeNetwork {
 
     fn check(&self, settings: &Settings, seen: &Seen) -> Vec<Problem> {
         check(settings, seen)
+    }
+
+    /// Out of shared mode, names on the bridge wait for the address pool
+    /// to be planned again: its dnsmasq still lends only (UI-31).
+    fn next_step(&self, _settings: &Settings, seen: &Seen) -> Option<String> {
+        let bridge = seen.bridge.as_deref().unwrap_or("the home bridge");
+        (seen.pool_lends_only == Some(true)).then(|| {
+            format!("plan the Address pool once more (open it, then Check and show the plan, Apply and Keep): until then its dnsmasq lends addresses on {bridge} but answers no names, so names there stop.")
+        })
     }
 
     fn check_file(&self, settings: &Settings) -> Vec<Problem> {

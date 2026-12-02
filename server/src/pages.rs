@@ -534,6 +534,13 @@ fn waiting_lines(life: &Lifecycle, now: Duration) -> Vec<String> {
     for waiting in life.waiting_for_owner() {
         lines.push(format!("{} asks to change {}; read its plan from the banner under the title.", asker(waiting.by), title(&waiting.job)));
     }
+    // A step a kept change left to the owner (K-71), until it is taken:
+    // the routed home network's "plan the address pool once more" (UI-31).
+    for job in registry::all_ids() {
+        if let Some(next) = life.concept(job).and_then(wick_router::concept::Concept::next_step) {
+            lines.push(format!("{}: {next}", title(job)));
+        }
+    }
     lines
 }
 
@@ -2070,6 +2077,28 @@ mod tests {
         alone.retain(|(k, _)| k != "rules.1.2");
         alone.push(("rules.1.2".into(), "?".into()));
         assert_eq!(rows_to_lines(alone, &rows_field()), pairs(&[("rules", "a 02:00:00:00:00:03 always")]));
+    }
+
+    /// UI-32: on the showcase board, as wickd serves it, each tile's job
+    /// card leads with a badge, so the four tiles are drawn, the internet
+    /// first (the hand-made cards above hid that two real ones had none).
+    #[test]
+    fn on_the_showcase_the_status_page_draws_all_four_tiles() {
+        use wick_router::machine::Machine;
+        let board = Simulated::showcase();
+        let states: Vec<_> = registry::built()
+            .into_iter()
+            .filter(|c| wick_router::layout::STATUS_TILES.iter().any(|(id, _)| *id == c.about().id))
+            .filter_map(|mut concept| {
+                concept.probe(&|thing| board.has(thing));
+                concept.adopt(&mut |way, look| board.look(way, look));
+                concept.look(&mut |way, look| board.look(way, look));
+                Some((concept.about(), concept.page().first_card()?.clone()))
+            })
+            .collect();
+        let Node::Metrics { items } = status_tiles(&states, 0) else { panic!("tiles") };
+        let plain: Vec<&str> = items.iter().map(|m| m.plain.as_str()).collect();
+        assert_eq!(plain, ["The internet", "Wi-Fi", "Devices", "Waiting for you"], "{items:?}");
     }
 
     /// UX-35: the Status page leads with four tiles (the internet, Wi-Fi,

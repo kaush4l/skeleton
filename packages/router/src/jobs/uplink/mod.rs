@@ -667,6 +667,15 @@ pub(crate) fn notice(seen: &Seen) -> String {
     }
 }
 
+/// Whether the uplink has its link and address, as a badge and the
+/// connection it rides on: the "now" card's first badge, which the Status
+/// page's "The internet" tile reads (UI-32).
+fn connected_badge(seen: &Seen) -> Node<Action> {
+    let through = seen.interface.as_deref().map_or_else(String::new, |i| format!("through {i} ({})", seen.medium));
+    let (words, status) = if seen.connected { ("connected", Status::Ok) } else { ("not connected", Status::Problem) };
+    Node::row(vec![Node::badge(words, status), Node::body(through)])
+}
+
 fn page(s: &Settings, seen: &Seen) -> Node<Action> {
     let unknown = || "unknown".to_string();
     let joined = |list: &[String]| if list.is_empty() { "none".to_string() } else { list.join(", ") };
@@ -702,6 +711,7 @@ fn page(s: &Settings, seen: &Seen) -> Node<Action> {
         Node::anchor("kind"),
         Node::anchor("wifi"),
         Node::heading("The road to the internet now"),
+        connected_badge(seen),
         Node::Table { columns, rows },
     ];
     now.push(Node::muted(format!("Read from: {}.", seen.source)));

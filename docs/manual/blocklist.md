@@ -128,6 +128,13 @@ it cannot see devices that use their own encrypted DNS or fixed addresses,
 a change to a wildcard list restarts the home network, and lists are
 fetched again only when the owner, or a schedule the owner approved, asks.
 
+- With the home network out of shared mode (its routed way, which a door
+  needs), the address pool's own dnsmasq answers names on the bridge and
+  reads wick's names folder, so the exact lists (hosts and plain names)
+  keep blocking there, with no restart. The lists that block a name with
+  everything under it, and counting turned-away names, are lines of
+  NetworkManager's drop-in, which that dnsmasq does not read: they are
+  refused, with the reason, until the home network is shared again.
 - Needs: `curl` (`apt install curl`), `nmcli` and `dnsmasq`.
 - Reads: the home profile, `ip -j addr` and `iw dev` (to restart the bridge
   and its access points the first time), wick's shared drop-in, the summary

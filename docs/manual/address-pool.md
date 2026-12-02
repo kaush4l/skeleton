@@ -175,7 +175,9 @@ so this dnsmasq lends addresses only: `port=0`, and
 server (dnsmasq names itself only when it answers names on port 53), unless
 your own `dns` option names others. Once the home network leaves shared
 mode (its routed way), this dnsmasq's next plan drops `port=0` and answers
-names itself.
+names itself, reading wick's names folder (`hostsdir=/etc/wick/dnsmasq/hosts.d`,
+made first by an empty marker file) as NetworkManager's dnsmasq did: local
+names and the blocklist's exact names keep working there.
 
 The unit is something you install once (the page lists it under "needs
 something" until it is there). Save this as

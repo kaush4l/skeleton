@@ -490,9 +490,10 @@ impl Way<Blocklist> for DnsmasqHosts {
         (seen, facts)
     }
 
-    /// The only way: in use wherever NetworkManager runs the shared dnsmasq.
+    /// The only way: in use wherever NetworkManager runs the shared dnsmasq,
+    /// or the address pool's own dnsmasq answers the home bridge (UI-35).
     fn in_use(&self, _seen: &Seen, facts: &Facts) -> bool {
-        facts.home.shared
+        facts.home.shared || facts.home.answered_by_pool()
     }
 
     /// Nothing to read back from the file (it holds no choices): the lists
@@ -502,7 +503,8 @@ impl Way<Blocklist> for DnsmasqHosts {
     }
 
     fn check(&self, _old: &Settings, new: &Settings, _own: &Own, seen: &Seen, facts: &Facts) -> Vec<Problem> {
-        let mut problems: Vec<Problem> = facts.home.problem().map(Problem::general).into_iter().collect();
+        let mut problems: Vec<Problem> = facts.home.problem_for_names_files().map(Problem::general).into_iter().collect();
+        problems.extend(pool_problems(new, facts));
         // Never a plan from files that could not be read (round-2 board,
         // BD-05): what is blocked now, or what a download holds, is not known.
         if !seen.files_read {
@@ -606,7 +608,9 @@ impl Way<Blocklist> for DnsmasqHosts {
         let drop_in_wanted = !recipe.wildcard.lists.is_empty() || new.count_turned_away;
         let wildcard_changes =
             if drop_in_wanted { built.wildcard.stamp() != Some(build::stamp(&recipe.wildcard)) } else { built.wildcard.is_present() };
-        let mut folders_on = facts.home.ready();
+        // The pool's own dnsmasq reads wick's names folder itself: no
+        // drop-in, no restart of NetworkManager's (UI-35).
+        let mut folders_on = facts.home.ready() || facts.home.answered_by_pool();
         if wildcard_changes {
             let names = recipe.wildcard.lists.iter().filter_map(|l| seen.fetched(&l.id)).map(|f| f.count).sum();
             steps.push(wildcard_step(names, drop_in_wanted, &recipe_text, new.count_turned_away, facts, !folders_on && exact_wanted));
@@ -649,6 +653,24 @@ impl Way<Blocklist> for DnsmasqHosts {
         steps.extend(exempt_steps(new, seen, facts));
         Plan::new(steps)
     }
+}
+
+/// What the pool's own dnsmasq cannot do for the blocklist (UI-35): it
+/// reads wick's names folder, so exact names are blocked; names with
+/// everything under them and the diary of turned-away names are lines of
+/// NetworkManager's drop-in, which only its dnsmasq reads.
+fn pool_problems(new: &Settings, facts: &Facts) -> Vec<Problem> {
+    if !facts.home.answered_by_pool() {
+        return Vec::new();
+    }
+    let bridge = facts.home.bridge.as_deref().unwrap_or("the home bridge");
+    let why = format!("The home network ({bridge}) is out of NetworkManager's shared mode, and the address pool's own dnsmasq answers its names: it reads the exact names, not the names blocked with everything under them, nor the diary of turned-away names. Choose a hosts list instead, or put the home network back in shared mode.");
+    let mut problems: Vec<Problem> =
+        CATALOGUE.iter().filter(|l| new.chose(l) && l.matches == Matches::AndBelow).map(|l| Problem::about(l.key, why.clone())).collect();
+    if new.count_turned_away {
+        problems.push(Problem::about("count_turned_away", why));
+    }
+    problems
 }
 
 /// The `--resolve` pin for a list of your own, from the addresses its

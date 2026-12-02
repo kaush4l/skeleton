@@ -121,6 +121,7 @@ pub const WAY: WayAbout = WayAbout {
         ),
         dnsmasq::ENABLE_POOL_UNIT,
         dnsmasq::DISABLE_POOL_UNIT,
+        dnsmasq::MAKE_HOSTS_DIR,
     ],
     needs: &[
         Need { thing: Thing::Program("dnsmasq"), why: "is the address pool", install: "apt install dnsmasq-base" },
@@ -328,14 +329,17 @@ impl Way<AddressPool> for Dnsmasq {
         let automatic = time_options(interface, seen, &facts.time_served, &new.options);
         let names_by = facts.shared_by_nm.then_some(router);
         let Some(conf) = conf_text(interface, new, names_by, &automatic) else { return Err(Vec::new()) };
-        let step = Step::new(format!("Start dnsmasq of its own on {interface}, from the fixed addresses and the leases lent now"))
-            .run(Command::write_file(&check_path(interface), conf.clone()))
-            .run(check(interface))
-            .run(Command::write_file(&conf_path(interface), conf))
-            .run(Command::write_file(&hosts_path(interface), hosts_file(&new.fixed)))
-            .run(Command::write_file(&own_leases_path(interface), leases))
-            .run(dnsmasq::enable_pool_unit(interface))
-            .undo(dnsmasq::disable_pool_unit(interface));
+        let step = names_folder(
+            Step::new(format!("Start dnsmasq of its own on {interface}, from the fixed addresses and the leases lent now")),
+            &conf,
+        )
+        .run(Command::write_file(&check_path(interface), conf.clone()))
+        .run(check(interface))
+        .run(Command::write_file(&conf_path(interface), conf))
+        .run(Command::write_file(&hosts_path(interface), hosts_file(&new.fixed)))
+        .run(Command::write_file(&own_leases_path(interface), leases))
+        .run(dnsmasq::enable_pool_unit(interface))
+        .undo(dnsmasq::disable_pool_unit(interface));
         let range =
             format!("{} to {}", new.first.map(|a| a.to_string()).unwrap_or_default(), new.last.map(|a| a.to_string()).unwrap_or_default());
         let names = if facts.shared_by_nm {
@@ -399,7 +403,7 @@ impl Way<AddressPool> for Dnsmasq {
         let hosts_changes = facts.hosts.as_deref() != Some(hosts.as_str());
         let service = unit(interface);
         if conf_changes {
-            let mut step = Step::new(format!("Write the pool's settings for {interface} and restart its dnsmasq"))
+            let mut step = names_folder(Step::new(format!("Write the pool's settings for {interface} and restart its dnsmasq")), &conf)
                 .run(Command::write_file(&check_path(interface), conf.clone()))
                 .run(check(interface))
                 .run(Command::write_file(&conf_path(interface), conf));
@@ -457,6 +461,17 @@ fn ranged(new: &Settings, seen: &Seen) -> Settings {
         (ranged.first, ranged.last) = (Some(first), Some(last));
     }
     ranged
+}
+
+/// A configuration that answers names reads wick's names folder
+/// (`hostsdir=`): the folder is made first (an empty marker file), so
+/// dnsmasq finds it when it checks and starts.
+fn names_folder(step: Step, conf: &str) -> Step {
+    if conf.lines().any(|line| line == format!("hostsdir={}", dnsmasq::HOSTS_DIR)) {
+        step.run(Command::write_file(dnsmasq::HOSTS_MARKER, ""))
+    } else {
+        step
+    }
 }
 
 /// What must hold before this way takes the pool over on `interface`: a
@@ -523,6 +538,11 @@ pub fn conf_text(interface: &str, new: &Settings, names_by: Option<Ipv4Addr>, au
 "
             ));
         }
+    } else {
+        // It answers names itself: the names wick's jobs keep (local names,
+        // the blocklist's exact names) are in wick's folder, which it
+        // re-reads by itself, as NetworkManager's dnsmasq did (UI-35).
+        text.push_str(&format!("hostsdir={}\n", dnsmasq::HOSTS_DIR));
     }
     let mine: Vec<&DhcpOption> = new.options.iter().filter(|o| o.network.as_str() == interface).collect();
     for option in mine {
@@ -585,7 +605,10 @@ mod tests {
 
     // Written by hand (synthetic): the board does not run this way. The
     // addresses come from the board's recording (`ip -j addr`).
-    const CONF: &str = "# Written by wick-router (address pool, dnsmasq way). wickd rewrites it; change the pool on its page.\ninterface=br-wick\nexcept-interface=lo\nbind-interfaces\ndhcp-range=10.77.0.100,10.77.0.200,3600\ndhcp-leasefile=/var/lib/wick-dnsmasq/br-wick.leases\ndhcp-hostsfile=/etc/wick-dnsmasq/br-wick.hosts\ndhcp-name-match=set:wpad-ignore,wpad\ndhcp-ignore-names=tag:wpad-ignore\n";
+    /// The lines every configuration starts with.
+    const FIRST_LINES: &str = "# Written by wick-router (address pool, dnsmasq way). wickd rewrites it; change the pool on its page.\ninterface=br-wick\nexcept-interface=lo\nbind-interfaces\ndhcp-range=10.77.0.100,10.77.0.200,3600\ndhcp-leasefile=/var/lib/wick-dnsmasq/br-wick.leases\ndhcp-hostsfile=/etc/wick-dnsmasq/br-wick.hosts\ndhcp-name-match=set:wpad-ignore,wpad\ndhcp-ignore-names=tag:wpad-ignore\n";
+    /// The whole configuration of a pool that answers names (UI-35).
+    const CONF: &str = "# Written by wick-router (address pool, dnsmasq way). wickd rewrites it; change the pool on its page.\ninterface=br-wick\nexcept-interface=lo\nbind-interfaces\ndhcp-range=10.77.0.100,10.77.0.200,3600\ndhcp-leasefile=/var/lib/wick-dnsmasq/br-wick.leases\ndhcp-hostsfile=/etc/wick-dnsmasq/br-wick.hosts\ndhcp-name-match=set:wpad-ignore,wpad\ndhcp-ignore-names=tag:wpad-ignore\nhostsdir=/etc/wick/dnsmasq/hosts.d\n";
     const HOSTS: &str = "02:00:00:00:00:0d,10.77.0.203,pixel-9\n";
     const LEASES: &str = "1796088963 02:00:00:00:00:0d 10.77.0.203 pixel-9 01:02:00:00:00:00:0d\n";
 
@@ -635,7 +658,8 @@ mod tests {
         let proposal = propose(&running(), &[("first", "10.77.0.50"), ("last", "10.77.0.99")]);
         assert!(proposal.is_ready(), "{:?}", proposal.problems());
         let step = &proposal.plan().steps[0];
-        assert!(step.commands[0].shown().contains("dhcp-range=10.77.0.50,10.77.0.99,3600"));
+        // The names folder first (it answers names), then the checked copy.
+        assert!(step.commands[1].shown().contains("dhcp-range=10.77.0.50,10.77.0.99,3600"));
         assert_eq!(step.commands.last().map(Command::shown).as_deref(), Some("systemctl restart wick-dnsmasq@br-wick.service"));
         assert_eq!(step.impact(), Impact::High);
     }
@@ -647,7 +671,7 @@ mod tests {
         let proposal = propose(&running(), &[("first", ""), ("last", "")]);
         assert!(proposal.is_ready(), "{:?}", proposal.problems());
         let step = &proposal.plan().steps[0];
-        assert!(step.commands[0].shown().contains("dhcp-range=10.77.0.10,10.77.0.254,3600"), "{}", step.commands[0].shown());
+        assert!(step.commands[1].shown().contains("dhcp-range=10.77.0.10,10.77.0.254,3600"), "{}", step.commands[1].shown());
     }
 
     #[test]
@@ -673,13 +697,14 @@ mod tests {
         assert_eq!(
             shown,
             [
-                "write /etc/wick-dnsmasq/br-wick.check (11 lines)",
+                "write /etc/wick/dnsmasq/hosts.d/wick-folder (0 lines)",
+                "write /etc/wick-dnsmasq/br-wick.check (12 lines)",
                 "dnsmasq --test --conf-file=/etc/wick-dnsmasq/br-wick.check",
-                "write /etc/wick-dnsmasq/br-wick.conf (11 lines)",
+                "write /etc/wick-dnsmasq/br-wick.conf (12 lines)",
                 "systemctl restart wick-dnsmasq@br-wick.service",
             ]
         );
-        let conf = proposal.plan().steps[0].commands[2].shown();
+        let conf = proposal.plan().steps[0].commands[3].shown();
         assert!(
             conf.ends_with("dhcp-option=tag:br-wick,option:ntp-server,10.77.0.5\ndhcp-boot=tag:br-wick,pxelinux.0,nas,10.77.0.5\n"),
             "{conf}"
@@ -710,7 +735,8 @@ mod tests {
         let settings =
             Settings { first: Some(Ipv4Addr::new(10, 77, 0, 100)), last: Some(Ipv4Addr::new(10, 77, 0, 200)), ..Settings::default() };
         let conf = conf_text("br-wick", &settings, Some(Ipv4Addr::new(10, 77, 0, 1)), &[]).unwrap_or_default();
-        assert!(conf.starts_with(&CONF.replace(",3600", "")), "the first lines are the same as ever");
+        assert!(conf.starts_with(&FIRST_LINES.replace(",3600", "")), "the first lines are the same as ever");
+        assert!(!conf.contains("hostsdir="), "names are NetworkManager's to answer");
         assert!(conf.ends_with("port=0\ndhcp-option=option:dns-server,10.77.0.1\n"), "{conf}");
         let own_dns =
             Settings { options: vec![options::DhcpOption::parse("br-wick dns 192.0.2.53").unwrap_or_else(|e| panic!("{e}"))], ..settings };
@@ -725,6 +751,6 @@ mod tests {
     fn the_configuration_reads_back_its_range() {
         let conf = conf_file("br-wick", Ipv4Addr::new(10, 77, 0, 100), Ipv4Addr::new(10, 77, 0, 200), 0);
         assert_eq!(read_range(&conf), Some(((Ipv4Addr::new(10, 77, 0, 100), Ipv4Addr::new(10, 77, 0, 200)), 3600)));
-        assert_eq!(conf, CONF.replace(",3600", ""));
+        assert_eq!(conf, FIRST_LINES.replace(",3600", ""));
     }
 }
