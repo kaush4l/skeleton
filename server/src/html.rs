@@ -1404,11 +1404,12 @@ mod tests {
         }
         assert!(rules_for("nav.tools .menu-tab[aria-current]").contains("var(--lens)"));
         // K-73: a tool's word fits a phone's tab under its sign whole: nine
-        // letters at most. The fourth is "Lifecycle"; its page keeps its title.
+        // letters at most. "Lifecycle" opens a page that keeps its title;
+        // since Live came first (b6-live) it is in the menu on a phone.
         for (_, label, _) in TOOLS {
             assert!(label.chars().count() <= 9, "{label} is too long for the tab bar");
         }
-        assert!(status.contains("<a href=\"/lifecycle\" class=\"sign-lifecycle\"><span>Lifecycle</span></a>"), "{status}");
+        assert!(status.contains("<a href=\"/lifecycle\" class=\"sign-lifecycle more\"><span>Lifecycle</span></a>"), "{status}");
         assert!(
             rules_for("nav.tools :is(a, .menu-tab)").contains("flex-basis: auto"),
             "on the narrowest phones a tab is as wide as its word"
@@ -2047,7 +2048,7 @@ mod tests {
     fn a_frameless_owners_page_has_the_bar() {
         let owners = bare_page_start("Live speed", None, "", true);
         assert!(owners.contains("<header class=\"top bare\"><a class=\"brand\" href=\"/\">"), "{owners}");
-        assert!(owners.contains("<a href=\"/state\" class=\"sign-state\"><span>State</span></a></nav></header>"), "{owners}");
+        assert!(owners.contains("<a href=\"/state\" class=\"sign-state more\"><span>State</span></a></nav></header>"), "{owners}");
         assert!(!bare_page_start("Log in", None, "", false).contains("<header"), "the login has no bar");
     }
 

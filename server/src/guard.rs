@@ -1150,7 +1150,7 @@ pub fn harden(headers: &mut HeaderMap) {
 
 fn harden_for(tls: bool, headers: &mut HeaderMap) {
     let set = [
-        ("content-security-policy", "default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'"),
+        ("content-security-policy", "default-src 'none'; style-src 'self'; script-src 'self'; connect-src 'self'; img-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'"),
         ("x-content-type-options", "nosniff"),
         // Not "no-referrer": under it a browser sends `Origin: null` even on a
         // form post to this site, which the Origin check refuses (see the test

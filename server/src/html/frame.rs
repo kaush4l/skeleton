@@ -156,8 +156,10 @@ pub fn bare_page_start(title: &str, theme: Option<&str>, extra_head: &str, bar: 
     );
     if bar {
         out.push_str("<a class=\"skip\" href=\"#main\">Skip to the page</a><header class=\"top bare\"><a class=\"brand\" href=\"/\"><span class=\"mark\" aria-hidden=\"true\"></span><span class=\"name\">wick-router</span></a><nav class=\"tools\" aria-label=\"Tools\">");
-        for (path, label, sign) in TOOLS {
-            out.push_str(&format!("<a href=\"{path}\" class=\"sign-{sign}\"><span>{label}</span></a>"));
+        for (index, (path, label, sign)) in TOOLS.iter().enumerate() {
+            // As in the frame: past a phone's tabs, shown from 1024 px.
+            let more = if index >= TABS_ON_A_PHONE { " more" } else { "" };
+            out.push_str(&format!("<a href=\"{path}\" class=\"sign-{sign}{more}\"><span>{label}</span></a>"));
         }
         out.push_str("</nav></header>");
     }
@@ -176,7 +178,8 @@ pub(super) fn shape_class(shape: Shape) -> &'static str {
 /// tab bar draws over them (`sign-<name>` in the stylesheet). A word fits a
 /// phone's tab whole, so at most nine letters: "Lifecycle" opens the page
 /// titled "How a change happens" (K-73).
-pub(super) const TOOLS: [(&str, &str, &str); 5] = [
+pub(super) const TOOLS: [(&str, &str, &str); 6] = [
+    ("/live", "Live", "live"),
     ("/", "Status", "status"),
     ("/guide", "Guide", "guide"),
     ("/concepts", "Concepts", "concepts"),

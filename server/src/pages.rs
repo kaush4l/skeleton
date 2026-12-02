@@ -529,7 +529,7 @@ fn schedule_banner(note: &str, news: bool) -> Node<Action> {
     Node::card(vec![Node::row(vec![badge, Node::body(note.to_string()), Node::link("Schedules", Action::open("schedules"))])])
 }
 
-fn waiting_lines(life: &Lifecycle, now: Duration) -> Vec<String> {
+pub(crate) fn waiting_lines(life: &Lifecycle, now: Duration) -> Vec<String> {
     let title = |job: &str| life.concept(job).map(|c| c.about().title).unwrap_or("a job");
     let mut lines = Vec::new();
     if let Some((_, job, seconds)) = life.in_flight(now) {
