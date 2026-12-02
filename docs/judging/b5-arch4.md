@@ -12,14 +12,14 @@ board; no server was started.
 |---|---|---|---|---|
 | ARCH-4 (the module) | fixed | `simulated::test_board::tests::*` (6, written first and seen failing on a stub) | `65b8094` | new `simulated/test_board.rs`: a board said by name, a job on it probed, adopted and looked at in one line |
 | ARCH-4 (recordings beside their readers) | fixed | `every_old_recording_is_gathered_the_same` (one-off, removed after it passed) | `65b8094` | each program's `RECORDED`, gathered in `programs::RECORDINGS`; `simulated.rs` keeps no list and names no job |
-| ARCH-4 (`fn adopted` gone, boards on the module) | fixed | the whole router suite, unchanged in every expected text | `93d0530`, `bb…` (gatekeeper group), `…` (uplink group), `…` (last group) | 24 copies and 7 variants of the helper gone; 54 overlays that fell through to a fresh machine are Boards |
+| ARCH-4 (`fn adopted` gone, boards on the module) | fixed | the whole router suite, unchanged in every expected text | `93d0530`, `321a081`, `45c47a4`, `675bc34` | 24 copies and 7 variants of the helper gone; 54 overlays that fell through to a fresh machine are Boards |
 | ARCH-1 left-over (three networks) | fixed | `simulated::test_board::tests::on_three_networks_every_page_that_lists_networks_lists_three` (fails on the two-network board: no `br-iot`) | `93d0530` | `Board::with_three_networks`; `dnsmasq::with_guest_network` moved into the module |
 | writing-a-job section 13 | fixed | none (a document) | `69aea3c` | shows the module; sections 8 and 16 say where a recording goes |
 
 Commits, in order: `65b8094` (recordings and module), `aecacaf` (merge, part 1), `93d0530`
-(networks' callers), then one commit per group of job folders (gatekeeper, doors, sharing, pool,
-home network; uplink, load balancing, roads, tunnel, Wi-Fi; the rest), `69aea3c` (documents),
-the merge of part 2 and this record. `git log --oneline e2acc3a..dev/b5-arch4` lists them.
+(networks' callers), `321a081` (gatekeeper, doors, sharing, pool, home network), `45c47a4`
+(uplink, load balancing, roads, tunnel, Wi-Fi), `675bc34` (the rest), `69aea3c` (documents),
+`3730805` (merge, part 2), and this record. The router suite was green at every commit.
 
 ## The module
 
@@ -133,4 +133,16 @@ run over test code by a script in `scratchpad/arch4/test_copies.py`; the rule it
 
 ## The gate
 
-See below (filled in after `scripts/check.sh` on the last commit).
+`scripts/check.sh` on `3730805` (dev/firmware `41704ef` merged): **exit 0**. fmt, clippy
+`-D warnings`, every test (2,262 passed, 0 failed, 1 ignored; the router package 1,562 with the
+seven new module tests), the one-minute release soak, the board build. cargo-deny and cargo-audit
+NOT CHECKED (not installed). Also before the merge, on `69aea3c`: exit 0.
+
+Board binary (`aarch64-unknown-linux-musl`, release, the gate's flags): **8,710,488 bytes**, budget
+12,000,000. The state lane's record gives 8,710,152 for `dev/firmware` after its part 2, built in
+another folder; on `69aea3c` (base `21f0ca8`) the gate gave 8,682,264 against that record's
+8,682,088 for its own base. So +336 (+176) bytes against numbers measured elsewhere, not on this
+folder; I did not build the base here (one build folder only, short disk). Only test code and
+constants that only the simulated machine reads changed, so the production code should not move;
+the small difference is unexplained and not verified: a build of `dev/firmware` in this folder
+would settle it.
