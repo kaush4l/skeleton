@@ -183,7 +183,10 @@ Every value here is passed in by the caller and returned by value or by borrow.
 | places | where each stage happens in the code, for `/lifecycle` and `docs/lifecycle.md` | `PLACES`, `Spot`, `Part`, `places::markdown` | `server/src/places.rs` |
 | pages | the HTML routes: overview, job pages, plans, guide, lifecycle, old menus, login | `pages::routes`, `pages::job_page`, `pages::propose`, `pages::act` | `server/src/pages.rs` |
 | status page's shape | four tiles under the title, what waits and how the network has been open, every other card a shut fold (UX-35) | `status::status_tiles`, `status::status_tree` | `server/src/pages/status.rs` |
-| HTML renderer | draws a `Node` tree as HTML, every value escaped | `html::node`, `html::draw`, `html::escape` | `server/src/html.rs` |
+| HTML renderer | draws a `Node` tree as HTML, every value escaped | `html::node`, `html::draw` | `server/src/html.rs` |
+| escaping | every value written into a page goes through it; below both the renderer and the skins (ARCH-13) | `escape::escape` | `server/src/escape.rs` |
+| page frame | the head, skip link, top bar and its tools, the layout's menu, the banners, the keep countdown's script (ARCH-10) | `frame::page`, `frame::bare_page_start` | `server/src/html/frame.rs` |
+| guide Markdown | a small Markdown subset drawn safely for the guide and the chapters (ARCH-10) | `markdown::markdown` | `server/src/html/markdown.rs` |
 | rows editor | a list drawn as rows: an input per word (a choice for a column of fixed words), a remove box per row, blank rows to add; marks the cells a problem names (UI-16) | `rows::draw`, `rows::cells_named` | `server/src/html/rows.rs` |
 | stylesheet | the stylesheet wickd serves: the theme tokens, the skins' plain base kept to skinned pages, wick's own look kept to the rest (`.wick`), minified, built once at start | `stylesheet`, `scoped`, `minify` | `server/src/html/stylesheet.rs` |
 | text renderer | draws a `Node` tree as text for agents, values cleaned | `text::render`, `text::clean` | `server/src/text.rs` |

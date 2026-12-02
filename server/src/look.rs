@@ -43,7 +43,7 @@ use wick_core::{Action, Allow, Answer, Field, Level, Look, Node, WayAbout};
 use wick_router::layout::Layout;
 use wick_router::programs::{hostname, ip, proc};
 
-use crate::html::escape;
+use crate::escape::escape;
 use crate::lifecycle::{Asking, Lifecycle, Said};
 
 /// A look drawn over a layout's frame.

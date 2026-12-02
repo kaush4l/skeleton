@@ -47,6 +47,7 @@ mod cli;
 mod concepts;
 mod config;
 mod dropin;
+mod escape;
 mod gate;
 mod graphs;
 mod guard;
