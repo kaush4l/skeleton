@@ -12,6 +12,10 @@
 //! for wickd to read more of what it sent: what it sent stays in the
 //! machine's own socket buffer, outside wickd.
 //!
+//! Under TLS the pacer reads above it, from what TLS has decrypted (B6): a
+//! body's allowance counted in TLS records would be spent on their framing
+//! and leave the body's last record half read, never finished.
+//!
 //! It parses nothing: it counts bytes and watches three facts the web
 //! layer tells it ([`Pace`]): a request is in service (`steady.rs`), its
 //! body is wanted (`gate.rs`), an answer is in hand and not yet taken
@@ -267,16 +271,13 @@ impl<T: ActixStream> ActixStream for Paced<T> {
 }
 
 /// A connection's TCP stream and its pace, from what the web server hands
-/// a new connection (`on_connect`): plain, or under TLS.
+/// a new connection (`on_connect`): plain, or TLS (paced above it, B6).
 pub fn stream_of(io: &dyn std::any::Any) -> Option<(&actix_web::rt::net::TcpStream, Rc<Pace>)> {
     use actix_tls::accept::rustls_0_23::TlsStream;
     use actix_web::rt::net::TcpStream;
     match io.downcast_ref::<Paced<TcpStream>>() {
         Some(plain) => Some((plain.get_ref(), plain.pace())),
-        None => io.downcast_ref::<TlsStream<Paced<TcpStream>>>().map(|tls| {
-            let paced = (**tls).get_ref().0;
-            (paced.get_ref(), paced.pace())
-        }),
+        None => io.downcast_ref::<Paced<TlsStream<TcpStream>>>().map(|tls| ((**tls.get_ref()).get_ref().0, tls.pace())),
     }
 }
 

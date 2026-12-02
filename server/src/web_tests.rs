@@ -1116,3 +1116,224 @@ fn a_crowd_holding_answers_over_the_limit_is_cut_and_a_reading_client_gets_its_p
     stop(running);
     let _ = std::fs::remove_dir_all(folder);
 }
+
+/// What one connection is answered when `pieces` are sent with `pause`
+/// between them (head first): the status of its answer.
+fn status_of_pieces(address: SocketAddr, pieces: &[&[u8]], pause: Duration) -> u16 {
+    let mut stream = connect(address);
+    for (at, piece) in pieces.iter().enumerate() {
+        if at > 0 {
+            std::thread::sleep(pause);
+        }
+        assert!(stream.write_all(piece).is_ok());
+        let _ = stream.flush();
+    }
+    let mut head = Vec::new();
+    let mut byte = [0u8; 1];
+    while !head.ends_with(b"\r\n\r\n") && stream.read(&mut byte).is_ok_and(|n| n == 1) {
+        head.push(byte[0]);
+    }
+    String::from_utf8_lossy(&head).split(' ').nth(1).and_then(|s| s.parse().ok()).unwrap_or(0)
+}
+
+/// B6: a phone sends a form's head and its body in separate packets. The
+/// body that arrives after the head (a pause, several pieces) is read and
+/// the form answered; it is not refused 408 (RUN-21's pacer).
+#[test]
+fn a_body_sent_after_its_head_is_read_and_answered() {
+    let (wick, folder) = test_wick("web-late-body");
+    let running = start(&wick, limits(), 64);
+    let head =
+        format!("POST /login HTTP/1.1\r\nHost: {HOST}\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 3\r\n\r\n");
+    let whole = status_of_pieces(running.address, &[format!("{head}a=1").as_bytes()], Duration::ZERO);
+    assert_ne!(whole, 408, "in one packet");
+    let late = status_of_pieces(running.address, &[head.as_bytes(), b"a=1"], Duration::from_millis(1000));
+    assert_eq!(late, whole, "the body a second after its head");
+    let pieces = status_of_pieces(running.address, &[head.as_bytes(), b"a", b"=", b"1"], Duration::from_millis(200));
+    assert_eq!(pieces, whole, "the body in several delayed pieces");
+    let trickle =
+        format!("POST /login HTTP/1.1\r\nHost: {HOST}\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 30\r\n\r\n");
+    let began = Instant::now();
+    assert_eq!(
+        status_of_pieces(running.address, &[trickle.as_bytes(), b"a", b"="], Duration::from_millis(300)),
+        408,
+        "a body not whole in time"
+    );
+    assert!(began.elapsed() < Duration::from_secs(8), "at body_timeout_seconds: {:?}", began.elapsed());
+    stop(running);
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+/// A test client's verifier that takes any certificate: the test server's
+/// own is self-signed, and what is tested is the reading, not the trust.
+#[derive(Debug)]
+struct AnyCertificate(Arc<rustls::crypto::CryptoProvider>);
+
+impl rustls::client::danger::ServerCertVerifier for AnyCertificate {
+    fn verify_server_cert(
+        &self,
+        _: &rustls::pki_types::CertificateDer<'_>,
+        _: &[rustls::pki_types::CertificateDer<'_>],
+        _: &rustls::pki_types::ServerName<'_>,
+        _: &[u8],
+        _: rustls::pki_types::UnixTime,
+    ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
+        Ok(rustls::client::danger::ServerCertVerified::assertion())
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        certificate: &rustls::pki_types::CertificateDer<'_>,
+        signature: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls12_signature(message, certificate, signature, &self.0.signature_verification_algorithms)
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        certificate: &rustls::pki_types::CertificateDer<'_>,
+        signature: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls13_signature(message, certificate, signature, &self.0.signature_verification_algorithms)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+        self.0.signature_verification_algorithms.supported_schemes()
+    }
+}
+
+/// The real web server over TLS (wickd's own self-signed certificate made
+/// in `folder`), like `start`.
+fn start_tls(wick: &web::Data<Wick>, folder: &std::path::Path) -> Running {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap_or_else(|e| panic!("{e}"));
+    let address = listener.local_addr().unwrap_or_else(|e| panic!("{e}"));
+    let served = crate::tls::served(folder, None, &[address], &[]).unwrap_or_else(|e| panic!("{e}"));
+    let slots = Slots::new(64, Peers::new(Vec::new(), false));
+    let (tell, told) = std::sync::mpsc::channel();
+    let shared = wick.clone();
+    let thread = std::thread::spawn(move || {
+        actix_web::rt::System::new().block_on(async move {
+            match web_server(shared, &limits(), slots, vec![(address, listener)], Some(served.config)) {
+                Ok(server) => {
+                    let _ = tell.send(Some(server.handle()));
+                    let _ = server.await;
+                }
+                Err(why) => {
+                    eprintln!("{why}");
+                    let _ = tell.send(None);
+                }
+            }
+        });
+    });
+    let handle = told.recv().ok().flatten().unwrap_or_else(|| panic!("the web server did not start"));
+    Running { handle, address, thread }
+}
+
+/// What one TLS connection is answered when `pieces` are sent, each its
+/// own TLS record and packet, with `pause` between them.
+fn status_of_tls_pieces(address: SocketAddr, pieces: &[&[u8]], pause: Duration) -> u16 {
+    let provider = Arc::new(rustls_graviola::default_provider());
+    let config = rustls::ClientConfig::builder_with_provider(Arc::clone(&provider))
+        .with_safe_default_protocol_versions()
+        .unwrap_or_else(|e| panic!("{e}"))
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(AnyCertificate(provider)))
+        .with_no_client_auth();
+    let name = rustls::pki_types::ServerName::try_from("127.0.0.1").unwrap_or_else(|e| panic!("{e}"));
+    let connection = rustls::ClientConnection::new(Arc::new(config), name).unwrap_or_else(|e| panic!("{e}"));
+    let mut stream = rustls::StreamOwned::new(connection, connect(address));
+    for (at, piece) in pieces.iter().enumerate() {
+        if at > 0 {
+            std::thread::sleep(pause);
+        }
+        assert!(stream.write_all(piece).is_ok());
+        assert!(stream.flush().is_ok());
+    }
+    let mut head = Vec::new();
+    let mut byte = [0u8; 1];
+    while !head.ends_with(b"\r\n\r\n") && stream.read(&mut byte).is_ok_and(|n| n == 1) {
+        head.push(byte[0]);
+    }
+    String::from_utf8_lossy(&head).split(' ').nth(1).and_then(|s| s.parse().ok()).unwrap_or(0)
+}
+
+/// B6 over TLS, as the owner's phone met it: the body in records of its
+/// own after the head's is read, not refused 408. A body that trickles
+/// past `body_timeout_seconds` is still 408.
+#[test]
+fn over_tls_a_body_sent_after_its_head_is_read_and_answered() {
+    let (wick, folder) = test_wick("web-late-body-tls");
+    let running = start_tls(&wick, &folder);
+    let head =
+        format!("POST /login HTTP/1.1\r\nHost: {HOST}\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 3\r\n\r\n");
+    let whole = status_of_tls_pieces(running.address, &[format!("{head}a=1").as_bytes()], Duration::ZERO);
+    assert_ne!(whole, 408, "in one record");
+    assert_ne!(whole, 0, "answered");
+    let late = status_of_tls_pieces(running.address, &[head.as_bytes(), b"a=1"], Duration::from_millis(1000));
+    assert_eq!(late, whole, "the body a second after its head");
+    let pieces = status_of_tls_pieces(running.address, &[head.as_bytes(), b"a", b"=", b"1"], Duration::from_millis(200));
+    assert_eq!(pieces, whole, "the body in several delayed records");
+    let trickle =
+        format!("POST /login HTTP/1.1\r\nHost: {HOST}\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 30\r\n\r\n");
+    let began = Instant::now();
+    assert_eq!(
+        status_of_tls_pieces(running.address, &[trickle.as_bytes(), b"a", b"="], Duration::from_millis(300)),
+        408,
+        "a body not whole in time"
+    );
+    assert!(began.elapsed() < Duration::from_secs(8), "at body_timeout_seconds: {:?}", began.elapsed());
+    stop(running);
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+/// B6: `Expect: 100-continue` (curl with a body over 1 KiB): wickd says
+/// 100 Continue, the client then sends its body, and the request is
+/// answered, plain and over TLS.
+#[test]
+fn a_client_that_waits_for_100_continue_sends_its_body_and_is_answered() {
+    let body = format!("a={}", "x".repeat(6 * 1024));
+    let head = format!(
+        "POST /login HTTP/1.1\r\nHost: {HOST}\r\nContent-Type: application/x-www-form-urlencoded\r\nExpect: 100-continue\r\nContent-Length: {}\r\n\r\n",
+        body.len()
+    );
+    // Send the head, read the interim 100, then the body; the final status.
+    fn after_continue<S: Read + Write>(stream: &mut S, head: &str, body: &str) -> (bool, u16) {
+        let read_head = |stream: &mut S| {
+            let mut got = Vec::new();
+            let mut byte = [0u8; 1];
+            while !got.ends_with(b"\r\n\r\n") && stream.read(&mut byte).is_ok_and(|n| n == 1) {
+                got.push(byte[0]);
+            }
+            String::from_utf8_lossy(&got).split(' ').nth(1).and_then(|s| s.parse::<u16>().ok()).unwrap_or(0)
+        };
+        assert!(stream.write_all(head.as_bytes()).is_ok() && stream.flush().is_ok());
+        let first = read_head(stream);
+        assert!(stream.write_all(body.as_bytes()).is_ok() && stream.flush().is_ok());
+        let last = if first == 100 { read_head(stream) } else { first };
+        (first == 100, last)
+    }
+    let (wick, folder) = test_wick("web-continue");
+    let running = start(&wick, limits(), 64);
+    let (continued, status) = after_continue(&mut connect(running.address), &head, &body);
+    assert!(continued, "100 Continue is sent on a plain connection");
+    assert!(status != 408 && status != 0, "answered: {status}");
+    stop(running);
+    let running = start_tls(&wick, &folder);
+    let provider = Arc::new(rustls_graviola::default_provider());
+    let config = rustls::ClientConfig::builder_with_provider(Arc::clone(&provider))
+        .with_safe_default_protocol_versions()
+        .unwrap_or_else(|e| panic!("{e}"))
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(AnyCertificate(provider)))
+        .with_no_client_auth();
+    let name = rustls::pki_types::ServerName::try_from("127.0.0.1").unwrap_or_else(|e| panic!("{e}"));
+    let connection = rustls::ClientConnection::new(Arc::new(config), name).unwrap_or_else(|e| panic!("{e}"));
+    let mut stream = rustls::StreamOwned::new(connection, connect(running.address));
+    let (continued, status) = after_continue(&mut stream, &head, &body);
+    assert!(continued, "100 Continue is sent over TLS");
+    assert!(status != 408 && status != 0, "answered over TLS: {status}");
+    stop(running);
+    let _ = std::fs::remove_dir_all(folder);
+}

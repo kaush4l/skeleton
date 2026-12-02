@@ -791,16 +791,18 @@ fn web_server(
                 let mut config = config.clone();
                 config.alpn_protocols.insert(0, b"http/1.1".to_vec());
                 builder.listen(name, listener, move || {
-                    type Tls = actix_tls::accept::rustls_0_23::TlsStream<Paced<TcpStream>>;
+                    // The pacer reads above TLS (B6): it counts what the web
+                    // server is handed, not TLS records, whose framing would
+                    // eat a body's allowance and leave its record half read.
+                    type Tls = Paced<actix_tls::accept::rustls_0_23::TlsStream<TcpStream>>;
                     type Failed = actix_tls::accept::TlsError<std::io::Error, actix_http::error::DispatchError>;
-                    let paced = |io: TcpStream| async move { Ok::<_, Failed>(Paced::new(io)) };
                     let accept = actix_tls::accept::rustls_0_23::Acceptor::new(config.clone()).map_err(|e| e.into_service_error());
-                    let peer = |io: Tls| async move {
-                        let from = (*io).get_ref().0.get_ref().peer_addr().ok();
-                        Ok::<_, Failed>((io, actix_http::Protocol::Http1, from))
+                    let peer = |io: actix_tls::accept::rustls_0_23::TlsStream<TcpStream>| async move {
+                        let from = (*io).get_ref().0.peer_addr().ok();
+                        Ok::<_, Failed>((Paced::new(io), actix_http::Protocol::Http1, from))
                     };
                     let service = http_service!(Tls, shared, limits, slots, counted, address).map_err(actix_tls::accept::TlsError::Service);
-                    actix_service::fn_service(paced).and_then(accept).and_then(actix_service::fn_service(peer)).and_then(service)
+                    accept.and_then(actix_service::fn_service(peer)).and_then(service)
                 })
             }
         }
