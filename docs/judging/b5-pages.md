@@ -114,3 +114,44 @@ and keeps only the `Impact`, not the declared `does`; matching a command to its 
 passed, none failed**, the soak (8 clients, 0 broken, p99 43 ms), the board binary
 **8,682,200 bytes** of 12,000,000. cargo-deny and cargo-audit: NOT CHECKED (not installed).
 Lines in other lanes' files this step: `server/src/lifecycle.rs`, the one place given (and its test).
+
+# Step B (after the look's part 2 merged at `274b9f8`)
+
+| id | state | the test's name | commit | what changed, in one line |
+|---|---|---|---|---|
+| K-23 with ARCH-8 | fixed in part | `html::tests::numbers_line_up_and_a_plans_changes_are_marked`, `html::tests::a_name_and_its_value_sit_together` | 39c7c25 | a column carries `ColumnKind` (plain, term, before, after); `html::table` matches the kind, never a column's words |
+| K-13 | fixed | `html::tests::a_skinned_page_draws_plain_controls` | 43c514f | `Skin::toggle_as_pair` (one method in `look.rs`); Tabs draws on and off as Enable and Disable, a radiogroup, 44 px on a phone |
+| the state lane's need 1 | fixed | `pages::tests::the_guide_pages_are_built_in` | d3acbd2 | `/guide/the-state` is served and listed in `GUIDE_INDEX`; the route table names `GET /api/state` and `GET /api/state/{table}` |
+| ARCH-10 | fixed | the whole suite (no interface changed); `escape::tests::an_invisible_character_is_shown_not_obeyed`; markdown's nine tests in `html/markdown.rs` | 9642783 | `html.rs` is the tree; `html/frame.rs` the frame; `html/markdown.rs` the guide's Markdown; `escape.rs` below both the renderer and the skins |
+
+How each was seen failing: K-23's test did not compile (`ColumnName::term`, `.before()`,
+`.after()`), and its second half draws the old words with no kind and expects plain columns; K-13's
+found no `toggle_pair` and no `Skin::toggle_as_pair`; the guide's found no `the-state` and no
+`GUIDE_INDEX`. ARCH-10 changes no behaviour: the 540 server tests pass before and after.
+
+Numbers: `html.rs` 2,981 lines → 2,147 (with its tests); `frame.rs` 480, `markdown.rs` 395,
+`escape.rs` 37. The renderer's matches on a column's words: 3 (`"old value"`, `"new value"`,
+`"term"`) → 0. `look.rs` uses nothing of `html` any more. `field` is 120 lines (its known row
+allows 128).
+
+What is not done of ARCH-8: a picture named by the tree (the monitor still finds where a picture
+goes in its own drawn HTML, `monitor.rs`) and `Action::Admin { act: String }`; numbers and
+moments are still told by their cells' text (not by a column's name). The modules in a circle in
+the server stay 5 (ARCH-13's row): the html/look pair is gone, other pairs remain.
+
+Lines in other lanes' files (rule 3, the call only): twelve job lines `ColumnName::new("expert
+term", "term")` → `ColumnName::term()` (board, wireless network, address pool, tunnel, system,
+home network, hosting, traffic shaping, name lookup, IPv6, uplink); `core/src/screen.rs:792` the
+diff's two columns `.before()`, `.after()`; `look.rs` one method (K-13) and its `use` line
+(ARCH-10); `main.rs` `mod escape;`; `core/src/lib.rs` one added `pub use node::ColumnKind;`;
+`docs/engineering/concepts.md` three rows and the renderer's row without `html::escape`.
+
+Decisions to propose: **P-3** a column says what it holds (`ColumnKind`), a renderer reads no
+column's words; **P-4** a skin may ask for a control's old-product form (`toggle_as_pair`), the
+field stays one kind.
+
+## The gate (step B)
+
+`scripts/check.sh` exits 0 on `9642783` with `dev/firmware` `274b9f8` merged: **2,274 tests
+passed, none failed**, the soak (8 clients, 0 broken, p99 44.6 ms), the board binary
+**8,731,440 bytes** of 12,000,000. cargo-deny and cargo-audit: NOT CHECKED (not installed).

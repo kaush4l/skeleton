@@ -550,7 +550,7 @@ fn draw_page(s: &Settings, seen: &Seen) -> Node<Action> {
         ("Lent right now", "active leases", lent),
     ];
     let rows = rows.into_iter().map(|(plain, expert, value)| vec![Node::body(plain), Node::muted(expert), Node::body(value)]).collect();
-    let columns = vec![ColumnName::new("what", "setting"), ColumnName::new("expert term", "term"), ColumnName::new("now", "value")];
+    let columns = vec![ColumnName::new("what", "setting"), ColumnName::term(), ColumnName::new("now", "value")];
     let mut now = vec![Node::heading("The pool now"), Node::Table { columns, rows }, Node::muted(format!("Read from: {}.", seen.source))];
     for note in &seen.notes {
         now.push(Node::row(vec![Node::badge("could not read", Status::Warning), Node::body(note.clone())]));

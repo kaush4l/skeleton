@@ -43,7 +43,7 @@ use wick_core::{Action, Allow, Answer, Field, Level, Look, Node, WayAbout};
 use wick_router::layout::Layout;
 use wick_router::programs::{hostname, ip, proc};
 
-use crate::html::escape;
+use crate::escape::escape;
 use crate::lifecycle::{Asking, Lifecycle, Said};
 
 /// A look drawn over a layout's frame.
@@ -102,6 +102,13 @@ impl Skin {
     /// chosen.
     pub fn menu_on_top(self) -> bool {
         self == Skin::DarkBar
+    }
+
+    /// Does this skin draw an on and off setting as a pair of choices
+    /// (Enable, Disable), as the old product did, instead of a checkbox
+    /// (K-13)?
+    pub fn toggle_as_pair(self) -> bool {
+        self == Skin::BlueTabs
     }
 }
 

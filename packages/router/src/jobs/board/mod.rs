@@ -201,7 +201,7 @@ fn fact(plain: &str, expert: &str, value: Node<Action>) -> Vec<Node<Action>> {
 
 /// A facts table.
 fn facts(rows: Vec<Vec<Node<Action>>>) -> Node<Action> {
-    let columns = vec![ColumnName::new("what", "fact"), ColumnName::new("expert term", "term"), ColumnName::new("on this board", "value")];
+    let columns = vec![ColumnName::new("what", "fact"), ColumnName::term(), ColumnName::new("on this board", "value")];
     Node::Table { columns, rows }
 }
 

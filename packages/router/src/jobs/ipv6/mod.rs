@@ -597,7 +597,7 @@ fn page(s: &Settings, seen: &Seen) -> Node<Action> {
         ("DHCPv6", "DHCPv6 server", s.dhcpv6.value().to_string()),
     ];
     let rows = rows.into_iter().map(|(plain, expert, value)| vec![Node::body(plain), Node::muted(expert), Node::body(value)]).collect();
-    let columns = vec![ColumnName::new("what", "setting"), ColumnName::new("expert term", "term"), ColumnName::new("now", "value")];
+    let columns = vec![ColumnName::new("what", "setting"), ColumnName::term(), ColumnName::new("now", "value")];
     let mut home =
         vec![Node::heading("IPv6 at home now"), Node::Table { columns, rows }, Node::muted(format!("Read from: {}.", seen.source))];
     for note in &seen.notes {

@@ -469,7 +469,7 @@ fn draw_page(s: &Settings, seen: &Seen) -> Node<Action> {
 
 fn table(rows: Vec<(&str, &str, Node<Action>)>) -> Node<Action> {
     let rows = rows.into_iter().map(|(plain, expert, value)| vec![Node::body(plain), Node::muted(expert), value]).collect();
-    let columns = vec![ColumnName::new("what", "setting"), ColumnName::new("expert term", "term"), ColumnName::new("now", "value")];
+    let columns = vec![ColumnName::new("what", "setting"), ColumnName::term(), ColumnName::new("now", "value")];
     Node::Table { columns, rows }
 }
 

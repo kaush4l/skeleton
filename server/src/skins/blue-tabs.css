@@ -528,6 +528,7 @@
      WCAG 2.5.8): chips, folds, parts and sub-tabs 44 px tall, a "?" 24 px. */
   .skin-blue-tabs main .row > a, .skin-blue-tabs main .card > a, .skin-blue-tabs main .help-head a, .skin-blue-tabs nav.menu ul.parts a, .skin-blue-tabs .subtabs > li > a { display: flex; align-items: center; min-block-size: 44px; }
   .skin-blue-tabs main details > summary { min-block-size: 44px; padding-block: 12px; box-sizing: border-box; }
+  .skin-blue-tabs main .pair label { display: inline-flex; align-items: center; min-block-size: 44px; margin-inline-end: 16px; }
   .skin-blue-tabs main details.help > summary { width: 24px; height: 24px; min-block-size: 0; padding: 0; box-sizing: border-box; line-height: 22px; text-align: center; }
   .skin-blue-tabs .tabbar > li > a,
   .skin-blue-tabs .subtabs > li > a { padding: 4px 8px; }
