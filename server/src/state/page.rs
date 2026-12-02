@@ -86,22 +86,28 @@ pub fn list_screen(wick: &Wick) -> Node<Action> {
     }
 }
 
-/// One table's page, or None when no table has this id.
-pub fn table_screen(wick: &Wick, id: &str) -> Option<Node<Action>> {
-    let most = usize::try_from(wick.parameter(&STATE_ROWS_SHOWN)).unwrap_or(usize::MAX);
+/// How many rows a table's page or answer copies out (`state_rows_shown`).
+pub fn rows_shown(wick: &Wick) -> usize {
+    usize::try_from(wick.parameter(&STATE_ROWS_SHOWN)).unwrap_or(usize::MAX)
+}
+
+/// One table as read for its page or the API: its count, at most `most`
+/// rows, and for a machine table how it was read and who touches it.
+pub struct One {
+    pub counted: Counted,
+    pub rows: Vec<Row>,
+    pub machine: Option<(machine::Read, Vec<machine::Toucher>)>,
+}
+
+/// Read one table, or None when no table has this id. A machine table asks
+/// at most its question; a table in memory or on disk asks nothing.
+pub fn one(wick: &Wick, id: &str, most: usize) -> Option<One> {
     if let Some(found) = TABLES.iter().find(|t| t.table.id == id) {
         let reads = machine::asking(wick);
-        let read = machine::read(found, &reads, wick.machine.as_ref(), most);
+        let mut read = machine::read(found, &reads, wick.machine.as_ref(), most);
         let touched = machine::touched_by(found, wick.life().concepts());
-        let mut how = vec![Node::heading("How it was read")];
-        how.push(Node::body(format!("Questions asked of the machine for this page: {}.", read.asked)));
-        how.extend(read.notes.into_iter().map(Node::muted));
-        how.push(Node::heading("Who reads and changes it"));
-        if touched.is_empty() {
-            how.push(Node::muted("No way declares it."));
-        }
-        how.extend(touched.into_iter().map(|(job, way, what)| Node::link(format!("{job}, way {way}: {what}"), Action::open(job))));
-        return Some(screen(&read.counted, &read.rows, most, Node::card(how)));
+        let (counted, rows) = (read.counted, std::mem::take(&mut read.rows));
+        return Some(One { counted, rows, machine: Some((read, touched)) });
     }
     let in_memory = memory(wick, 0).iter().any(|(c, _)| c.table.id == id);
     let (counted, rows) = if in_memory {
@@ -109,12 +115,35 @@ pub fn table_screen(wick: &Wick, id: &str) -> Option<Node<Action>> {
     } else {
         disk::disk(wick, &|table| if table == id { most } else { 0 }).into_iter().find(|(c, _)| c.table.id == id)?
     };
-    let held = match counted.table.held {
-        Held::Memory => "It is held in wickd's memory and counted by the part that holds it, under that part's own lock.",
-        Held::Disk => "It is held in a file; the page reads its size from the file system and never shows a file's text.",
-        Held::Machine => "It is held by the machine.",
+    Some(One { counted, rows, machine: None })
+}
+
+/// One table's page, or None when no table has this id.
+pub fn table_screen(wick: &Wick, id: &str) -> Option<Node<Action>> {
+    let most = rows_shown(wick);
+    let found = one(wick, id, most)?;
+    let more = match found.machine {
+        Some((read, touched)) => {
+            let mut how = vec![Node::heading("How it was read")];
+            how.push(Node::body(format!("Questions asked of the machine for this page: {}.", read.asked)));
+            how.extend(read.notes.into_iter().map(Node::muted));
+            how.push(Node::heading("Who reads and changes it"));
+            if touched.is_empty() {
+                how.push(Node::muted("No way declares it."));
+            }
+            how.extend(touched.into_iter().map(|(job, way, what)| Node::link(format!("{job}, way {way}: {what}"), Action::open(job))));
+            Node::card(how)
+        }
+        None => {
+            let held = match found.counted.table.held {
+                Held::Memory => "It is held in wickd's memory and counted by the part that holds it, under that part's own lock.",
+                Held::Disk => "It is held in a file; the page reads its size from the file system and never shows a file's text.",
+                Held::Machine => "It is held by the machine.",
+            };
+            Node::card(vec![Node::heading("Where it is held"), Node::body(held)])
+        }
     };
-    Some(screen(&counted, &rows, most, Node::card(vec![Node::heading("Where it is held"), Node::body(held)])))
+    Some(screen(&found.counted, &found.rows, most, more))
 }
 
 /// The renderer's page for the owner, with what this table adds and the
@@ -154,7 +183,7 @@ fn links_as_markdown(node: Node<String>) -> Node<Action> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
@@ -169,8 +198,8 @@ mod tests {
     /// A personal value the machine says (a device's address), and a
     /// secret one kept in a file: the first is shown to the owner only, the
     /// second to nobody, and neither goes into the journal.
-    const PERSONAL: &str = "MARKER-st6-personal";
-    const SECRET: &str = "MARKER-st6-secret";
+    pub(crate) const PERSONAL: &str = "MARKER-st6-personal";
+    pub(crate) const SECRET: &str = "MARKER-st6-secret";
 
     /// The board, counting every question it is asked, with one device's
     /// address in its answers changed to [`PERSONAL`].
@@ -200,7 +229,7 @@ mod tests {
 
     /// wickd on the counting board, its journal in a file beside a key
     /// and a certificate key that hold [`SECRET`].
-    fn counted_wick(name: &str) -> (web::Data<Wick>, Arc<AtomicUsize>, PathBuf) {
+    pub(crate) fn counted_wick(name: &str) -> (web::Data<Wick>, Arc<AtomicUsize>, PathBuf) {
         let (data, folder) = crate::handler_tests::wick(name);
         let Ok(wick) = Arc::try_unwrap(data.into_inner()) else { panic!("one Wick") };
         let asked = Arc::new(AtomicUsize::new(0));

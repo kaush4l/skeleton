@@ -233,7 +233,8 @@ and `/plans/{plan}/apply`, `/plans/{plan}/approve`, `/plans/{plan}/decline`; `/k
 stages; `/state` and `/state/{table}` the state view; `/graphs`; `/backups` and `/backups/{name}`; `/import/dd-wrt` the DD-WRT import;
 `/tunnel/new-end` a new tunnel end; `/admin/password`, `/admin/token`, `/admin/revoke`,
 `/admin/sign-out-everywhere`, `/admin/auto-check`; `/api/jobs`, `/api/jobs/{id}` and
-`/api/wickd` (the web server's own answer times); `/mcp`; `/login`, `/logout`, `/prefs`,
+`/api/wickd` (the web server's own answer times); `/api/state` and `/api/state/{table}` the
+state view as JSON (an owner's session sees the page's, a token an agent's); `/mcp`; `/login`, `/logout`, `/prefs`,
 `/style.css`, `/skins/{name}` (a skin's stylesheet), `/keep.js`.
 
 ## 5. Metrics

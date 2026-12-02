@@ -444,6 +444,63 @@ fn rows_card<M>(counted: &Counted, rows: &[Row], viewer: Viewer, most: usize, co
     Node::card(card)
 }
 
+/// What one viewer is given of a table, as data, for the API (ST-7): the
+/// same rules as the drawn page, decided here and nowhere else. Columns the
+/// viewer may not know of are left out; a Secret cell is [`KEPT_SECRET`];
+/// `cells` is None for the list, and for a viewer given the count only.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Given {
+    pub id: &'static str,
+    pub plain: &'static str,
+    pub expert: &'static str,
+    pub held: Held,
+    pub row: &'static str,
+    pub columns: Vec<Column>,
+    /// Rows held now; None when not counted.
+    pub rows: Option<usize>,
+    pub bytes: usize,
+    pub fullest: Option<usize>,
+    /// For a machine table: how old the kept answer is, in seconds.
+    pub age_seconds: Option<u64>,
+    /// The cap in words, as the page says it.
+    pub cap: String,
+    pub steps: &'static [Touch],
+    pub source: &'static str,
+    /// Each row given, as (key, value) in the order of `columns`.
+    pub cells: Option<Vec<Vec<(&'static str, String)>>>,
+    /// Whether rows were left out at `most`.
+    pub cut: bool,
+}
+
+/// One table for `viewer`: its declaration and count, and when `rows` is
+/// Some, at most `most` of them as that viewer may have them.
+pub fn given(counted: &Counted, rows: Option<&[Row]>, viewer: Viewer, most: usize) -> Given {
+    let table = counted.table;
+    let columns: Vec<Column> = table.columns.iter().filter(|c| viewer.lists(c)).copied().collect();
+    let cells = rows
+        .filter(|_| viewer.gets_rows(table))
+        .map(|rows| rows.iter().take(most).map(|row| columns.iter().map(|c| (c.key, cell(row, c))).collect()).collect::<Vec<Vec<_>>>());
+    let given_rows = rows.map_or(0, <[Row]>::len);
+    let cut = cells.as_ref().is_some_and(|c| c.len() < counted.rows.unwrap_or(given_rows).max(given_rows));
+    Given {
+        id: table.id,
+        plain: table.plain,
+        expert: table.expert,
+        held: table.held,
+        row: table.row,
+        columns,
+        rows: counted.rows,
+        bytes: counted.bytes,
+        fullest: counted.fullest,
+        age_seconds: counted.age.map(|a| a.as_secs()),
+        cap: cap(counted),
+        steps: table.steps,
+        source: table.source,
+        cells,
+        cut,
+    }
+}
+
 /// One value as its column allows: a Secret one never, whoever looks.
 fn cell(row: &Row, column: &Column) -> String {
     match (column.shown, row.value(column.key)) {
@@ -704,5 +761,31 @@ mod tests {
         }
         let read = super::table::<()>(&unknown, &[Row::new().cell("name", "one")], Viewer::Page, 200);
         assert!(read.labels().contains(&"one"), "rows read are drawn even when the total is not known");
+    }
+    /// ST-7: what the API is given follows the page's rules: a secret value
+    /// for nobody, a secret column not even named to an agent, a personal
+    /// table's count only to an agent, and every column to the owner.
+    #[test]
+    fn what_the_api_is_given_follows_the_pages_rules() {
+        let rows = vec![secret_row("one"), secret_row("two"), secret_row("three")];
+        let (tokens, neighbours) = (Counted::new(&TOKENS, 3, 300), Counted::new(&NEIGHBOURS, 3, 300));
+        for viewer in Viewer::ALL {
+            let given = super::given(&tokens, Some(&rows), viewer, 2);
+            let said = format!("{given:?}");
+            assert!(!said.contains(MARKER), "{viewer:?} was given a secret value");
+            let cells = given.cells.clone().unwrap_or_default();
+            assert!(cells.len() == 2 && given.cut, "{viewer:?}: {said}");
+            let hash = given.columns.iter().any(|c| c.key == "hash");
+            if viewer == Viewer::Agent {
+                assert!(!hash && !said.contains("hash"), "an agent is not told a secret column exists");
+            } else {
+                assert!(hash && cells[0].contains(&("hash", KEPT_SECRET.to_string())), "{said}");
+            }
+            let personal = super::given(&neighbours, Some(&rows), viewer, 200);
+            assert_eq!(personal.cells.is_none(), viewer == Viewer::Agent, "{viewer:?}: a personal table's rows");
+            assert_eq!(personal.rows, Some(3));
+        }
+        let list = super::given(&tokens, None, Viewer::Api, 200);
+        assert!(list.cells.is_none() && !list.cut, "the list is given no row");
     }
 }

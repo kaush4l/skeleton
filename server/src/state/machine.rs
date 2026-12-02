@@ -192,10 +192,14 @@ fn kept_for(with: &Reads) -> Duration {
     }
 }
 
+/// One way that touches a machine table: its job, its id, and what it does
+/// to the table.
+pub type Toucher = (&'static str, &'static str, &'static str);
+
 /// The ways that read a machine table (its read is in their `reads`) and
 /// the ways that may change it (they run its program in their `changes`),
 /// as (job, way, reads or changes), among every built way.
-pub fn touched_by(machine_table: &MachineTable, concepts: &[wick_router::Concept]) -> Vec<(&'static str, &'static str, &'static str)> {
+pub fn touched_by(machine_table: &MachineTable, concepts: &[wick_router::Concept]) -> Vec<Toucher> {
     let Allow::Program { program, .. } = machine_table.read else { return Vec::new() };
     let mut found = Vec::new();
     for concept in concepts {
