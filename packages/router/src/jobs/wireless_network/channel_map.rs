@@ -54,11 +54,13 @@ const DBM_LINES: [i32; 4] = [-40, -60, -80, -100];
 const NAME_DRAWN: usize = 16;
 /// How many MHz a bar takes to rise at each edge.
 const EDGE_MHZ: u32 = 2;
-/// About how wide one letter of a network's name is drawn (10 px type),
-/// to keep names apart (K-54).
-const LETTER_PX: u32 = 6;
+/// The size of every word in the picture: never under 12 px (UX-42).
+const TYPE_PX: u32 = 12;
+/// About how wide one letter is drawn at that size, to keep names and
+/// channel numbers apart (K-54, UX-42).
+const LETTER_PX: u32 = 7;
 /// One line of a name: a name that would meet another moves down by this.
-const LINE_PX: u32 = 12;
+const LINE_PX: u32 = 14;
 
 /// One network heard, as the map and its table show it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -254,7 +256,7 @@ pub fn svg(map: &Map) -> String {
         let at = y(dbm);
         let _ = write!(
             out,
-            "<line x1=\"{LEFT}\" y1=\"{at}\" x2=\"{right}\" y2=\"{at}\" stroke=\"currentColor\" stroke-opacity=\"0.2\"/><text x=\"{}\" y=\"{}\" font-size=\"10\" fill=\"currentColor\" text-anchor=\"end\">{dbm} dBm</text>",
+            "<line x1=\"{LEFT}\" y1=\"{at}\" x2=\"{right}\" y2=\"{at}\" stroke=\"currentColor\" stroke-opacity=\"0.2\"/><text x=\"{}\" y=\"{}\" font-size=\"{TYPE_PX}\" fill=\"currentColor\" text-anchor=\"end\">{dbm} dBm</text>",
             LEFT - 4,
             at + 3
         );
@@ -264,7 +266,7 @@ pub fn svg(map: &Map) -> String {
         let (x1, x2) = (map.x(low), map.x(high));
         let _ = write!(
             out,
-            "<rect x=\"{x1}\" y=\"{TOP}\" width=\"{}\" height=\"{}\" fill=\"currentColor\" fill-opacity=\"0.08\" class=\"sent\" stroke-width=\"2\"/><text x=\"{}\" y=\"{}\" font-size=\"10\" fill=\"currentColor\" text-anchor=\"middle\">this network</text>",
+            "<rect x=\"{x1}\" y=\"{TOP}\" width=\"{}\" height=\"{}\" fill=\"currentColor\" fill-opacity=\"0.08\" class=\"sent\" stroke-width=\"2\"/><text x=\"{}\" y=\"{}\" font-size=\"{TYPE_PX}\" fill=\"currentColor\" text-anchor=\"middle\">this network</text>",
             x2 - x1,
             FLOOR - TOP,
             (x1 + x2) / 2,
@@ -275,7 +277,7 @@ pub fn svg(map: &Map) -> String {
         let (x1, x2) = (map.x(low), map.x(high));
         let _ = write!(
             out,
-            "<rect x=\"{x1}\" y=\"{TOP}\" width=\"{}\" height=\"{}\" fill=\"none\" stroke=\"currentColor\" stroke-dasharray=\"6 4\" stroke-width=\"2\"/><text x=\"{}\" y=\"{}\" font-size=\"10\" fill=\"currentColor\" text-anchor=\"middle\">best</text>",
+            "<rect x=\"{x1}\" y=\"{TOP}\" width=\"{}\" height=\"{}\" fill=\"none\" stroke=\"currentColor\" stroke-dasharray=\"6 4\" stroke-width=\"2\"/><text x=\"{}\" y=\"{}\" font-size=\"{TYPE_PX}\" fill=\"currentColor\" text-anchor=\"middle\">best</text>",
             x2 - x1,
             FLOOR - TOP,
             (x1 + x2) / 2,
@@ -290,7 +292,7 @@ pub fn svg(map: &Map) -> String {
         let edge = map.x(bar.low_mhz + EDGE_MHZ) - x1;
         let _ = write!(
             out,
-            "<path d=\"M{x1} {FLOOR} L{} {top} L{} {top} L{x2} {FLOOR}\" fill=\"currentColor\" fill-opacity=\"0.12\" class=\"received\" stroke-width=\"1.5\"/><text x=\"{x}\" y=\"{at}\" font-size=\"10\" fill=\"currentColor\" text-anchor=\"middle\">{}</text>",
+            "<path d=\"M{x1} {FLOOR} L{} {top} L{} {top} L{x2} {FLOOR}\" fill=\"currentColor\" fill-opacity=\"0.12\" class=\"received\" stroke-width=\"1.5\"/><text x=\"{x}\" y=\"{at}\" font-size=\"{TYPE_PX}\" fill=\"currentColor\" text-anchor=\"middle\">{}</text>",
             x1 + edge,
             x2.saturating_sub(edge),
             escape(&name)
@@ -299,21 +301,44 @@ pub fn svg(map: &Map) -> String {
     if map.bars.is_empty() {
         let _ = write!(
             out,
-            "<text x=\"{}\" y=\"{}\" font-size=\"12\" fill=\"currentColor\" text-anchor=\"middle\">No networks heard: survey the air on the Wireless network page.</text>",
+            "<text x=\"{}\" y=\"{}\" font-size=\"{TYPE_PX}\" fill=\"currentColor\" text-anchor=\"middle\">No networks heard: survey the air on the Wireless network page.</text>",
             (LEFT + right) / 2,
             (TOP + FLOOR) / 2
         );
     }
     let _ = write!(out, "<line x1=\"{LEFT}\" y1=\"{FLOOR}\" x2=\"{right}\" y2=\"{FLOOR}\" stroke=\"currentColor\"/>");
+    ticks(map, &mut out);
+    let _ = write!(
+        out,
+        "<text x=\"{}\" y=\"{}\" font-size=\"{TYPE_PX}\" fill=\"currentColor\" text-anchor=\"end\">busy</text><text x=\"{right}\" y=\"{}\" font-size=\"{TYPE_PX}\" fill=\"currentColor\" text-anchor=\"end\">channel (MHz from {} to {})</text></svg>",
+        LEFT - 4,
+        STRIP_TOP + STRIP_MOST,
+        HEIGHT - 2,
+        map.low_mhz,
+        map.high_mhz
+    );
+    out
+}
+
+/// The channels along the floor: each one's tick and its busy bar, and its
+/// number where it meets no other (UX-42).
+fn ticks(map: &Map, out: &mut String) {
+    // A channel's number is written where it meets no other (at 12 px the
+    // 5 GHz numbers, 4 channels apart, would run together); its tick always.
+    let mut written_to = 0;
     for tick in &map.ticks {
         let at = map.x(tick.centre_mhz);
-        let _ = write!(
-            out,
-            "<line x1=\"{at}\" y1=\"{FLOOR}\" x2=\"{at}\" y2=\"{}\" stroke=\"currentColor\"/><text x=\"{at}\" y=\"{}\" font-size=\"9\" fill=\"currentColor\" text-anchor=\"middle\">{}</text>",
-            FLOOR + 4,
-            FLOOR + 15,
-            tick.channel
-        );
+        let half = LETTER_PX * u32::try_from(tick.channel.to_string().len()).unwrap_or(3) / 2;
+        let _ = write!(out, "<line x1=\"{at}\" y1=\"{FLOOR}\" x2=\"{at}\" y2=\"{}\" stroke=\"currentColor\"/>", FLOOR + 4);
+        if at.saturating_sub(half) >= written_to + LETTER_PX / 2 {
+            let _ = write!(
+                out,
+                "<text x=\"{at}\" y=\"{}\" font-size=\"{TYPE_PX}\" fill=\"currentColor\" text-anchor=\"middle\">{}</text>",
+                FLOOR + 16,
+                tick.channel
+            );
+            written_to = at + half;
+        }
         if let Some(busy) = tick.busy_per_mille {
             let tall = (u32::from(busy) * STRIP_MOST / 1000).max(1);
             let half = map.x(tick.centre_mhz + CHANNEL_MHZ / 2 - 2) - at;
@@ -326,16 +351,6 @@ pub fn svg(map: &Map) -> String {
             );
         }
     }
-    let _ = write!(
-        out,
-        "<text x=\"{}\" y=\"{}\" font-size=\"10\" fill=\"currentColor\" text-anchor=\"end\">busy</text><text x=\"{right}\" y=\"{}\" font-size=\"10\" fill=\"currentColor\" text-anchor=\"end\">channel (MHz from {} to {})</text></svg>",
-        LEFT - 4,
-        STRIP_TOP + STRIP_MOST,
-        HEIGHT - 2,
-        map.low_mhz,
-        map.high_mhz
-    );
-    out
 }
 
 /// The same facts as the picture, as a table: every network heard on this
@@ -467,6 +482,34 @@ mod tests {
         assert_eq!(from_look("not json", &answers), None);
     }
 
+    /// UX-42: no word in the picture is under 12 px, and no two channel
+    /// numbers meet (at that size the 5 GHz ones are written where there is
+    /// room; every channel keeps its tick).
+    #[test]
+    fn every_word_is_12_px_and_no_two_channel_numbers_meet() {
+        let (s, seen) = board_air();
+        let picture = svg(&Map::of(&s, &seen));
+        for size in picture.split("font-size=\"").skip(1).filter_map(|v| v.split('"').next()) {
+            assert_eq!(size, "12", "{picture}");
+        }
+        let numbers: Vec<(i64, i64)> = picture
+            .split("<text ")
+            .skip(1)
+            .filter_map(|t| {
+                let (attributes, rest) = t.split_once('>')?;
+                let label = rest.split('<').next()?;
+                label.parse::<u32>().ok()?;
+                let x: i64 = attributes.split("x=\"").nth(1)?.split('"').next()?.parse().ok()?;
+                let half = i64::try_from(label.len()).ok()? * i64::from(LETTER_PX) / 2;
+                Some((x - half, x + half))
+            })
+            .collect();
+        assert!(numbers.len() >= 8, "{numbers:?}");
+        for pair in numbers.windows(2) {
+            assert!(pair[0].1 <= pair[1].0, "two channel numbers meet: {pair:?}");
+        }
+    }
+
     /// K-54: two loud names on the same channels are drawn apart, not on
     /// top of each other. Each name's box is its width at about 6 px a
     /// letter and one line of 10 px type; no two boxes may meet.
@@ -485,14 +528,14 @@ mod tests {
             let number = |key: &str| -> i64 {
                 attributes.split(&format!("{key}=\"")).nth(1).and_then(|v| v.split('"').next()).and_then(|v| v.parse().ok()).unwrap_or(-1)
             };
-            let width = i64::try_from(label.chars().count()).unwrap_or(0) * 6;
+            let width = i64::try_from(label.chars().count()).unwrap_or(0) * i64::from(LETTER_PX);
             boxes.push((label.to_string(), number("x") - width / 2, number("y"), width));
         }
         assert_eq!(boxes.len(), 5, "{boxes:?}");
         for (i, a) in boxes.iter().enumerate() {
             for b in &boxes[i + 1..] {
                 let apart_across = a.1 + a.3 <= b.1 || b.1 + b.3 <= a.1;
-                let apart_up = (a.2 - b.2).abs() >= 12;
+                let apart_up = (a.2 - b.2).abs() >= i64::from(LINE_PX);
                 assert!(apart_across || apart_up, "{} and {} meet: {boxes:?}", a.0, b.0);
             }
         }

@@ -62,6 +62,13 @@
   --bar-filter: blur(var(--bar-blur)) saturate(var(--bar-saturate));
   --bar-edge: rgb(var(--text-rgb) / calc(var(--hairline-alpha) * .8));
   --bar-rim: var(--rim);
+  /* Light caught where a floating layer's edge bends it, at the top left
+     where the light falls (UX-50), and the same light soft through the
+     glass beside it. It does not travel with the scroll: repainting the
+     glass each frame halved the frame rate with no GPU. None where the rim
+     is none. */
+  --glint: linear-gradient(100deg, transparent 6%, rgb(255 255 255 / .9) 14%, transparent 26%) 0 0 / 100% 100% no-repeat;
+  --glint-in: linear-gradient(100deg, transparent 2%, rgb(255 255 255 / .07) 14%, transparent 30%) 0 0 / 100% 100% no-repeat;
   --bar-sheen: var(--sheen);
   --bar-shadow: var(--shadow-bar);
   --bar-radius: var(--radius-bar);
@@ -205,7 +212,7 @@ a {
 }
 a:hover { text-decoration-color: currentColor }
 
-code, pre, kbd, samp { font-family: var(--font-mono); font-size: .92em; letter-spacing: 0 }
+code, pre, kbd, samp { font-family: var(--font-mono); font-size: max(12px, .92em); letter-spacing: 0 }
 /* In small print, code is the caption step (.92 of 13 is 12). */
 :is(.muted, small) code { font-size: var(--caption) }
 code { padding: .08em .36em; border-radius: 6px; background: rgb(var(--text-rgb) / .065) }
@@ -282,12 +289,12 @@ header.top {
   padding: 10px 10px 10px 14px;
   border-radius: var(--bar-radius);
   corner-shape: var(--corner);
-  background: var(--bar-sheen), var(--bar-fill);
+  background: var(--glint-in), var(--bar-sheen), var(--bar-fill);
   border: 1px solid var(--bar-edge);
   box-shadow: var(--bar-shadow);
   z-index: 20;
 }
-header.top::before { background: var(--bar-rim) }
+header.top::before { background: var(--glint), var(--bar-rim) }
 
 .brand {
   grid-area: brand;
@@ -302,6 +309,8 @@ header.top::before { background: var(--bar-rim) }
   font-size: var(--heading);
   letter-spacing: var(--heading-tracking);
   justify-self: start;
+  /* One line always: with six tools at a desk its cell is narrow. */
+  white-space: nowrap;
 }
 /* The mark: a lit dot with two rings of signal, on a small glass tile. */
 :is(.brand, .frame.login) .mark {
@@ -349,9 +358,9 @@ header.top::before { background: var(--bar-rim) }
     radial-gradient(circle, currentColor 0 2.2px, transparent 2.6px) 8px 5.5px / 6px 6px no-repeat;
 }
 .display-tab:has(+ form.prefs:popover-open) { background: rgb(var(--accent-rgb) / .14); color: var(--accent) }
-/* Below 1280 px the button is its sign alone (the tools and the page's
+/* Below 1440 px the button is its sign alone (six tools and the page's
    title need the room); its words stay for screen readers. */
-@media (max-width: 1279px) {
+@media (max-width: 1439px) {
   .display-tab { width: var(--btn-height); padding: 0 }
   .display-tab > span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap }
 }
@@ -381,17 +390,22 @@ header.top::before { background: var(--bar-rim) }
     transform-origin: top right;
     opacity: 0;
     scale: .96;
-    transition: opacity var(--exit-ms) var(--ease-out), scale var(--exit-ms) var(--ease-out), translate var(--exit-ms) var(--ease-out), display var(--exit-ms) allow-discrete, overlay var(--exit-ms) allow-discrete;
+    transition: opacity var(--exit-ms) var(--ease-out), scale var(--exit-ms) var(--ease-out), translate var(--exit-ms) var(--ease-out), clip-path var(--exit-ms) var(--ease-out), display var(--exit-ms) allow-discrete, overlay var(--exit-ms) allow-discrete;
   }
   form.prefs:popover-open {
     display: grid;
     opacity: 1;
     scale: 1;
-    transition: opacity var(--hover-ms) var(--ease-out), scale var(--spring-bounce-ms) var(--spring-bounce), translate var(--spring-ms) var(--spring);
+    transition: opacity var(--hover-ms) var(--ease-out), scale var(--spring-bounce-ms) var(--spring-bounce), translate var(--spring-ms) var(--spring), clip-path var(--spring-ms) var(--spring);
   }
   /* It grows out of its button's corner, as a drop would (UX-50). */
+  /* Its outline flows out of its button: a capsule at its top right
+     corner the size of the button, opening to the whole sheet, and back
+     into it when it goes (UX-50). */
+  form.prefs[popover] { clip-path: inset(0 0 calc(100% - var(--btn-height)) calc(100% - 11rem) round 999px) }
+  form.prefs:popover-open { clip-path: inset(0 round var(--radius-card)) }
   @starting-style {
-    form.prefs:popover-open { opacity: 0; scale: .6; translate: 0 -6px }
+    form.prefs:popover-open { opacity: 0; scale: .6; translate: 0 -6px; clip-path: inset(0 0 calc(100% - var(--btn-height)) calc(100% - 11rem) round 999px) }
   }
   @supports (anchor-name: --a) {
     form.prefs[popover] { position-anchor: --layout-theme; inset: auto; top: anchor(bottom); right: anchor(right); margin-top: 10px }
@@ -410,16 +424,18 @@ header.top::before { background: var(--bar-rim) }
       scale: 1;
       translate: 0 24px;
     }
-    form.prefs:popover-open { translate: 0 0; transition: opacity var(--hover-ms) var(--ease-out), translate var(--spring-bounce-ms) var(--spring-bounce), scale var(--spring-bounce-ms) var(--spring-bounce) }
+    form.prefs:popover-open { translate: 0 0; transition: opacity var(--hover-ms) var(--ease-out), translate var(--spring-bounce-ms) var(--spring-bounce), scale var(--spring-bounce-ms) var(--spring-bounce), clip-path var(--spring-ms) var(--spring) }
+    form.prefs[popover] { clip-path: inset(calc(100% - 56px) 35% 0 35% round 999px) }
+    form.prefs:popover-open { clip-path: inset(0 round var(--radius-sheet)) }
     @starting-style {
-      form.prefs:popover-open { opacity: 0; scale: .6; translate: 0 24px }
+      form.prefs:popover-open { opacity: 0; scale: .6; translate: 0 24px; clip-path: inset(calc(100% - 56px) 35% 0 35% round 999px) }
     }
     /* A handle at its top says it is a sheet. */
     form.prefs[popover]::after { content: ""; position: absolute; top: 8px; left: calc(50% - 18px); width: 36px; height: 5px; border-radius: 999px; background: rgb(var(--text-rgb) / .2) }
   }
 }
 form.prefs::backdrop, nav.menu.simple::backdrop { background: rgb(0 0 0 / var(--scrim, .32)) }
-form.prefs::before { background: var(--bar-rim) }
+form.prefs::before { background: var(--glint), var(--bar-rim) }
 /* The names of the two choices are small and quiet; the choices themselves
    are the form's own segments, in the text colour (UX-34). */
 form.prefs > label, form.prefs legend { display: grid; gap: 6px; font-weight: 600; font-size: var(--small); color: var(--muted) }
@@ -447,13 +463,13 @@ nav.tools {
   padding: 4px;
   max-width: calc(100vw - 20px);
   border-radius: 999px;
-  background: var(--bar-sheen), var(--bar-fill);
+  background: var(--glint-in), var(--bar-sheen), var(--bar-fill);
   -webkit-backdrop-filter: var(--bar-filter);
   backdrop-filter: var(--bar-filter);
   border: 1px solid var(--bar-edge);
   box-shadow: var(--float-shadow);
 }
-nav.tools::before { background: var(--bar-rim) }
+nav.tools::before { background: var(--glint), var(--bar-rim) }
 nav.tools :is(a, .menu-tab), .tabbar a, .subtabs a, .pace a {
   position: relative;
   display: inline-flex;
@@ -773,13 +789,16 @@ nav.simple ul.after:empty { display: none }
       box-shadow: var(--float-shadow);
       opacity: 0;
       translate: 0 24px;
-      transition: opacity var(--exit-ms) var(--ease-out), translate var(--exit-ms) var(--ease-out), display var(--exit-ms) allow-discrete, overlay var(--exit-ms) allow-discrete;
+      transition: opacity var(--exit-ms) var(--ease-out), translate var(--exit-ms) var(--ease-out), clip-path var(--exit-ms) var(--ease-out), display var(--exit-ms) allow-discrete, overlay var(--exit-ms) allow-discrete;
     }
-    nav.menu.simple:popover-open { opacity: 1; translate: 0 0; transition: opacity var(--hover-ms) var(--ease-out), translate var(--spring-bounce-ms) var(--spring-bounce), scale var(--spring-bounce-ms) var(--spring-bounce) }
+    nav.menu.simple:popover-open { opacity: 1; translate: 0 0; transition: opacity var(--hover-ms) var(--ease-out), translate var(--spring-bounce-ms) var(--spring-bounce), scale var(--spring-bounce-ms) var(--spring-bounce), clip-path var(--spring-ms) var(--spring) }
     /* It grows out of the Menu tab, at the bar's right end (UX-50). */
     nav.menu.simple[popover] { transform-origin: bottom right }
+    /* It flows out of the Menu tab, a capsule at its bottom right corner. */
+    nav.menu.simple[popover] { clip-path: inset(calc(100% - 56px) 0 0 calc(100% - 72px) round 999px) }
+    nav.menu.simple:popover-open { clip-path: inset(0 round var(--radius-sheet)) }
     @starting-style {
-      nav.menu.simple:popover-open { opacity: 0; scale: .6; translate: 0 24px }
+      nav.menu.simple:popover-open { opacity: 0; scale: .6; translate: 0 24px; clip-path: inset(calc(100% - 56px) 0 0 calc(100% - 72px) round 999px) }
     }
     /* A handle at its top says it is a sheet. */
     nav.menu.simple[popover]::after { content: ""; position: absolute; top: 8px; left: calc(50% - 18px); width: 36px; height: 5px; border-radius: 999px; background: rgb(var(--text-rgb) / .2) }
@@ -930,6 +949,38 @@ main .column:not(.card *) > .row { padding-inline: calc(var(--card-pad) + 1px) }
 .card > .row:first-child:has(> h2) { row-gap: 2px }
 .card .card h2, .card h3 { font-size: var(--heading); line-height: var(--heading-leading); letter-spacing: var(--heading-tracking) }
 
+/* How a change happens, as a timeline (K-21): each stage a step, a
+   numbered dot beside its name, a line down to the next step. The stage
+   cards are known by their anchors (screen::lifecycle_screen). */
+.column:has(> .card > span[id^="section-stage-"]) { counter-reset: stage }
+.card:has(> span[id^="section-stage-"]) { counter-increment: stage; padding-left: calc(var(--card-pad) + 46px) }
+.card:has(> span[id^="section-stage-"]) > h2::before {
+  content: counter(stage);
+  position: absolute;
+  left: var(--card-pad);
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  background: var(--primary);
+  color: var(--on-accent);
+  font-size: var(--small);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.card:has(> span[id^="section-stage-"]):has(+ .card > span[id^="section-stage-"])::after {
+  content: "";
+  position: absolute;
+  left: calc(var(--card-pad) + 15px);
+  top: calc(var(--card-pad) + 40px);
+  bottom: calc(-1 * var(--gap-md) - var(--card-pad) + 4px);
+  width: 2px;
+  border-radius: 999px;
+  background: rgb(var(--accent-rgb) / .35);
+  pointer-events: none;
+}
+
 /* Folding parts of a card ("All 12 options"). */
 details.fold { border-top: 1px solid var(--hairline); margin-top: 2px }
 details.fold > summary { min-height: 44px }
@@ -992,6 +1043,9 @@ dl.metrics .problem dd { color: var(--problem) }
    stay for screen readers, and why is written once under the tiles. */
 dl.metrics .warning dd { font-size: 0 }
 dl.metrics .warning dd::before { content: "—" / ""; font-size: var(--heading-lg); color: var(--muted) }
+/* A value that is a sentence is said under the tiles (UX-45). */
+dl.metrics .said dd { font-size: 0 }
+dl.metrics .said dd::before { content: "said below" / ""; font-size: var(--small); letter-spacing: var(--small-tracking); color: var(--muted) }
 dl.metrics .metric:is(.ok, .problem, .warning) dt .name::before { content: ""; display: inline-block; width: 7px; height: 7px; margin-right: 6px; border-radius: 50%; background: var(--m); vertical-align: 1px }
 dl.metrics .ok { --m: var(--ok) }
 dl.metrics .problem { --m: var(--problem) }
@@ -1380,7 +1434,7 @@ th, td {
 td > p, th > p { overflow-wrap: break-word }
 /* Code in a cell is a value, not a well: no fill, no edge, no padding
    (in a row's name cell too), so it never looks like a text field. */
-:is(td, th) pre { padding: 0; background: none; box-shadow: none; border-radius: 0; white-space: pre-wrap; word-break: normal; overflow-wrap: normal; font-size: .92em }
+:is(td, th) pre { padding: 0; background: none; box-shadow: none; border-radius: 0; white-space: pre-wrap; word-break: normal; overflow-wrap: normal; font-size: max(12px, .92em) }
 :is(td, th) pre code { overflow-wrap: normal }
 tbody th pre { font-weight: 600 }
 /* An identifier in a cell ("phy0", a hardware address) is never split. */
@@ -1643,6 +1697,13 @@ svg.graph { display: block; width: 100%; height: 132px; overflow: visible }
 /* The channel map (the air around): its own proportions, drawn in the
    text colour, this network in the sent colour, others in received. */
 svg.graph.channel-map { height: auto; max-width: 100%; color: var(--text); font-family: var(--font); font-variant-numeric: tabular-nums }
+/* Its words are never under 12 px (UX-42): 12 in its own units, and the
+   map is never drawn smaller than its size; on a narrow screen its card
+   scrolls sideways instead. */
+@media (max-width: 759px) {
+  svg.graph.channel-map { width: 720px; max-width: none }
+  section.card:has(> svg.graph.channel-map) { overflow-x: auto; overscroll-behavior-x: contain }
+}
 svg.graph.channel-map .received { fill: var(--received); stroke: var(--received) }
 svg.graph.channel-map .sent { fill: var(--sent); stroke: var(--sent) }
 @media (min-width: 960px) {
@@ -1677,6 +1738,10 @@ svg.graph .area-bottom { stop-color: var(--received); stop-opacity: 0 }
    across the bottom. */
 figure.history { margin: 4px 0 0; display: grid; grid-template-columns: minmax(44px, max-content) minmax(0, 1fr); gap: 4px 8px }
 figure.history > figcaption { grid-column: 1 / -1; margin-top: 4px }
+/* A history's figures: the tiles every page draws, compact under it (UX-43). */
+figure.history > dl.metrics { grid-column: 1 / -1; grid-template-columns: repeat(auto-fill, minmax(min(100%, 6.25rem), 1fr)); gap: 6px }
+figure.history > dl.metrics .metric { min-block-size: 0; padding: 8px 10px }
+figure.history > dl.metrics dd { font-size: var(--heading); margin-top: 2px }
 figure.history .scale { grid-column: 1; grid-row: 1; display: flex; flex-direction: column; justify-content: space-between; align-items: flex-end; margin: 0; white-space: nowrap }
 figure.history :is(.scale, svg text) { font-size: var(--caption); letter-spacing: var(--caption-tracking); font-variant-numeric: tabular-nums }
 figure.history .scale, svg.history .p50-name { color: var(--muted); fill: var(--muted) }
@@ -1697,6 +1762,8 @@ div.timeline { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0
 div.timeline ul.lanes { list-style: none; margin: 0; padding: 0 }
 div.timeline li { height: 18px; line-height: 18px; white-space: nowrap }
 :is(div.timeline, figure.history) p.axis { grid-column: 2; display: flex; justify-content: space-between; margin: 4px 0 0; font-variant-numeric: tabular-nums }
+/* The live graph's time marks under its picture (UX-43). */
+.chart p.axis { display: flex; justify-content: space-between; margin: 4px 0 0; font-size: var(--caption); letter-spacing: var(--caption-tracking); color: var(--muted); font-variant-numeric: tabular-nums }
 figure.history p.axis { grid-row: 2; margin: 0; font-size: var(--caption); letter-spacing: var(--caption-tracking); color: var(--muted) }
 svg.timeline .lane { fill: rgb(var(--text-rgb) / .03); stroke: var(--hairline) }
 svg.timeline .outage { fill: var(--problem) }
@@ -1890,6 +1957,7 @@ meter, progress { width: 100%; height: 8px; border-radius: 999px; accent-color: 
 @media (min-width: 1024px) {
   :root { --bar-h: 62px; --bar-bottom: 72px; --sticky-top: 88px }
   header.top { grid-template-columns: minmax(0, 1fr) auto auto minmax(max-content, 1fr); grid-template-areas: "brand modes tools account" }
+  @media (max-width: 1279px) { header.top { column-gap: 10px } nav.tools :is(a, .menu-tab) { padding-inline: 10px } }
   .modes { flex-wrap: nowrap }
 }
 @media (min-width: 1440px) {
@@ -1985,6 +2053,11 @@ main h1 { view-transition-name: wick-title }
   .subtabs li:not(.current) > a:hover, nav.menu ul.parts a:hover { background: rgb(var(--accent-rgb) / .08) }
   nav.sidebar li:not(.current) > a:hover, nav.sidebar summary:hover, nav.sidebar ul.after a:hover { background: rgb(var(--text-rgb) / .055) }
   nav.simple li:not(.current) > a:hover { background: rgb(var(--text-rgb) / .05) }
+  /* A switch and a select answer the pointer as a button does: a little
+     more of the text colour in what they are filled with. */
+  input.switch:not(:disabled):not(:checked):hover { background: color-mix(in srgb, var(--track), rgb(var(--text-rgb)) 8%) }
+  input.switch:not(:disabled):checked:hover { background: color-mix(in srgb, var(--on), rgb(var(--text-rgb)) 10%) }
+  select:not(:disabled):hover { background-color: color-mix(in srgb, var(--field-fill), rgb(var(--text-rgb)) 5%) }
   /* A chip and a fold's row answer the pointer too (UX-41). */
   .row:has(> a ~ a ~ a) > a:not(.button):hover { background-color: color-mix(in srgb, var(--chip-fill), rgb(var(--text-rgb)) 5%) }
   details.fold > summary:hover { background-color: rgb(var(--text-rgb) / .05) }
@@ -2016,6 +2089,8 @@ main h1 { view-transition-name: wick-title }
 /* Less see-through: every layer solid, the air plain. */
 @media (prefers-reduced-transparency: reduce) {
   :root {
+    --glint: none;
+    --glint-in: none;
     --air: none;
     --air-rings: none;
     --card-fill: var(--surface);
@@ -2032,6 +2107,8 @@ main h1 { view-transition-name: wick-title }
 /* Glass off, chosen in Layout and theme (UX-36): the same solid look, for
    a reader whose machine draws blur slowly or who wants it calm. */
 :root[data-glass=off] {
+  --glint: none;
+  --glint-in: none;
   --air: none;
   --air-rings: none;
   --card-fill: var(--surface);
@@ -2047,6 +2124,8 @@ main h1 { view-transition-name: wick-title }
 /* More contrast: solid layers, every edge drawn in the control colour. */
 @media (prefers-contrast: more) {
   :root {
+    --glint: none;
+    --glint-in: none;
     --air: none;
     --air-rings: none;
     --card-fill: var(--surface);

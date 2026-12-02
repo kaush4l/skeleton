@@ -238,6 +238,9 @@ pub fn draw(n: &Node<Action>, pen: &mut Pen, out: &mut String) {
 fn metrics(items: &[wick_core::Metric], out: &mut String) {
     out.push_str("<dl class=\"metrics\">");
     let mut unknown: Vec<(&str, Vec<&str>)> = Vec::new();
+    // A value that is a sentence is said under the tiles, in the card's
+    // words; its tile says so (UX-45: a tile holds a figure).
+    let mut said: Vec<(&str, String)> = Vec::new();
     for metric in items {
         if let wick_core::metric::Reading::Unknown(why) = &metric.reading {
             match unknown.iter_mut().find(|(reason, _)| reason == why) {
@@ -247,11 +250,19 @@ fn metrics(items: &[wick_core::Metric], out: &mut String) {
         }
         let (status, term, plain, value) =
             (status_class(metric.status()), escape(&metric.term), escape(&metric.plain), escape(&metric.reading.text()));
+        let sentence = matches!(&metric.reading, wick_core::metric::Reading::State { words, .. } if words.chars().count() > SHORT_VALUE);
+        if sentence {
+            said.push((&metric.plain, metric.reading.text()));
+        }
+        let status = if sentence { format!("{status} said") } else { status.to_string() };
         out.push_str(&format!(
             "<div class=\"metric {status}\"><dt title=\"{plain}: {term}\"><span class=\"name\">{plain}</span> <small>{term}</small></dt><dd>{value}</dd></div>"
         ));
     }
     out.push_str("</dl>");
+    for (name, words) in said {
+        out.push_str(&format!("<p>{}: {}</p>", escape(name), escape(&words)));
+    }
     for (why, names) in unknown {
         out.push_str(&format!("<p class=\"muted\">— {}: not known: {}</p>", escape(&names.join(", ")), escape(why)));
     }
@@ -882,7 +893,7 @@ mod tests {
 
     #[test]
     fn long_words_wrap_instead_of_pushing_the_page_sideways() {
-        let scope = ":where(.wick) ";
+        let scope = ".wick ";
         let selectors: Vec<String> = ["h1", "h2", "h3", "h4", "h5", "p", "li", "code", "label", "summary", ".field-name"]
             .iter()
             .map(|s| format!("{scope}{s}"))
@@ -1014,7 +1025,7 @@ mod tests {
     fn the_skins_base_and_wicks_look_never_reach_each_other() {
         let css = stylesheet();
         assert!(css.contains(":where(:root[data-skin]) .card{"), "the base reaches skinned pages only");
-        assert!(css.contains(":where(.wick) .card{"), "the glass reaches the other pages only");
+        assert!(css.contains(".wick .card{"), "the glass reaches the other pages only");
         let look = scoped(&minify(STYLE), UNSKINNED);
         for kept_out in [".glance", ".help-column", "skin-"] {
             assert!(!look.contains(kept_out), "wick's look leaves {kept_out} to the skins");
@@ -1175,6 +1186,61 @@ mod tests {
             "{card}"
         );
         assert!(!card.contains("6px 6px 6px 22px"));
+    }
+
+    /// UX-45: a tile holds a figure; a value that is a sentence is said
+    /// under the tiles, its tile saying so (its words kept for a screen
+    /// reader).
+    #[test]
+    fn a_sentence_is_said_under_the_tiles_not_in_one() {
+        use wick_core::metric::Reading;
+        let items = vec![
+            wick_core::Metric::new(
+                "best",
+                "A better channel",
+                "advice",
+                Reading::State { words: "stay on channel 149 at 80 MHz".into(), good: Some(true) },
+            ),
+            wick_core::Metric::new("on", "Wi-Fi", "state", Reading::State { words: "on".into(), good: Some(true) }),
+        ];
+        let out = draw(&Node::Metrics { items });
+        assert!(out.contains("<div class=\"metric ok said\">"), "{out}");
+        assert!(out.contains("</dl><p>A better channel: stay on channel 149 at 80 MHz</p>"), "{out}");
+        assert!(out.contains("<div class=\"metric ok\"><dt title=\"Wi-Fi: state\">"), "a short value stays a figure: {out}");
+        assert!(rules_for("dl.metrics .said dd").contains("font-size: 0"));
+    }
+
+    /// UX-50's rest: a sheet's outline flows out of its button (a clip from
+    /// the button's capsule to the whole sheet, opening and closing); the
+    /// light caught at a floating layer's edge is drawn still, and is none
+    /// in every calm mode.
+    #[test]
+    fn a_sheet_flows_out_of_its_button_and_the_glass_catches_light() {
+        let css = minify(STYLE);
+        assert!(
+            css.contains("form.prefs[popover]{clip-path: inset(0 0 calc(100% - var(--btn-height)) calc(100% - 11rem) round 999px)}"),
+            "the desk sheet starts as its button"
+        );
+        assert!(css.contains("form.prefs:popover-open{clip-path: inset(0 round var(--radius-card))}"));
+        assert!(
+            css.contains("nav.menu.simple[popover]{clip-path: inset(calc(100% - 56px) 0 0 calc(100% - 72px) round 999px)}"),
+            "the menu starts as its tab"
+        );
+        assert!(rules_for("header.top::before").contains("background: var(--glint),var(--bar-rim)"));
+        assert!(!css.contains("glint-slides"), "the light does not travel: it would repaint the glass every frame");
+        for calm in ["@media (prefers-reduced-transparency: reduce)", "@media (prefers-contrast: more)", ":root[data-glass=off]"] {
+            let at = css.find(calm);
+            assert!(at.is_some_and(|at| css[at..].contains("--glint: none;--glint-in: none")), "{calm}");
+        }
+    }
+
+    /// A switch and a select answer the pointer, as a button does.
+    #[test]
+    fn a_switch_and_a_select_answer_the_pointer() {
+        let css = minify(STYLE);
+        let hover = &css[css.find("@media (hover: hover) and (pointer: fine)").unwrap_or(0)..];
+        assert!(hover.contains("input.switch:not(:disabled):not(:checked):hover{background:"), "{hover}");
+        assert!(hover.contains("select:not(:disabled):hover{background-color:"));
     }
 
     fn rules_for(selector: &str) -> String {
@@ -1489,7 +1555,7 @@ mod tests {
         for small in ["thead th", "dl.metrics dt", ".guide table"] {
             assert!(rules_for(small).contains("letter-spacing: var(--small-tracking)"), "{small}");
         }
-        assert!(rules_for("samp").contains("font-size: .92em"), "mono at .92 of its line");
+        assert!(rules_for("samp").contains("font-size: max(12px,.92em)"), "mono at .92 of its line, never under 12 (UX-42)");
     }
 
     /// UI-7: every word a skin draws reads at 4.5:1 on what it sits on, by
@@ -1977,7 +2043,7 @@ mod tests {
     #[test]
     fn every_action_of_a_record_is_in_sight() {
         let css = stylesheet();
-        assert!(css.contains("@container style(--list: 1){:where(.wick) .records>tbody"), "wick's records are wick's");
+        assert!(css.contains("@container style(--list: 1){.wick .records>tbody"), "wick's records are wick's");
         assert!(
             css.contains("@container (max-width:719px){:where(:root[data-skin]) table.records,"),
             "the skins list a narrow table of records"
