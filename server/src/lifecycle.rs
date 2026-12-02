@@ -2534,10 +2534,10 @@ mod tests {
         assert!(t.life.looked.get("wireless-network").is_none_or(|c| c.first_card.is_none()), "a change forgets it");
     }
 
-    /// UI-10: a change kept while its job still has a step to take (the ad
-    /// block fetched its lists but uses them only with the next Apply) says
-    /// so in the Keep result, with that step; once nothing is left, Keep
-    /// says only that it is kept.
+    /// UI-10: Keep says only that a change is kept when its job has no
+    /// step left. The ad block used to leave one (it fetched its lists and
+    /// used them only with the next Apply); one Apply now does it all, so
+    /// its Keep leaves nothing to do.
     #[test]
     fn keep_says_the_jobs_next_step_when_one_is_left() {
         let mut t = start("next-step", Mode::Apply, Simulated::new());
@@ -2547,13 +2547,8 @@ mod tests {
             (plan, t.life.keep(Actor::Owner, secs(at + 2)).unwrap_or_else(|why| why))
         };
         let (plan, says) = walk(&mut t, "blocklist", &typed(&[("list_hagezi_fake", "on")]), 1);
-        assert!(
-            says.starts_with("Kept. The new settings are saved. Blocklist has one more step: ") && says.contains("not in use yet"),
-            "{says}"
-        );
-        assert!(!says.contains("forced DNS off"), "a warning the page gave before the change is not news: {says}");
-        let next = t.life.ended(&plan).map(|e| e.how.clone());
-        assert!(matches!(&next, Some(How::Kept { next: Some(n) }) if n.contains("not in use yet")), "{next:?}");
+        assert!(!says.contains("one more step") && !says.contains("forced DNS off"), "{says}");
+        assert_eq!(t.life.ended(&plan).map(|e| e.how.clone()), Some(How::Kept { next: None }));
         let (plan, says) = walk(&mut t, "wireless-network", &typed(&[("channel", "36")]), 10);
         assert_eq!(says, "Kept. The new settings are saved.");
         assert_eq!(t.life.ended(&plan).map(|e| e.how.clone()), Some(How::Kept { next: None }));

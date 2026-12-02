@@ -133,11 +133,27 @@ pub struct Step {
     /// way. Set only by core; a way cannot set it. Boxed, so the many
     /// steps that never name a way stay small.
     pub(crate) way: Option<Box<WayAbout>>,
+    /// The indexes of the commands that may fail without failing the step
+    /// ([`Step::run_or_skip`]): a download that is only a cache.
+    may_fail: Vec<usize>,
+    /// The commands are shown folded under "Advanced": the sentence says
+    /// what the step does, the commands are for whoever wants them.
+    advanced: bool,
 }
 
 impl Step {
     pub fn new(says: impl Into<String>) -> Step {
-        Step { says: says.into(), commands: Vec::new(), undo: Vec::new(), notice: None, impact: Impact::High, reason: None, way: None }
+        Step {
+            says: says.into(),
+            commands: Vec::new(),
+            undo: Vec::new(),
+            notice: None,
+            impact: Impact::High,
+            reason: None,
+            way: None,
+            may_fail: Vec::new(),
+            advanced: false,
+        }
     }
 
     /// How much harm this step could do (see [`Impact`]).
@@ -171,6 +187,32 @@ impl Step {
     pub fn run(mut self, command: Command) -> Step {
         self.commands.push(command);
         self
+    }
+
+    /// Add a command that may fail without failing the step: the applier
+    /// writes down why it failed and goes on with the next command. Only
+    /// for a program that changes nothing else when it fails (a download
+    /// into a cache, which the steps after it may find missing).
+    pub fn run_or_skip(mut self, command: Command) -> Step {
+        self.may_fail.push(self.commands.len());
+        self.commands.push(command);
+        self
+    }
+
+    /// May the command at this index fail without failing the step?
+    pub fn may_fail(&self, index: usize) -> bool {
+        self.may_fail.contains(&index)
+    }
+
+    /// Show the commands folded under "Advanced".
+    pub fn advanced(mut self) -> Step {
+        self.advanced = true;
+        self
+    }
+
+    /// Are the commands shown folded under "Advanced"?
+    pub fn is_advanced(&self) -> bool {
+        self.advanced
     }
 
     /// Add a command that undoes this step.

@@ -368,7 +368,7 @@ pub fn recover(
 
 fn run_step(machine: &dyn Machine, journal: &Journal, pending: &Pending, applied: &mut Applied, step: &Step) -> Result<(), String> {
     let about = step.way().copied().unwrap_or(applied.about);
-    for command in &step.commands {
+    for (index, command) in step.commands.iter().enumerate() {
         if let Command::WriteFile { path, .. } | Command::RemoveFile { path } = command {
             let old = match machine.look(&about, &Look::file(path)) {
                 Answer::Text(text) => Some(text),
@@ -402,7 +402,15 @@ fn run_step(machine: &dyn Machine, journal: &Journal, pending: &Pending, applied
             return Err(format!("the undo record could not be saved, so nothing more was run: {why}"));
         }
         let _ = journal.note(&applied.plan, &format!("ran: {}", command.short()));
-        machine.run(&about, command)?;
+        match machine.run(&about, command) {
+            Ok(_) => {}
+            // A command the step may do without (a download into a cache):
+            // say why it failed, and go on.
+            Err(why) if step.may_fail(index) => {
+                let _ = journal.note(&applied.plan, &format!("skipped, and the rest go on: {} failed: {why}", command.short()));
+            }
+            Err(why) => return Err(why),
+        }
     }
     Ok(())
 }

@@ -137,20 +137,75 @@ fn on_the_showcase_diagnostics_shows_the_tools_answer() {
     assert!(tools.page().labels().iter().any(|l| l.contains("9.9.9.9")));
 }
 
-/// UI-21, ad block: the fetch's download is remembered, so the second
-/// plan builds the blocked names from it, and after Keep the page says
-/// the shield is on.
+/// The owner's bug: turning ad block on took two rounds (a plan that only
+/// downloaded, then a second check and Apply), and the first round's
+/// downloads were undone when its keep window ran out. Now one Apply
+/// downloads every chosen list, joins them and writes the hosts file
+/// dnsmasq reads; after it, the same settings plan nothing more.
 #[test]
-fn on_the_showcase_ad_block_fetches_then_blocks() {
+fn on_the_showcase_one_apply_blocks_ads() {
     let board = Board::on(Simulated::showcase());
-    kept(&board, crate::jobs::blocklist::concept(), &[("list_stevenblack", "on")]);
-    let again = board.adopted(crate::jobs::blocklist::concept());
-    assert!(!page_words(&again).contains("not fetched yet"), "{}", page_words(&again));
-    let shield = kept(&board, crate::jobs::blocklist::concept(), &[("list_stevenblack", "on")]);
+    let shield = kept(&board, crate::jobs::blocklist::concept(), &[("list_stevenblack", "on"), ("list_phishing_army", "on")]);
     let built = board.machine().file(crate::jobs::blocklist::build::HOSTS_FILE).unwrap_or_default();
     assert!(built.contains("ads.example.com"), "{built}");
     let words = page_words(&shield);
     assert!(words.contains("| on |") && !words.contains("not in use yet"), "{words}");
+    let again = shield.propose(&typed(&[("list_stevenblack", "on"), ("list_phishing_army", "on")]));
+    assert!(again.is_ready() && again.plan().is_empty(), "one Apply did it all: {:?}", again.plan());
+}
+
+/// A download that fails is skipped, the journal says why, and the rest
+/// are used; when every download fails, nothing is changed.
+#[test]
+fn on_the_showcase_a_failed_download_is_skipped_and_all_failed_changes_nothing() {
+    use crate::jobs::blocklist::{build::HOSTS_FILE, catalogue::PHISHING_ARMY};
+    let board = Board::on(Simulated::showcase());
+    board.machine().fail_when(PHISHING_ARMY.url);
+    let concept = board.adopted(crate::jobs::blocklist::concept());
+    let proposal = concept.propose(&typed(&[("list_stevenblack", "on"), ("list_phishing_army", "on")]));
+    assert!(proposal.is_ready(), "{:?}", proposal.problems());
+    let way = proposal.way().copied().unwrap_or(TEST);
+    let (journal, pending) = (crate::journal::Journal::in_memory(), crate::applier::Pending::nowhere());
+    let applied = crate::applier::apply(&board, &journal, &pending, "p-part", &way, proposal.plan());
+    assert!(applied.is_ok(), "one failed download does not fail the plan");
+    let said = journal.recent(50).join("\n");
+    assert!(said.contains("skipped, and the rest go on") && said.contains(PHISHING_ARMY.url), "{said}");
+    let built = board.machine().file(HOSTS_FILE).unwrap_or_default();
+    assert!(built.contains("ads.example.com"), "StevenBlack is used: {built}");
+    assert!(board.machine().file(PHISHING_ARMY.download).is_none());
+
+    let none = Board::on(Simulated::showcase());
+    none.machine().fail_when("curl ");
+    let concept = none.adopted(crate::jobs::blocklist::concept());
+    let proposal = concept.propose(&typed(&[("list_stevenblack", "on"), ("list_phishing_army", "on")]));
+    let failed = crate::applier::apply(&none, &journal, &pending, "p-none", &way, proposal.plan());
+    let Err(failure) = failed else { panic!("with no list downloaded, the build fails") };
+    assert!(failure.says.contains("No chosen list could be downloaded") && failure.undo.complete(), "{}", failure.says);
+    assert!(none.machine().file(HOSTS_FILE).is_none(), "nothing is changed");
+}
+
+/// Undo (no Keep in time) puts the hosts file back as it was and keeps
+/// the downloads: they are only a cache, and the next Apply uses them.
+#[test]
+fn on_the_showcase_undo_puts_the_hosts_file_back_and_keeps_the_downloads() {
+    use crate::jobs::blocklist::{build::HOSTS_FILE, catalogue::STEVENBLACK};
+    let board = Board::on(Simulated::showcase());
+    let before = board.machine().file(HOSTS_FILE);
+    let concept = board.adopted(crate::jobs::blocklist::concept());
+    let proposal = concept.propose(&typed(&[("list_stevenblack", "on")]));
+    let way = proposal.way().copied().unwrap_or(TEST);
+    let (journal, pending) = (crate::journal::Journal::in_memory(), crate::applier::Pending::nowhere());
+    let applied =
+        crate::applier::apply(&board, &journal, &pending, "p-undo", &way, proposal.plan()).unwrap_or_else(|f| panic!("{}", f.says));
+    assert!(board.machine().file(HOSTS_FILE).is_some_and(|t| t.contains("ads.example.com")));
+    let report = crate::applier::undo(&board, &journal, &pending, applied, "no Keep in time");
+    assert!(report.complete(), "{:?}", report.failures);
+    assert_eq!(board.machine().file(HOSTS_FILE), before, "the old hosts file is back");
+    assert!(board.machine().file(STEVENBLACK.download).is_some(), "the download stays");
+}
+
+fn typed(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
+    pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
 }
 
 /// UI-21, backup: the sealed copy gpg writes is remembered, so the
@@ -264,7 +319,6 @@ fn with_the_home_network_routed_ad_block_still_blocks() {
     kept(&board, crate::jobs::address_pool::concept(), &[("way", "dnsmasq")]);
     let conf = board.machine().file("/etc/wick-dnsmasq/br-wick.conf").unwrap_or_default();
     assert!(conf.contains("hostsdir=/etc/wick/dnsmasq/hosts.d") && !conf.contains("port=0"), "{conf}");
-    kept(&board, crate::jobs::blocklist::concept(), &[("list_stevenblack", "on")]);
     let shield = kept(&board, crate::jobs::blocklist::concept(), &[("list_stevenblack", "on")]);
     let built = board.machine().file(crate::jobs::blocklist::build::HOSTS_FILE).unwrap_or_default();
     assert!(built.contains("ads.example.com"), "{built}");

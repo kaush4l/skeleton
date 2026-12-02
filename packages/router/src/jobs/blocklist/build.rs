@@ -81,7 +81,12 @@ const FROM_RECIPE: &str = "from recipe ";
 #[serde(deny_unknown_fields)]
 pub struct Source {
     pub id: String,
-    pub hash: u64,
+    /// `None`: the same plan downloads it just before the build, so its
+    /// fingerprint is not known when the plan is shown. The build then
+    /// reads whatever the download left, and skips the list when there is
+    /// none (the download failed).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hash: Option<u64>,
 }
 
 /// One kind of file a build writes: the exact names, or the names with
@@ -645,6 +650,10 @@ pub fn build_command(words: &[String]) -> Result<String, String> {
 /// `wickd blocklist-build <exact|wildcard>`: write one kind of file from
 /// the recipe, keeping the files it replaces. What it did, in a sentence.
 pub fn build(mode: Mode, files: &dyn Files) -> Result<String, String> {
+    // First, before anything that can fail: so the step's undo
+    // (`restore-*`) puts back exactly what is there now, whether this
+    // build wrote or not.
+    keep_previous(mode, files)?;
     let text = files.read(RECIPE_FILE)?.ok_or_else(|| format!("{RECIPE_FILE} is not there: plan again."))?;
     let recipe: Recipe = serde_json::from_str(&text).map_err(|e| format!("{RECIPE_FILE} could not be read: {e}"))?;
     let part = match mode {
@@ -664,15 +673,32 @@ pub fn build(mode: Mode, files: &dyn Files) -> Result<String, String> {
             names.add(name);
         }
     }
+    every_list_failed(&recipe, files)?;
+    // The part as it was read: each list's fingerprint as found, the lists
+    // whose download failed left out. Its stamp is the header, so the next
+    // look's recipe (which knows the fingerprints) matches it.
+    let mut read_part = Part { lists: Vec::new(), ..part.clone() };
+    let mut skipped: Vec<&str> = Vec::new();
     for source in &part.lists {
         if below(&source.id) != wide {
             return Err(format!("{RECIPE_FILE}: {} is not a list of this kind.", source.id));
         }
         let path = download_path(&source.id).ok_or_else(|| format!("{RECIPE_FILE}: {} is not a list this page offers.", source.id))?;
-        let download = files.read(&path)?.ok_or_else(|| format!("The download of {} is gone: plan again.", source.id))?;
-        if fingerprint(&download).1 != source.hash {
+        let Some(download) = files.read(&path)? else {
+            match source.hash {
+                // Downloaded by this plan, and the download failed: skip it.
+                None => {
+                    skipped.push(&source.id);
+                    continue;
+                }
+                Some(_) => return Err(format!("The download of {} is gone: plan again.", source.id)),
+            }
+        };
+        let hash = fingerprint(&download).1;
+        if source.hash.is_some_and(|seen| seen != hash) {
             return Err(format!("The download of {} changed after the plan was shown: plan again.", source.id));
         }
+        read_part.lists.push(Source { id: source.id.clone(), hash: Some(hash) });
         let read = read_list(&download);
         drop(download);
         names.add_list(&read);
@@ -695,8 +721,7 @@ pub fn build(mode: Mode, files: &dyn Files) -> Result<String, String> {
             part.most_names
         ));
     }
-    let header = format!("{FROM_RECIPE}{:016x}", stamp(part));
-    keep_previous(mode, files)?;
+    let header = format!("{FROM_RECIPE}{:016x}", stamp(&read_part));
     // One file's text at a time, so only one is held at once.
     match mode {
         Mode::Exact => {
@@ -706,7 +731,27 @@ pub fn build(mode: Mode, files: &dyn Files) -> Result<String, String> {
         }
         Mode::Wildcard => files.write(WILDCARD_FILE, &wildcard_text(names.names(), part.counting, &header))?,
     }
-    Ok(format!("{} names written ({}; {}).", names.len(), mode.word(), names.counts().words()))
+    let skipped = if skipped.is_empty() { String::new() } else { format!(" Skipped, as their download failed: {}.", skipped.join(", ")) };
+    Ok(format!("{} names written ({}; {}).{skipped}", names.len(), mode.word(), names.counts().words()))
+}
+
+/// When the plan downloaded lists just before the build and not one list
+/// of the recipe (of either kind) is there, nothing is written: the step
+/// fails, and the plan is undone, so nothing is changed.
+fn every_list_failed(recipe: &Recipe, files: &dyn Files) -> Result<(), String> {
+    let lists = || recipe.exact.lists.iter().chain(&recipe.wildcard.lists);
+    if !lists().any(|l| l.hash.is_none()) {
+        return Ok(());
+    }
+    for source in lists() {
+        if let Some(path) = download_path(&source.id) {
+            if files.read(&path)?.is_some() {
+                return Ok(());
+            }
+        }
+    }
+    let ids: Vec<&str> = lists().map(|l| l.id.as_str()).collect();
+    Err(format!("No chosen list could be downloaded ({}), so nothing was changed.", ids.join(", ")))
 }
 
 /// Keep each file a build is about to replace; forget the copy of one that
@@ -829,7 +874,7 @@ pub mod tests {
     fn recipe(files: &Memory, block: &[&str], allow: &[&str]) {
         let hash = fingerprint(&files.get(SB).unwrap_or_default()).1;
         let exact = Part {
-            lists: vec![Source { id: "stevenblack".into(), hash }],
+            lists: vec![Source { id: "stevenblack".into(), hash: Some(hash) }],
             allow: allow.iter().map(|s| s.to_string()).collect(),
             block: block.iter().map(|s| s.to_string()).collect(),
             needed: needed_names(&[]),

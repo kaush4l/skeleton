@@ -989,7 +989,12 @@ fn step_card(number: usize, step: &Step) -> Node<Action> {
     if let Some(notice) = &step.notice {
         card.push(Node::row(vec![Node::badge("you will notice", Status::Warning), Node::body(notice.clone())]));
     }
-    card.extend(well("Runs, in this order", shown(&step.commands)));
+    let runs = well("Runs, in this order", shown_marked(step));
+    if step.is_advanced() {
+        card.push(Node::Fold { summary: format!("Advanced: the {} commands it runs", step.commands.len()), children: runs });
+    } else {
+        card.extend(runs);
+    }
     let mut undo: Vec<String> = step.commands.iter().filter_map(put_back).collect();
     undo.extend(step.undo.iter().map(Command::shown));
     card.extend(well("Undo, if needed", if undo.is_empty() { "(nothing to undo)".to_string() } else { undo.join("\n\n") }));
@@ -1077,8 +1082,17 @@ fn what_was_read(answers: &Answers) -> Node<Action> {
     Node::card(card)
 }
 
-fn shown(commands: &[Command]) -> String {
-    commands.iter().map(Command::shown).collect::<Vec<_>>().join("\n\n")
+/// A step's commands, each shown in full, and each one that may fail without
+/// failing the step marked so.
+fn shown_marked(step: &Step) -> String {
+    let lines = step.commands.iter().enumerate().map(|(i, c)| {
+        if step.may_fail(i) {
+            format!("{}\n(if this fails, it is skipped and the rest go on)", c.shown())
+        } else {
+            c.shown()
+        }
+    });
+    lines.collect::<Vec<_>>().join("\n\n")
 }
 
 /// The applier puts back every file a step overwrites or removes; say so
