@@ -364,17 +364,37 @@ fn may_be(kind: &FieldKind) -> String {
 /// one part. None for a page with fewer than two sections.
 fn on_this_page(page: &Node<Action>) -> Option<Node<Action>> {
     // Several anchors before one heading (a menu item for each) lead to
-    // one part of the page: it is named once, at the first (K-42).
+    // one part of the page: it is named once, at the first (K-42). The
+    // shut folds (the reference) are one chip, "More on this page", to the
+    // first of them: a short row a thumb can read (UX-41).
+    let parts: Vec<&Node<Action>> = match page {
+        Node::Column { children, .. } => children.iter().collect(),
+        other => vec![other],
+    };
     let mut named: Vec<&str> = Vec::new();
     let mut links = vec![Node::muted(ON_THIS_PAGE)];
-    for (id, heading) in page.sections() {
-        if !named.iter().any(|seen| std::ptr::eq(*seen, heading)) {
-            named.push(heading);
-            links.push(Node::link(heading, Action::to_section(id)));
+    let mut first_fold = None;
+    for part in parts {
+        if matches!(part, Node::Fold { .. }) {
+            first_fold = first_fold.or_else(|| part.sections().first().map(|(id, _)| *id));
+            continue;
+        }
+        for (id, heading) in part.sections() {
+            if !named.iter().any(|seen| std::ptr::eq(*seen, heading)) {
+                named.push(heading);
+                links.push(Node::link(heading, Action::to_section(id)));
+            }
         }
     }
-    (named.len() >= 2).then(|| Node::row(links))
+    let shut = usize::from(first_fold.is_some());
+    if let Some(id) = first_fold {
+        links.push(Node::link(MORE_ON_THIS_PAGE, Action::to_section(id)));
+    }
+    (named.len() + shut >= 2).then(|| Node::row(links))
 }
+
+/// The chip that leads to a page's shut folds.
+const MORE_ON_THIS_PAGE: &str = "More on this page";
 
 /// What a plan page offers under the plan.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1425,9 +1445,10 @@ mod tests {
         }
         let shown = text(&screen);
         assert!(
-            shown.contains("On this page:\nNow\nChange settings\nHow this job is done"),
-            "the state, the form, then reference: {shown}"
+            shown.contains("On this page:\nNow\nChange settings\nMore on this page"),
+            "the state, the form, then one chip for the reference (UX-41): {shown}"
         );
+        assert!(!shown.contains("On this page:\nNow\nChange settings\nHow this job is done"), "no chip a fold");
     }
 
     #[test]

@@ -384,10 +384,11 @@ header.top::before { background: var(--bar-rim) }
     display: grid;
     opacity: 1;
     scale: 1;
-    transition: opacity var(--hover-ms) var(--ease-out), scale var(--spring-ms) var(--spring), translate var(--spring-ms) var(--spring);
+    transition: opacity var(--hover-ms) var(--ease-out), scale var(--spring-bounce-ms) var(--spring-bounce), translate var(--spring-ms) var(--spring);
   }
+  /* It grows out of its button's corner, as a drop would (UX-50). */
   @starting-style {
-    form.prefs:popover-open { opacity: 0; scale: .96; translate: 0 -6px }
+    form.prefs:popover-open { opacity: 0; scale: .6; translate: 0 -6px }
   }
   @supports (anchor-name: --a) {
     form.prefs[popover] { position-anchor: --layout-theme; inset: auto; top: anchor(bottom); right: anchor(right); margin-top: 10px }
@@ -406,9 +407,9 @@ header.top::before { background: var(--bar-rim) }
       scale: 1;
       translate: 0 24px;
     }
-    form.prefs:popover-open { translate: 0 0; transition: opacity var(--hover-ms) var(--ease-out), translate var(--spring-bounce-ms) var(--spring-bounce) }
+    form.prefs:popover-open { translate: 0 0; transition: opacity var(--hover-ms) var(--ease-out), translate var(--spring-bounce-ms) var(--spring-bounce), scale var(--spring-bounce-ms) var(--spring-bounce) }
     @starting-style {
-      form.prefs:popover-open { opacity: 0; scale: 1; translate: 0 24px }
+      form.prefs:popover-open { opacity: 0; scale: .6; translate: 0 24px }
     }
     /* A handle at its top says it is a sheet. */
     form.prefs[popover]::after { content: ""; position: absolute; top: 8px; left: calc(50% - 18px); width: 36px; height: 5px; border-radius: 999px; background: rgb(var(--text-rgb) / .2) }
@@ -572,6 +573,18 @@ nav.tools a[aria-current] { view-transition-name: wick-tool; color: var(--accent
   nav.tools :is(a, .menu-tab) > span { max-width: 100%; overflow: hidden; text-overflow: ellipsis }
   nav.tools :is(a, .menu-tab)::before { content: ""; width: 24px; height: 24px; flex: none; background: currentColor; mask: var(--sign) }
 }
+/* As the page scrolls the tab bar thins to its signs, and comes back at
+   the top (UX-50): 64 px to 48 between 80 and 160 px of scroll. The words
+   stay for screen readers. */
+@supports (animation-timeline: scroll()) {
+  @media (max-width: 719px) and (prefers-reduced-motion: no-preference) {
+    nav.tools :is(a, .menu-tab) { animation: tab-thins linear both; animation-timeline: scroll(root); animation-range: 80px 160px }
+    nav.tools :is(a, .menu-tab) > span { animation: tab-word-goes linear both; animation-timeline: scroll(root); animation-range: 80px 160px }
+  }
+}
+@keyframes tab-thins { to { min-height: 40px; padding-block: 8px } }
+@keyframes tab-word-goes { to { opacity: 0; max-height: 0 } }
+
 /* On the narrowest phones a tab is as wide as its word, so no word is cut
    (K-73): the five words and their room fit in 300 px. */
 @media (max-width: 359px) {
@@ -752,9 +765,11 @@ nav.simple ul.after:empty { display: none }
       translate: 0 24px;
       transition: opacity var(--exit-ms) var(--ease-out), translate var(--exit-ms) var(--ease-out), display var(--exit-ms) allow-discrete, overlay var(--exit-ms) allow-discrete;
     }
-    nav.menu.simple:popover-open { opacity: 1; translate: 0 0; transition: opacity var(--hover-ms) var(--ease-out), translate var(--spring-bounce-ms) var(--spring-bounce) }
+    nav.menu.simple:popover-open { opacity: 1; translate: 0 0; transition: opacity var(--hover-ms) var(--ease-out), translate var(--spring-bounce-ms) var(--spring-bounce), scale var(--spring-bounce-ms) var(--spring-bounce) }
+    /* It grows out of the Menu tab, at the bar's right end (UX-50). */
+    nav.menu.simple[popover] { transform-origin: bottom right }
     @starting-style {
-      nav.menu.simple:popover-open { opacity: 0; translate: 0 24px }
+      nav.menu.simple:popover-open { opacity: 0; scale: .6; translate: 0 24px }
     }
     /* A handle at its top says it is a sheet. */
     nav.menu.simple[popover]::after { content: ""; position: absolute; top: 8px; left: calc(50% - 18px); width: 36px; height: 5px; border-radius: 999px; background: rgb(var(--text-rgb) / .2) }
@@ -913,6 +928,9 @@ details.fold[open] > summary { margin-bottom: 4px }
 .column > details.fold:last-child { border-bottom: 1px solid var(--hairline) }
 .column > details.fold > summary { min-height: 48px; padding-inline: calc(var(--card-pad) + 1px); color: var(--text); font-size: var(--heading); line-height: var(--heading-leading); letter-spacing: var(--heading-tracking); font-weight: 600 }
 .column > details.fold > summary::before { color: var(--muted) }
+details.fold > summary { border-radius: 10px; transition: background-color var(--hover-ms) var(--ease-out) }
+details.fold > summary:active { background-color: rgb(var(--text-rgb) / .08) }
+.row:has(> a ~ a ~ a) > a:not(.button):active { background-color: color-mix(in srgb, var(--chip-fill), rgb(var(--text-rgb)) 8%) }
 .column > details.fold[open] > .folded > .card { margin-bottom: var(--gap-md) }
 /* Rows that fold, each in a column with its anchor (Concepts' jobs): one
    line between two rows, as in a grouped list (UX-35). */
@@ -1448,7 +1466,7 @@ thead th { text-wrap: balance }
 @property --fade-start { syntax: "<length>"; inherits: false; initial-value: 0px }
 @property --fade-end { syntax: "<length>"; inherits: false; initial-value: 0px }
 @supports (animation-timeline: scroll()) {
-  .table-wrap {
+  .table-wrap, pre {
     -webkit-mask: linear-gradient(to right, transparent, #000 var(--fade-start), #000 calc(100% - var(--fade-end)), transparent);
     mask: linear-gradient(to right, transparent, #000 var(--fade-start), #000 calc(100% - var(--fade-end)), transparent);
     animation: table-edges linear both;
@@ -1772,7 +1790,7 @@ meter, progress { width: 100%; height: 8px; border-radius: 999px; accent-color: 
   /* It appears only as content scrolls under the bar (a fade driven by
      the scroll); at rest, and where a browser cannot drive it, it is not
      there and the glow and rings reach the top. */
-  header.top ~ .frame::before { content: ""; position: fixed; inset: 0 0 auto; height: 22px; z-index: 19; pointer-events: none; background: linear-gradient(var(--air-color) 40%, transparent); opacity: 0; animation: edge-in linear both; animation-timeline: scroll(root); animation-range: 0 40px }
+  header.top ~ .frame::before { content: ""; position: fixed; inset: 0 0 auto; height: 22px; z-index: 19; pointer-events: none; background: var(--air), var(--air-color); background-attachment: fixed; -webkit-mask: linear-gradient(#000 40%, transparent); mask: linear-gradient(#000 40%, transparent); opacity: 0; animation: edge-in linear both; animation-timeline: scroll(root); animation-range: 0 40px }
   nav.tools {
     grid-area: tools;
     position: static;
@@ -1945,6 +1963,11 @@ main h1 { view-transition-name: wick-title }
   .subtabs li:not(.current) > a:hover, nav.menu ul.parts a:hover { background: rgb(var(--accent-rgb) / .08) }
   nav.sidebar li:not(.current) > a:hover, nav.sidebar summary:hover, nav.sidebar ul.after a:hover { background: rgb(var(--text-rgb) / .055) }
   nav.simple li:not(.current) > a:hover { background: rgb(var(--text-rgb) / .05) }
+  /* A chip and a fold's row answer the pointer too (UX-41). */
+  .row:has(> a ~ a ~ a) > a:not(.button):hover { background-color: color-mix(in srgb, var(--chip-fill), rgb(var(--text-rgb)) 5%) }
+  details.fold > summary:hover { background-color: rgb(var(--text-rgb) / .05) }
+  .row:has(> a ~ a ~ a) > a:not(.button):active { background-color: color-mix(in srgb, var(--chip-fill), rgb(var(--text-rgb)) 8%) }
+  details.fold > summary:active { background-color: rgb(var(--text-rgb) / .08) }
   .segmented label:not(:has(input:checked)):hover { background: rgb(var(--text-rgb) / .06) }
   details.help:not([open]) > summary:hover { background: rgb(var(--accent-rgb) / .18) }
   tbody tr:hover > * { background-color: rgb(var(--text-rgb) / .025) }
@@ -1959,6 +1982,8 @@ main h1 { view-transition-name: wick-title }
   details::details-content, ::picker(select) { transition: none !important }
   /* No moving bar for the keep window: its figures still count. */
   aside.keep > .card::after { display: none }
+  /* A sheet still fades in 120 ms; nothing travels (UX-48). */
+  :is(form.prefs, nav.menu.simple)[popover] { transition: opacity 120ms linear, display 120ms allow-discrete, overlay 120ms allow-discrete !important; translate: none !important; scale: none !important }
   :is(button, .button, a, summary, label):active { transform: none !important }
   ::view-transition-group(*) { animation: none !important }
   ::view-transition-old(root) { animation: wick-leave 120ms linear both }
@@ -1977,6 +2002,7 @@ main h1 { view-transition-name: wick-title }
     --bar-fill: var(--surface);
     --bar-filter: none;
     --bar-sheen: none;
+    --sheet-fill: var(--surface);
     --rim: none;
   }
 }
@@ -2008,6 +2034,7 @@ main h1 { view-transition-name: wick-title }
     --bar-filter: none;
     --bar-sheen: none;
     --rim: none;
+    --sheet-fill: var(--surface);
     --card-edge: var(--control);
     --bar-edge: var(--control);
     --btn-edge: var(--control);
@@ -2029,6 +2056,8 @@ main h1 { view-transition-name: wick-title }
 
 /* The system's own colours (Windows high contrast): borders back, no glass. */
 @media (forced-colors: active) {
+  /* Every floating layer solid in the system's colours, no blur (UX-48). */
+  :root { --bar-filter: none; --card-filter: none; --bar-fill: Canvas; --sheet-fill: Canvas; --bar-sheen: none; --card-sheen: none }
   .card, header.top, nav.menu.sidebar, nav.menu.simple, .tabbar, nav.tools, form.prefs, .badge, .segmented, .number, dl.metrics .metric { border: 1px solid CanvasText }
   .card::before, header.top::before, nav.menu.sidebar::before, .tabbar::before, nav.tools::before, form.prefs::before { display: none }
   button, .button, details.help > summary, .row:has(> a ~ a ~ a) > a:not(.button) { border: 1px solid ButtonText }

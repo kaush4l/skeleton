@@ -2763,6 +2763,29 @@ mod tests {
         assert!(rules_for(".spoken").contains("clip-path: inset(50%)"));
     }
 
+    /// UX-40, UX-41, UX-47, UX-48, UX-50: the scroll edge repaints the air;
+    /// a chip and a fold's row answer hover and press; a code well that
+    /// scrolls fades; the calm preferences reach the sheets and the bars; a
+    /// sheet grows from its button and the phone's tab bar thins on scroll.
+    #[test]
+    fn the_lows_of_the_look_hold() {
+        let css = minify(STYLE);
+        assert!(rules_for("header.top ~ .frame::before").contains("background: var(--air),var(--air-color);background-attachment: fixed"));
+        assert!(rules_for("details.fold > summary:active").contains("rgb(var(--text-rgb) / .08)"));
+        assert!(css.contains(".table-wrap,pre{-webkit-mask:"), "a well that scrolls fades");
+        assert!(
+            css.contains(":is(form.prefs,nav.menu.simple)[popover]{transition: opacity 120ms linear"),
+            "a sheet fades, nothing travels"
+        );
+        for block in ["@media (prefers-reduced-transparency: reduce)", "@media (prefers-contrast: more)"] {
+            let at = css.find(block).unwrap_or(0);
+            assert!(css[at..].contains("--sheet-fill: var(--surface)"), "{block}");
+        }
+        assert!(css.contains("@media (forced-colors: active){:root{--bar-filter: none;"), "no blur under forced colours");
+        assert!(css.contains("form.prefs:popover-open{opacity: 0;scale: .6;"), "a sheet grows from its button");
+        assert!(css.contains("animation: tab-thins linear both;animation-timeline: scroll(root)"));
+    }
+
     /// UX-12: under reduced motion a fold and a list change in place: the
     /// rule names the parts `*` does not reach.
     #[test]
