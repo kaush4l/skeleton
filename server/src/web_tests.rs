@@ -1101,8 +1101,8 @@ fn a_crowd_holding_answers_over_the_limit_is_cut_and_a_reading_client_gets_its_p
     let running = start(&wick, limits(), 64);
     let target = target(running.address, &wick);
     let crowd = load::never_read(&target, "/test/big?kib=512", 24, 8);
-    std::thread::sleep(Duration::from_millis(600));
-    assert!(wick.steady.held_bytes() > 1024 * 1024 || wick.steady.not_taken() > 0, "the crowd's answers passed the limit");
+    let passed = wait_until(Duration::from_secs(10), || wick.steady.held_bytes() > 1024 * 1024 || wick.steady.not_taken() > 0);
+    assert!(passed, "the crowd's answers passed the limit");
     let mut statuses = Vec::new();
     for _ in 0..5 {
         let mut reading = connect(running.address);
