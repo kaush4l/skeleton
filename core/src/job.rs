@@ -673,7 +673,8 @@ fn rated(way: &WayAbout, steps: Vec<Step>) -> (Vec<Step>, Vec<Problem>) {
     let refused = crate::reach::refused_commands(way, &plan);
     for step in &mut plan.steps {
         let everything = step.commands.iter().chain(&step.undo);
-        step.impact = everything.map(|c| crate::reach::impact_of(way, c)).max().unwrap_or(Impact::Low);
+        step.impact = everything.clone().map(|c| crate::reach::impact_of(way, c)).max().unwrap_or(Impact::Low);
+        step.reason = everything.filter_map(|c| crate::reach::high_reason(way, c)).next().filter(|_| step.impact == Impact::High);
     }
     (plan.steps, refused)
 }
