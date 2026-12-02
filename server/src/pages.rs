@@ -36,6 +36,7 @@
 //! | `GET /guide/{job}` | one job's chapter of the manual on a page of its own (the concepts page links here) |
 //! | `GET /concepts` | every job with its ways, options and numbers (`concepts.rs`) |
 //! | `GET /lifecycle` | how a change happens, and which code does each stage |
+//! | `GET /state`, `GET /state/{table}` | the state view: every table wick keeps or reads, and one table's rows (`state/page.rs`, added from `api::routes`) |
 //! | `GET/POST /login`, `POST /logout`, `POST /prefs` | login, and the layout and theme picker |
 //! | `GET /skins/{name}.css` | a layout's skin, after `/style.css` (`look.rs`) |
 //! | `POST /admin/...` | the owner's password, tokens and logins (`account.rs`) |
@@ -2117,6 +2118,16 @@ mod tests {
                 "fold Every page"
             ]
         );
+    }
+
+    /// The table of routes at the top of this file names the pages other
+    /// files add to the same site: the state view's (the state lane's need).
+    #[test]
+    fn the_route_table_names_the_state_views_pages() {
+        let table: String = include_str!("pages.rs").lines().take_while(|l| l.starts_with("//!")).collect::<Vec<_>>().join("\n");
+        for route in include_str!("state/page.rs").split(".route(\"").skip(1).filter_map(|r| r.split('"').next()) {
+            assert!(table.contains(&format!("`GET {route}`")), "the route table names GET {route}");
+        }
     }
 
     #[test]

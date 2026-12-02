@@ -21,6 +21,8 @@
 //! Expert terms: introspection of in-memory state, per-part accounting.
 
 mod disk;
+#[cfg(test)]
+mod doc_tests;
 mod machine;
 pub mod page;
 
@@ -188,7 +190,7 @@ mod tests {
         let sessions = memory(&wick, 2).into_iter().find(|(c, _)| c.table.id == "sessions");
         let _ = std::fs::remove_dir_all(folder);
         let Some((counted, rows)) = sessions else { panic!("the sessions table") };
-        assert_eq!((counted.rows, rows.len()), (3, 2));
+        assert_eq!((counted.rows, rows.len()), (Some(3), 2));
         assert!(counted.fullest.is_some_and(|f| f >= counted.bytes));
     }
     /// A Wick whose journal is a file in `folder/state`, as wickd's is.
@@ -235,10 +237,10 @@ mod tests {
         let drawn = everything_drawn(&tables);
         assert!(!drawn.contains(MARKER), "a file's text was drawn");
         let found = |id: &str| tables.iter().find(|(c, _)| c.table.id == id).map(|(c, rows)| (c.rows, c.bytes, rows.len()));
-        assert_eq!(found("journal-key"), Some((1, MARKER.len(), 1)), "the key is counted, never read");
-        assert!(found("undo-record").is_some_and(|(rows, bytes, _)| rows == 1 && bytes > MARKER.len()));
-        assert!(found("tls").is_some_and(|(rows, _, _)| rows == 2));
-        assert!(found("journal").is_some_and(|(rows, bytes, _)| rows == 1 && bytes > 0));
+        assert_eq!(found("journal-key"), Some((Some(1), MARKER.len(), 1)), "the key is counted, never read");
+        assert!(found("undo-record").is_some_and(|(rows, bytes, _)| rows == Some(1) && bytes > MARKER.len()));
+        assert!(found("tls").is_some_and(|(rows, _, _)| rows == Some(2)));
+        assert!(found("journal").is_some_and(|(rows, bytes, read)| rows.is_none() && read == 1 && bytes > 0));
         assert!(drawn.contains("kept secret"), "the owner is told a secret column exists");
     }
 

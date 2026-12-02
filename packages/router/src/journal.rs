@@ -897,7 +897,9 @@ impl Journal {
         let bytes: u64 = files.iter().filter_map(|f| fs::metadata(f).ok()).map(|m| m.len()).sum();
         let lines = if rows == 0 { Vec::new() } else { self.recent(rows) };
         let line_rows: Vec<Row> = lines.iter().map(|line| line_row(line)).collect();
-        let mut counted = Counted::new(&LINES, line_rows.len(), to_size(bytes));
+        // The lines are counted only by reading every file, which a count
+        // never does: the total is not known, and the tail is what is read.
+        let mut counted = Counted::rows_not_known(&LINES, to_size(bytes));
         counted.fullest = most.map(|(most, kept)| to_size(most.saturating_mul(u64::from(kept) + 1)));
         counted.cap_in_use = most.and_then(|(most, _)| i64::try_from(most / 1024).ok());
         let key = files.last().and_then(|f| f.parent()).map(|folder| folder.join("journal.key"));
