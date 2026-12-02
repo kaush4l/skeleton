@@ -84,7 +84,7 @@ pub fn card(life: &mut Lifecycle, job: &str, now: std::time::Duration) -> Node<w
 /// A plain page, drawn as HTML here (like the login form), in the theme
 /// the visitor chose: `body` is already escaped.
 fn page(req: &HttpRequest, title: &str, body: &str) -> HttpResponse {
-    let mut html = bare_page_start(title, theme_of(req).as_deref(), "");
+    let mut html = bare_page_start(title, theme_of(req).as_deref(), "", true);
     html.push_str(&format!(
         "<div class=\"frame simple\"><main id=\"main\"><section class=\"card\"><h1>{}</h1>{body}<p><a href=\"/c/{}#section-new-end\">Back to Tunnel</a></p></section></main></div></body></html>",
         escape(title),

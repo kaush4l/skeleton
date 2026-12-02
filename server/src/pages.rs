@@ -1656,7 +1656,7 @@ async fn login_page(req: HttpRequest, wick: web::Data<Wick>) -> HttpResponse {
 
 fn login_form(wick: &Wick, theme: Option<&str>, problem: Option<&str>, note: Option<&str>, next: &str) -> HttpResponse {
     let Ok(token) = secrets::token() else { return HttpResponse::InternalServerError().body("wickd could not make a security token.") };
-    let mut body = crate::html::bare_page_start("Log in", theme, "");
+    let mut body = crate::html::bare_page_start("Log in", theme, "", false);
     body.push_str("<div class=\"frame simple login\"><main><section class=\"card\"><span class=\"mark\" aria-hidden=\"true\"></span><h1>wick-router</h1>");
     if !wick.guard.has_password() {
         body.push_str("<p>No admin password is set, so nobody can log in yet. On the router, run <code>wickd password</code>, then start wickd again.</p>");

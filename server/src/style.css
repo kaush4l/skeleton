@@ -1639,7 +1639,8 @@ svg.graph.channel-map .received { fill: var(--received); stroke: var(--received)
 svg.graph.channel-map .sent { fill: var(--sent); stroke: var(--sent) }
 @media (min-width: 960px) {
   main:has(> .card svg.graph) { grid-template-columns: repeat(auto-fill, minmax(420px, 1fr)) }
-  main:has(> .card svg.graph) > :not(:has(svg.graph)) { grid-column: 1 / -1 }
+  /* A connection with no traffic yet keeps its half, as the others do (UX-46). */
+  main:has(> .card svg.graph) > :not(:has(svg.graph, .chart)) { grid-column: 1 / -1 }
 }
 svg.graph .base { stroke: var(--control) }
 /* The value of the top line, written at its left. */

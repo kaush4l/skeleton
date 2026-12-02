@@ -1069,16 +1069,26 @@ pub fn theme_of(req: &actix_web::HttpRequest) -> Option<String> {
 /// bring back, the live graphs): the same head as a framed page, in the
 /// visitor's theme and wick's own look, then `<body>`. `extra_head` is
 /// written into the head as it is (our own markup, never a visitor's).
-pub fn bare_page_start(title: &str, theme: Option<&str>, extra_head: &str) -> String {
+/// `bar`: an owner's page (not the login or a refusal) gets the bar's
+/// brand and tools, so it says where it is and has a way round (UX-46).
+pub fn bare_page_start(title: &str, theme: Option<&str>, extra_head: &str, bar: bool) -> String {
     let theme = match theme {
         Some(chosen @ ("light" | "dark")) => format!(" data-theme=\"{chosen}\""),
         _ => String::new(),
     };
-    format!(
+    let mut out = format!(
         "<!doctype html><html lang=\"en\" class=\"wick\" data-layout=\"simple\"{theme}><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1, viewport-fit=cover\">{extra_head}<title>{} · wick-router</title><link rel=\"stylesheet\" href=\"{}\"></head><body>",
         escape(title),
         crate::assets::asset_url("/style.css")
-    )
+    );
+    if bar {
+        out.push_str("<a class=\"skip\" href=\"#main\">Skip to the page</a><header class=\"top bare\"><a class=\"brand\" href=\"/\"><span class=\"mark\" aria-hidden=\"true\"></span><span class=\"name\">wick-router</span></a><nav class=\"tools\" aria-label=\"Tools\">");
+        for (path, label, sign) in TOOLS {
+            out.push_str(&format!("<a href=\"{path}\" class=\"sign-{sign}\"><span>{label}</span></a>"));
+        }
+        out.push_str("</nav></header>");
+    }
+    out
 }
 
 fn shape_class(shape: Shape) -> &'static str {
@@ -2827,6 +2837,17 @@ mod tests {
             ),
             "{out}"
         );
+    }
+
+    /// UX-46, K-17: an owner's page drawn without the frame (live speed, a
+    /// backup to bring back, the import) has the bar's brand and tools; the
+    /// login and a refusal do not.
+    #[test]
+    fn a_frameless_owners_page_has_the_bar() {
+        let owners = bare_page_start("Live speed", None, "", true);
+        assert!(owners.contains("<header class=\"top bare\"><a class=\"brand\" href=\"/\">"), "{owners}");
+        assert!(owners.contains("<a href=\"/state\" class=\"sign-state\"><span>State</span></a></nav></header>"), "{owners}");
+        assert!(!bare_page_start("Log in", None, "", false).contains("<header"), "the login has no bar");
     }
 
     /// UX-12: under reduced motion a fold and a list change in place: the
