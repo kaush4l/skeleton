@@ -95,3 +95,13 @@ in the bar: the brand wrapped at 1280 and the page's title was cut at 1024 (107 
 - The brand stays on one line; Layout and theme is its sign alone up to 1439 px; from 1024 to
   1279 the bar's gaps and the tools' padding are 10 px. `r5-title.js`: the title whole at all 12
   widths; `r5-bar.js`: nothing cut, one row of 62 px from 1024.
+
+## The gate
+
+`scripts/check.sh` exits 0 on `766d376` (`dev/firmware` `44f628e` merged): the compiler, no local
+paths, no merge leftovers, formatting, clippy, **2,315 tests passed, none failed** (the structure
+test among them), the soak (1,103 answers a second, 0 broken), the board binary. cargo-deny and
+cargo-audit: NOT CHECKED (not installed here).
+
+Board binary (`aarch64-unknown-linux-musl`, release): **8,835,352 bytes** of 12,000,000 (8,763,280
+on this branch before the two merges of `dev/firmware`; most of the rest is theirs).
