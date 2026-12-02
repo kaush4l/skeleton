@@ -1119,6 +1119,42 @@ fn a_session_cookie_from_another_address_is_told_to_log_in_again_and_journaled_o
     let _ = std::fs::remove_dir_all(folder);
 }
 
+/// UX-36: glass is the visitor's choice in Layout and theme: on or off, kept
+/// in a cookie as the theme is; an unknown value is refused with a word; off,
+/// the page says so on <html> and the sheet shows it chosen.
+#[test]
+fn glass_is_chosen_on_or_off_and_an_unknown_value_is_refused() {
+    let (wick, folder) = wick("glass");
+    let (cookie, csrf) = owner(&wick);
+    run(async move {
+        let app = init_service(app(wick, REQUEST_LIMIT)).await;
+        let choose = |value: &str| {
+            post("/prefs")
+                .insert_header(("cookie", cookie.as_str()))
+                .insert_header(("content-type", "application/x-www-form-urlencoded"))
+                .set_payload(format!("glass={value}&back=/&csrf={csrf}"))
+                .to_request()
+        };
+        let odd = call_service(&app, choose("frosted")).await;
+        assert_eq!(odd.status(), StatusCode::BAD_REQUEST);
+        let said =
+            actix_web::body::to_bytes(odd.into_body()).await.map(|b| String::from_utf8_lossy(b.as_ref()).into_owned()).unwrap_or_default();
+        assert!(said.contains("Glass is on or off, not frosted."), "{said}");
+        let off = call_service(&app, choose("off")).await;
+        assert_eq!(off.status(), StatusCode::SEE_OTHER);
+        let set: Vec<String> = off.headers().get_all("set-cookie").filter_map(|v| v.to_str().ok()).map(str::to_string).collect();
+        assert!(set.iter().any(|c| c.starts_with("wick_glass=off;")), "{set:?}");
+        let page =
+            call_service(&app, get("/").insert_header(("cookie", format!("{cookie}; wick_glass=off; wick_layout=simple"))).to_request())
+                .await;
+        let html =
+            actix_web::body::to_bytes(page.into_body()).await.map(|b| String::from_utf8_lossy(b.as_ref()).into_owned()).unwrap_or_default();
+        assert!(html.contains(" data-glass=\"off\""), "the page is solid");
+        assert!(html.contains("<input type=\"radio\" name=\"glass\" value=\"off\" checked>"), "and the sheet shows it chosen");
+    });
+    let _ = std::fs::remove_dir_all(folder);
+}
+
 /// K-37, the jobs' side: a secret field whose help says "Leave empty to
 /// keep" keeps the secret it has when it is sent empty beside another
 /// change: "What changes" has no row for it (the server's own rows, as

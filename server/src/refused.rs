@@ -42,7 +42,7 @@ pub fn answer(refusal: &Refusal, path: &str) -> HttpResponse {
 /// The page a person sees when the session is refused for its place: why,
 /// and the login form one click away, coming back to the page asked for.
 fn elsewhere_page(path: &str) -> HttpResponse {
-    let head = html::bare_page_start("Log in again", None, "");
+    let head = html::bare_page_start("Log in again", None, "", false);
     let login = login_then(path);
     let body = format!("{head}<div class=\"frame simple login\"><main id=\"main\"><section class=\"card\"><h1>Log in again</h1><p role=\"alert\">{ELSEWHERE_SAYS}</p><p><a class=\"button primary\" href=\"{login}\">Log in</a></p></section></main></div></body></html>");
     HttpResponse::Forbidden().content_type("text/html; charset=utf-8").body(body)
@@ -94,7 +94,7 @@ pub fn bare_refusal(code: StatusCode, says: &str) -> HttpResponse {
 /// anyone is known (the guard's refusals, the web layer's own): the title
 /// on the air, the words in a card, as every simple page has them (UX-24).
 pub fn bare_message(code: StatusCode, title: &str, says: &str) -> HttpResponse {
-    let head = html::bare_page_start(title, None, "");
+    let head = html::bare_page_start(title, None, "", false);
     let (title, says) = (escape(title), escape(says));
     let body = format!("{head}<div class=\"frame simple\"><main id=\"main\"><div class=\"column\"><h1>{title}</h1></div><section class=\"card\"><p>{says}</p><p><a href=\"/\">Go to the start</a></p></section></main></div></body></html>");
     HttpResponse::build(code).content_type("text/html; charset=utf-8").body(body)

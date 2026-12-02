@@ -157,7 +157,7 @@ async fn upload_form(req: HttpRequest, wick: web::Data<Wick>) -> HttpResponse {
 /// each problem under its field and the name kept (a browser never fills a
 /// file field in again), answered with 422.
 fn form_page(req: &HttpRequest, owner: &Visitor, name: &str, problems: &Problems) -> HttpResponse {
-    let head = crate::html::bare_page_start("Bring back a backup", crate::html::theme_of(req).as_deref(), "");
+    let head = crate::html::bare_page_start("Bring back a backup", crate::html::theme_of(req).as_deref(), "", true);
     let csrf = escape(owner.csrf());
     let said = |id: &str, list: &[String]| -> (String, String) {
         if list.is_empty() {

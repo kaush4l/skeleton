@@ -39,7 +39,13 @@ pre{margin:0;padding:10px;border:1px solid var(--border);border-radius:8px;overf
 th,td{text-align:left;vertical-align:top;padding:6px 8px;border-bottom:1px solid var(--border)}
 /* In a cell a word breaks only where it would overflow, and an address, a
    hardware address or a moment never (UX-27). */
-:is(td,th) :is(p,li){overflow-wrap:break-word}.nowrap,td.time>*,:is(td,th) :is(pre,code){white-space:nowrap;overflow-wrap:normal}
+:is(td,th) :is(p,li){overflow-wrap:break-word}
+/* A table of records in a narrow card (a phone, a tablet's side menu) is a
+   list of records, each fact under its column's name and every action in
+   sight, wrapping: the old products scrolled such a table sideways and
+   hid its buttons (UX-27, part 2). */
+.table-wrap:has(>table.records){container-type:inline-size}
+@container (max-width:719px){table.records,table.records>tbody,table.records tr{display:block}table.records>thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}table.records tr{padding:6px 0}table.records tr>*{display:block;border:0;padding:2px 0}table.records tr>th{font-weight:bold}table.records td::before{content:attr(data-label) / "";display:block;font-size:var(--small);color:var(--muted)}table.records td:has(>.row>.button)::before{content:none}table.records td>.row:has(>.button){flex-wrap:wrap;gap:6px}}.nowrap,td.time>*,:is(td,th) :is(pre,code){white-space:nowrap;overflow-wrap:normal}
 button,.button{font:inherit;padding:6px 14px;border-radius:8px;border:1px solid var(--control);cursor:pointer;text-decoration:none;display:inline-block}
 .primary{background:var(--accent);color:var(--on-accent);border-color:var(--accent)}.secondary{background:var(--surface);color:var(--text)}
 form.inline{display:inline}form.prefs{display:inline-flex;flex-wrap:wrap;gap:6px;align-items:center}

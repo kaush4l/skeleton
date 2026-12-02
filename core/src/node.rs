@@ -132,6 +132,9 @@ pub enum TextRole {
     Body,
     /// Quieter text: expert terms, hints, timestamps.
     Muted,
+    /// Words for a screen reader only, beside what the eye reads: "not
+    /// counted" after a dash that stands alone on the page.
+    Spoken,
 }
 
 /// What a badge means. Each has its own colour in every theme.
@@ -177,6 +180,11 @@ impl<M> Node<M> {
 
     pub fn muted(text: impl Into<String>) -> Self {
         Node::text(text, TextRole::Muted)
+    }
+
+    /// Words a screen reader says and the page does not show ([`TextRole::Spoken`]).
+    pub fn spoken(text: impl Into<String>) -> Self {
+        Node::text(text, TextRole::Spoken)
     }
 
     pub fn badge(text: impl Into<String>, status: Status) -> Self {

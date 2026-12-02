@@ -185,6 +185,7 @@ struct Asked {
     visitor: Visitor,
     layout: Option<String>,
     theme: Option<String>,
+    glass: Option<String>,
     undo_seen: Option<String>,
     path: String,
     /// Asked for with GET: only such a page may run the keep countdown,
@@ -202,6 +203,7 @@ impl Asked {
             visitor: visitor(req),
             layout: cookie(req.headers(), "wick_layout"),
             theme: cookie(req.headers(), "wick_theme"),
+            glass: cookie(req.headers(), "wick_glass"),
             undo_seen: cookie(req.headers(), UNDO_SEEN_COOKIE),
             path: req.uri().path_and_query().map(|p| p.as_str()).unwrap_or("/").to_string(),
             by_get: req.method() == actix_web::http::Method::GET,
@@ -295,7 +297,7 @@ fn draw(wick: &Wick, asked: &Asked, title: &str, here: &Here, body: Node<Action>
     }
     if logged_in {
         if let Some((_, job, seconds)) = &flight {
-            banners.push(keep_banner(*seconds, title_of(job), job));
+            banners.push(keep_banner(*seconds, life.keep_seconds(), title_of(job), job));
         }
         for waiting in life.waiting_for_owner() {
             banners.push(approval_banner(&waiting.id, title_of(&waiting.job), &asker(waiting.by)));
@@ -342,6 +344,7 @@ fn draw(wick: &Wick, asked: &Asked, title: &str, here: &Here, body: Node<Action>
         csrf: visitor.csrf(),
         logged_in,
         theme: &theme,
+        glass: asked.glass.as_deref() != Some("off"),
         banners,
         countdown: flight.is_some() && logged_in && asked.by_get,
         path,
@@ -1653,7 +1656,7 @@ async fn login_page(req: HttpRequest, wick: web::Data<Wick>) -> HttpResponse {
 
 fn login_form(wick: &Wick, theme: Option<&str>, problem: Option<&str>, note: Option<&str>, next: &str) -> HttpResponse {
     let Ok(token) = secrets::token() else { return HttpResponse::InternalServerError().body("wickd could not make a security token.") };
-    let mut body = crate::html::bare_page_start("Log in", theme, "");
+    let mut body = crate::html::bare_page_start("Log in", theme, "", false);
     body.push_str("<div class=\"frame simple login\"><main><section class=\"card\"><span class=\"mark\" aria-hidden=\"true\"></span><h1>wick-router</h1>");
     if !wick.guard.has_password() {
         body.push_str("<p>No admin password is set, so nobody can log in yet. On the router, run <code>wickd password</code>, then start wickd again.</p>");
@@ -1748,6 +1751,9 @@ async fn logout(req: HttpRequest, wick: web::Data<Wick>, form: Form) -> HttpResp
 /// The themes the picker offers.
 const THEMES: [&str; 3] = ["auto", "light", "dark"];
 
+/// Glass on, or solid layers (UX-36): the picker's third choice.
+const GLASS: [&str; 2] = ["on", "off"];
+
 async fn prefs(req: HttpRequest, wick: web::Data<Wick>, form: Form) -> HttpResponse {
     if !Guard::csrf_ok(&visitor(&req), &form) {
         return forged(&wick, &req).await;
@@ -1755,6 +1761,7 @@ async fn prefs(req: HttpRequest, wick: web::Data<Wick>, form: Form) -> HttpRespo
     let value = |key: &str| form.iter().rev().find(|(k, _)| k == key).map(|(_, v)| v.clone()).unwrap_or_default();
     let layout = value("layout");
     let theme = value("theme");
+    let glass = value("glass");
     // A value the picker never offers is said, not ignored (K-37); an empty
     // one keeps what was chosen.
     if !layout.is_empty() && !wick.layouts.iter().any(|l| l.id == layout) {
@@ -1766,6 +1773,10 @@ async fn prefs(req: HttpRequest, wick: web::Data<Wick>, form: Form) -> HttpRespo
         let says = format!("There is no theme called {theme}. The themes are auto, light or dark.");
         return message_with(&wick, &req, StatusCode::BAD_REQUEST, "Not changed", &says).await;
     }
+    if !glass.is_empty() && !GLASS.contains(&glass.as_str()) {
+        let says = format!("Glass is on or off, not {glass}.");
+        return message_with(&wick, &req, StatusCode::BAD_REQUEST, "Not changed", &says).await;
+    }
     let mut response = HttpResponse::SeeOther();
     response.insert_header((header::LOCATION, back_to(&value("back"))));
     let lasting = |name: &str, value: &str| format!("{}; Max-Age={}", set_cookie(name, value, "/"), PREFS_DAYS * 24 * 3600);
@@ -1774,6 +1785,9 @@ async fn prefs(req: HttpRequest, wick: web::Data<Wick>, form: Form) -> HttpRespo
     }
     if !theme.is_empty() {
         response.append_header((header::SET_COOKIE, lasting("wick_theme", &theme)));
+    }
+    if !glass.is_empty() {
+        response.append_header((header::SET_COOKIE, lasting("wick_glass", &glass)));
     }
     response.finish()
 }
@@ -1879,6 +1893,7 @@ mod tests {
                     csrf: "t",
                     logged_in: true,
                     theme: "auto",
+                    glass: true,
                     banners: Vec::new(),
                     countdown: false,
                     path: "/",
@@ -2214,7 +2229,8 @@ mod tests {
                     csrf: "t",
                     logged_in: true,
                     theme: "auto",
-                    banners: vec![wick_core::screen::keep_banner(60, "Gatekeeper", "gatekeeper")],
+                    glass: true,
+                    banners: vec![wick_core::screen::keep_banner(60, 90, "Gatekeeper", "gatekeeper")],
                     countdown: false,
                     path: "/",
                     glance: None,

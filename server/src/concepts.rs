@@ -333,6 +333,7 @@ mod tests {
                 csrf: "t",
                 logged_in: true,
                 theme: "auto",
+                glass: true,
                 banners: Vec::new(),
                 countdown: false,
                 path: "/concepts",

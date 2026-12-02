@@ -58,7 +58,17 @@ pub const SOURCE: &str = file!();
 /// Each shared card starts with an anchor (`page-ways`, `page-settings`,
 /// `page-reach`, `page-read`, `learn`), so the guide's contents can link to
 /// a chapter (`/c/<job>#section-learn`) and the row can link to each part.
-pub fn job_screen(about: &About, ways: &[WayStatus], page: Node<Action>, fields: Vec<Field>, answers: &Answers) -> Node<Action> {
+/// `state`: the rows of the state view this job reads and changes (the
+/// server makes them, `server/src/state/page.rs`), a reference fold of its
+/// own after its options; none, no fold.
+pub fn job_screen(
+    about: &About,
+    ways: &[WayStatus],
+    page: Node<Action>,
+    fields: Vec<Field>,
+    answers: &Answers,
+    state: Vec<Node<Action>>,
+) -> Node<Action> {
     let active = ways.iter().find(|w| w.active && w.missing.is_empty());
     let mut cards = Vec::new();
     let mut reference = Vec::new();
@@ -94,6 +104,11 @@ pub fn job_screen(about: &About, ways: &[WayStatus], page: Node<Action>, fields:
     if !fields.is_empty() {
         reference.push(options_card(&fields, &[]));
     }
+    if !state.is_empty() {
+        let mut card = vec![Node::anchor(STATE_ANCHOR), Node::heading("Its state: what it reads and changes")];
+        card.extend(state);
+        reference.push(Node::card(card));
+    }
     if let Some(way) = active {
         reference.push(declaration(&way.about));
     }
@@ -108,9 +123,34 @@ pub fn job_screen(about: &About, ways: &[WayStatus], page: Node<Action>, fields:
     cards.extend(reference.into_iter().map(folded));
     let cards = Node::column(cards);
     let mut children = vec![header(about)];
-    children.extend(on_this_page(&cards));
+    // "Change settings" lands on the form's first control, which a link to
+    // a control's own id also focuses (P-4: the state first, the form one
+    // tap away).
+    let first = fields.iter().find(|f| f.level != Level::Advanced).or(fields.first()).map(|f| format!("{FIELD_ID_START}{}", f.key));
+    children.extend(on_this_page(&cards).map(|row| aimed_at(row, first.as_deref())));
     children.push(cards);
     Node::column(children)
+}
+
+/// How a field's control is named on the page (`html::field`): a section
+/// with this start is that control, so a link to it lands on it and
+/// focuses it.
+pub const FIELD_ID_START: &str = "f-";
+
+/// The row of "On this page" with its link to the settings form aimed at
+/// the form's first control, when there is one.
+fn aimed_at(row: Node<Action>, control: Option<&str>) -> Node<Action> {
+    let (Node::Row { gap, children }, Some(control)) = (&row, control) else { return row };
+    let children = children
+        .iter()
+        .map(|child| match child {
+            Node::Link { label, to: Action::ToSection { section } } if section == SETTINGS_ANCHOR => {
+                Node::link(label, Action::to_section(control))
+            }
+            other => other.clone(),
+        })
+        .collect();
+    Node::Row { gap: *gap, children }
 }
 
 /// A job's facts in three parts ([`split_page`]).
@@ -183,6 +223,9 @@ fn folded(node: Node<Action>) -> Node<Action> {
 
 /// The anchor of the settings form on a job's page.
 pub const SETTINGS_ANCHOR: &str = "page-settings";
+
+/// The anchor of a job's state fold on its page.
+pub const STATE_ANCHOR: &str = "page-state";
 
 /// The anchor of a job's guide chapter on its page: the guide's contents
 /// link to `/c/<job>#section-learn`.
@@ -321,17 +364,37 @@ fn may_be(kind: &FieldKind) -> String {
 /// one part. None for a page with fewer than two sections.
 fn on_this_page(page: &Node<Action>) -> Option<Node<Action>> {
     // Several anchors before one heading (a menu item for each) lead to
-    // one part of the page: it is named once, at the first (K-42).
+    // one part of the page: it is named once, at the first (K-42). The
+    // shut folds (the reference) are one chip, "More on this page", to the
+    // first of them: a short row a thumb can read (UX-41).
+    let parts: Vec<&Node<Action>> = match page {
+        Node::Column { children, .. } => children.iter().collect(),
+        other => vec![other],
+    };
     let mut named: Vec<&str> = Vec::new();
-    let mut links = vec![Node::muted("On this page:")];
-    for (id, heading) in page.sections() {
-        if !named.iter().any(|seen| std::ptr::eq(*seen, heading)) {
-            named.push(heading);
-            links.push(Node::link(heading, Action::to_section(id)));
+    let mut links = vec![Node::muted(ON_THIS_PAGE)];
+    let mut first_fold = None;
+    for part in parts {
+        if matches!(part, Node::Fold { .. }) {
+            first_fold = first_fold.or_else(|| part.sections().first().map(|(id, _)| *id));
+            continue;
+        }
+        for (id, heading) in part.sections() {
+            if !named.iter().any(|seen| std::ptr::eq(*seen, heading)) {
+                named.push(heading);
+                links.push(Node::link(heading, Action::to_section(id)));
+            }
         }
     }
-    (named.len() >= 2).then(|| Node::row(links))
+    let shut = usize::from(first_fold.is_some());
+    if let Some(id) = first_fold {
+        links.push(Node::link(MORE_ON_THIS_PAGE, Action::to_section(id)));
+    }
+    (named.len() + shut >= 2).then(|| Node::row(links))
 }
+
+/// The chip that leads to a page's shut folds.
+const MORE_ON_THIS_PAGE: &str = "More on this page";
 
 /// What a plan page offers under the plan.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -389,10 +452,12 @@ pub fn proposal_screen(about: &About, proposal: &Proposal, plan_id: &str, offer:
 
 /// The banner on every page while an applied change waits for Keep: one
 /// line that floats (UX-26, UX-39): which change and how long is left, the
-/// job's page, Keep and Undo now; then what happens if nobody answers, said
-/// to screen readers (the line has no room for it). It has no heading, so
-/// it never comes before the page's own title in the heading order.
-pub fn keep_banner(seconds_left: u64, title: &str, job: &str) -> Node<Action> {
+/// job's page, Keep and Undo now; then how long the keep window is and what
+/// happens if nobody answers, said to screen readers (the line has no room
+/// for it; the page draws the window as a bar that empties). It has no
+/// heading, so it never comes before the page's own title in the heading
+/// order.
+pub fn keep_banner(seconds_left: u64, window: u64, title: &str, job: &str) -> Node<Action> {
     Node::card(vec![
         Node::row(vec![
             Node::body(format!("Keep the change to {title}? {seconds_left} s left")),
@@ -400,9 +465,15 @@ pub fn keep_banner(seconds_left: u64, title: &str, job: &str) -> Node<Action> {
             Node::button("Keep", Action::Keep, true),
             Node::button("Undo now", Action::Undo, false),
         ]),
-        Node::muted("If nobody presses Keep before the time runs out, every step is undone and the machine goes back to how it was."),
+        Node::muted(format!(
+            "{KEEP_WINDOW_WORDS}{window} s. If nobody presses Keep before the time runs out, every step is undone and the machine goes back to how it was."
+        )),
     ])
 }
+
+/// How the Keep banner says the window's length: the page reads the number
+/// after these words to draw how much of the window is left.
+pub const KEEP_WINDOW_WORDS: &str = "The keep window is ";
 
 /// The banner shown once after a change was undone without anyone asking
 /// (the keep window ran out, or wickd started again after a crash): which
@@ -748,13 +819,24 @@ pub fn changes_card(settings: &[Changed], files: &[FileChange]) -> Node<Action> 
 pub fn under_title(screen: Node<Action>, card: Node<Action>) -> Node<Action> {
     match screen {
         Node::Column { gap, mut children } => {
-            let at = usize::from(!children.is_empty());
+            // After the title, and after the row of "On this page" when the
+            // page has one: the way to every part stays in the first screen.
+            let row = children.get(1).is_some_and(is_on_this_page);
+            let at = usize::from(!children.is_empty()) + usize::from(row);
             children.insert(at, card);
             Node::Column { gap, children }
         }
         other => Node::column(vec![other, card]),
     }
 }
+
+/// Is this the row of links to a page's parts ([`on_this_page`])?
+fn is_on_this_page(node: &Node<Action>) -> bool {
+    matches!(node, Node::Row { children, .. } if matches!(children.first(), Some(Node::Text { text, .. }) if text == ON_THIS_PAGE))
+}
+
+/// The words before the row of links to a page's parts.
+const ON_THIS_PAGE: &str = "On this page:";
 
 /// A plain message: a refusal, a result, a failure.
 pub fn message_screen(title: &str, says: &str, status: Status) -> Node<Action> {
@@ -1134,7 +1216,7 @@ mod tests {
                 offered: false,
             },
         ];
-        let shown = text(&job_screen(&ABOUT, &ways, Node::body("facts"), Vec::new(), &Answers::new()));
+        let shown = text(&job_screen(&ABOUT, &ways, Node::body("facts"), Vec::new(), &Answers::new(), Vec::new()));
         assert!(shown.contains("in use") && shown.contains("fast but fragile"));
         assert!(shown.contains("not installed here") && shown.contains("apt install hostapd"));
         assert!(shown.contains("systemctl restart *  (high impact: restarts a service)"), "the declaration shows each change's impact");
@@ -1160,14 +1242,14 @@ mod tests {
     fn with_no_way_available_the_page_says_so_instead_of_breaking() {
         let need = Need { thing: Thing::Program("iw"), why: "reads the radio", install: "apt install iw" };
         let ways = vec![WayStatus { about: WAY, missing: vec![need], active: true, hands_over: false, offered: false }];
-        let shown = text(&job_screen(&ABOUT, &ways, Node::body("facts"), Vec::new(), &Answers::new()));
+        let shown = text(&job_screen(&ABOUT, &ways, Node::body("facts"), Vec::new(), &Answers::new(), Vec::new()));
         assert!(shown.contains("needs something") && !shown.contains("facts"));
     }
 
     #[test]
     fn the_guide_is_on_the_page() {
         let about = About { guide: "# Wi-Fi\n\nA story.", ..ABOUT };
-        let shown = text(&job_screen(&about, &[], Node::body("facts"), Vec::new(), &Answers::new()));
+        let shown = text(&job_screen(&about, &[], Node::body("facts"), Vec::new(), &Answers::new(), Vec::new()));
         assert!(shown.contains("A story."));
     }
 
@@ -1288,7 +1370,7 @@ mod tests {
 
     #[test]
     fn the_keep_banner_names_the_change_and_comes_without_a_heading() {
-        let banner = keep_banner(84, "Wireless network", "wireless-network");
+        let banner = keep_banner(84, 90, "Wireless network", "wireless-network");
         let shown = text(&banner);
         assert!(shown.contains("Keep the change to Wireless network? 84 s left") && shown.contains("Open Wireless network"));
         let Node::Card { children } = &banner else { panic!("not a card") };
@@ -1356,16 +1438,17 @@ mod tests {
         let ways = vec![WayStatus { about: WAY, missing: vec![], active: true, hands_over: false, offered: false }];
         let facts = Node::card(vec![Node::anchor("status"), Node::heading("Now")]);
         let fields = vec![Field::new("name", "Name", "n", "", FieldKind::Text { max_len: 8 }, "x")];
-        let screen = job_screen(&about, &ways, facts, fields, &Answers::new());
+        let screen = job_screen(&about, &ways, facts, fields, &Answers::new(), Vec::new());
         let anchors = screen.anchors();
         for id in ["page-ways", "status", SETTINGS_ANCHOR, "page-reach", "page-read", GUIDE_ANCHOR] {
             assert!(anchors.contains(&id), "{id} missing: {anchors:?}");
         }
         let shown = text(&screen);
         assert!(
-            shown.contains("On this page:\nNow\nChange settings\nHow this job is done"),
-            "the state, the form, then reference: {shown}"
+            shown.contains("On this page:\nNow\nChange settings\nMore on this page"),
+            "the state, the form, then one chip for the reference (UX-41): {shown}"
         );
+        assert!(!shown.contains("On this page:\nNow\nChange settings\nHow this job is done"), "no chip a fold");
     }
 
     #[test]
@@ -1457,6 +1540,39 @@ mod tests {
     /// is a shut fold named by its heading, and still listed under "On this
     /// page".
     #[test]
+    fn a_jobs_state_is_a_reference_fold_after_its_options() {
+        let ways = vec![WayStatus { about: WAY, missing: vec![], active: true, hands_over: false, offered: false }];
+        let facts = Node::column(vec![Node::card(vec![Node::anchor("status"), Node::heading("Now"), Node::body("up")])]);
+        let fields = vec![Field::new("name", "Name", "n", "", FieldKind::Text { max_len: 8 }, "x")];
+        let state = vec![Node::link("Address leases", Action::to_section("leases"))];
+        let screen = job_screen(&ABOUT, &ways, facts.clone(), fields.clone(), &Answers::new(), state);
+        let folds = parts(&screen);
+        let at = folds.iter().position(|p| p == "fold: Its state: what it reads and changes");
+        let options = folds.iter().position(|p| p == "fold: Every option");
+        assert!(at.is_some() && options < at, "{folds:?}");
+        assert!(screen.anchors().contains(&STATE_ANCHOR));
+        let none = parts(&job_screen(&ABOUT, &ways, facts, fields, &Answers::new(), Vec::new()));
+        assert!(!none.iter().any(|p| p.contains("Its state")), "no rows, no fold");
+    }
+
+    #[test]
+    fn change_settings_in_the_row_lands_on_the_forms_first_control() {
+        let ways = vec![WayStatus { about: WAY, missing: vec![], active: true, hands_over: false, offered: false }];
+        let facts = Node::column(vec![Node::card(vec![Node::anchor("status"), Node::heading("Now"), Node::body("up")])]);
+        let fields = vec![
+            Field::new("deep", "Deep", "d", "", FieldKind::Text { max_len: 8 }, "x").advanced(),
+            Field::new("name", "Name", "n", "", FieldKind::Text { max_len: 8 }, "x"),
+        ];
+        let screen = job_screen(&ABOUT, &ways, facts, fields, &Answers::new(), Vec::new());
+        let Node::Column { children, .. } = &screen else { panic!("a column") };
+        let Some(Node::Row { children: links, .. }) = children.get(1) else { panic!("the row of parts second") };
+        assert!(links.iter().any(|l| matches!(l, Node::Link { label, to: Action::ToSection { section } } if label == "Change settings" && section == "f-name")), "{links:?}");
+        let warned = under_title(screen, Node::card(vec![Node::body("does nothing yet")]));
+        let Node::Column { children, .. } = &warned else { panic!("a column") };
+        assert!(is_on_this_page(&children[1]), "the row stays in the first screen, above a card put under the title");
+    }
+
+    #[test]
     fn a_job_page_leads_with_its_state_and_form_and_folds_the_reference() {
         let about = About { guide: "# Test\n\nA story.", ..ABOUT };
         let ways = vec![WayStatus { about: WAY, missing: vec![], active: true, hands_over: false, offered: false }];
@@ -1466,7 +1582,7 @@ mod tests {
             metrics_card(vec![Metric::new("devices", "Devices", "hosts", crate::metric::Reading::Count(2))]),
         ]);
         let fields = vec![Field::new("name", "Name", "n", "", FieldKind::Text { max_len: 8 }, "x")];
-        let screen = job_screen(&about, &ways, facts, fields, &Answers::new());
+        let screen = job_screen(&about, &ways, facts, fields, &Answers::new(), Vec::new());
         assert_eq!(
             parts(&screen),
             [
@@ -1494,7 +1610,7 @@ mod tests {
         let fields = vec![Field::new("name", "Name", "SSID", "", FieldKind::Text { max_len: 32 }, "Home")];
         let ways = vec![WayStatus { about: WAY, missing: vec![], active: true, hands_over: false, offered: false }];
         let metrics = metrics_card(vec![Metric::new("devices", "Devices", "hosts", crate::metric::Reading::Count(2))]);
-        let screen = job_screen(&ABOUT, &ways, metrics, fields, &Answers::new());
+        let screen = job_screen(&ABOUT, &ways, metrics, fields, &Answers::new(), Vec::new());
         assert!(screen.anchors().contains(&OPTIONS_ANCHOR) && screen.anchors().contains(&METRICS_ANCHOR));
         let sections: Vec<&str> = screen.sections().into_iter().map(|(id, _)| id).collect();
         assert!(sections.contains(&OPTIONS_ANCHOR) && sections.contains(&METRICS_ANCHOR), "{sections:?}");

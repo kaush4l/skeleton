@@ -46,13 +46,18 @@
 use std::collections::BTreeSet;
 
 use wick_core::field::{number_words, LONGEST_LIST_LINE};
-use wick_core::{Action, ColumnName, Field, FieldKind, Gap, Level, Node, Status, TextRole, ThemeName};
+use wick_core::{Action, ColumnName, Field, FieldKind, Gap, Level, Node, Status, TextRole};
 use wick_router::layout::{Frame as Shape, Layout, Page, Part};
 
 use crate::config::Mode;
 use crate::look::Skin;
 
 mod rows;
+mod stylesheet;
+
+pub use stylesheet::stylesheet;
+#[cfg(test)]
+use stylesheet::{closing, minify, scope_selector, scoped, top_level, BASE, SKINNED, STYLE, UNSKINNED};
 
 /// Escape text for HTML text and quoted attributes.
 pub fn escape(text: &str) -> String {
@@ -98,6 +103,11 @@ pub fn target(action: &Action) -> (&'static str, String) {
         Action::Open { job } if job.is_empty() => ("GET", "/".into()),
         Action::Open { job } => ("GET", format!("/c/{}", path_part(job))),
         Action::OpenSection { job, section } => ("GET", format!("/c/{}#section-{}", path_part(job), path_part(section))),
+        // A field's own control is named by its id; any other part of the
+        // page by its anchor.
+        Action::ToSection { section } if section.starts_with(wick_core::screen::FIELD_ID_START) => {
+            ("GET", format!("#{}", path_part(section)))
+        }
         Action::ToSection { section } => ("GET", format!("#section-{}", path_part(section))),
         Action::ToField { key } => ("GET", format!("#f-{}", path_part(key))),
         Action::Suggest { job, key, line } => ("GET", format!("/c/{}?add={}&line={}", path_part(job), query_value(key), query_value(line))),
@@ -197,6 +207,8 @@ pub fn draw(n: &Node<Action>, pen: &mut Pen, out: &mut String) {
                 (TextRole::Body, true) => ("<p class=\"nowrap\">", "</p>"),
                 (TextRole::Muted, false) => ("<p class=\"muted\">", "</p>"),
                 (TextRole::Muted, true) => ("<p class=\"muted nowrap\">", "</p>"),
+                // Inline, so it is read with the words it stands beside.
+                (TextRole::Spoken, _) => ("<span class=\"spoken\">", "</span>"),
             };
             out.push_str(open);
             if pen.in_cell {
@@ -337,11 +349,17 @@ fn table(columns: &[ColumnName], rows: &[Vec<Node<Action>>], pen: &mut Pen, out:
     // option) reads as a list of records where its card is narrow
     // (style.css); each cell then says its column's name (UX-27).
     let numbers = looks.iter().filter(|look| **look == "num").count();
-    let records = columns.len() >= RECORD_COLUMNS && numbers * 2 < columns.len();
+    let words = numbers * 2 < columns.len();
+    let records = words && columns.len() >= FEWEST_RECORD_COLUMNS;
+    // A table of three columns reads as a list on a phone (style.css).
     let class = if looks.contains(&"was") && looks.contains(&"will") {
         " class=\"diff\""
     } else if pairs {
-        " class=\"pairs\""
+        " class=\"pairs three\""
+    } else if columns.len() == 3 {
+        " class=\"three\""
+    } else if records && columns.len() < RECORD_COLUMNS {
+        " class=\"records few\""
     } else if records {
         " class=\"records\""
     } else {
@@ -350,7 +368,11 @@ fn table(columns: &[ColumnName], rows: &[Vec<Node<Action>>], pen: &mut Pen, out:
     out.push_str(&format!("<div class=\"table-wrap\"><table{class}><thead><tr>"));
     for (column, look) in columns.iter().zip(&looks) {
         let class = if look.is_empty() { String::new() } else { format!(" class=\"{look}\"") };
-        out.push_str(&format!("<th scope=\"col\"{class}>{}<small>{}</small></th>", escape(&column.plain), escape(&column.expert)));
+        // The expert word under the plain one, unless the plain one already
+        // says it ("driver / driver", "expert term / term": K-36).
+        let twice = column.plain.to_lowercase().contains(&column.expert.to_lowercase());
+        let expert = if twice { String::new() } else { format!("<small>{}</small>", escape(&column.expert)) };
+        out.push_str(&format!("<th scope=\"col\"{class}>{}{expert}</th>", escape(&column.plain)));
     }
     out.push_str("</tr></thead><tbody>");
     let was_in_cell = std::mem::replace(&mut pen.in_cell, true);
@@ -405,6 +427,10 @@ const SHORT_VALUE: usize = 16;
 /// table of records: a list of them where its card is narrow (UX-27).
 const RECORD_COLUMNS: usize = 6;
 
+/// From this many such columns it is a list where its card is a phone's
+/// (`few`: four or five columns fit a desk's card as a table).
+const FEWEST_RECORD_COLUMNS: usize = 4;
+
 /// A number and the short word after it ("-111 dBm", "3600 s", "2 more")
 /// joined by a space that never breaks, so a narrow column cannot leave a
 /// unit on a line of its own.
@@ -458,8 +484,10 @@ fn form(action: &Action, fields: &[Field], submit: &str, pen: &mut Pen, out: &mu
     let advanced: Vec<&Field> = fields.iter().filter(|f| f.level == Level::Advanced).collect();
     if !advanced.is_empty() {
         // A problem must be seen where it is (docs/judging UI3-05): the
-        // section opens when a field inside it has one.
-        let open = if advanced.iter().any(|f| f.problem.is_some()) { " open" } else { "" };
+        // section opens when a field inside it has one, and when the form
+        // has nothing else (the form is the reason to come, P-4).
+        let alone = advanced.len() == fields.len();
+        let open = if alone || advanced.iter().any(|f| f.problem.is_some()) { " open" } else { "" };
         out.push_str(&format!("<details class=\"advanced\"{open}><summary>Advanced details</summary><div class=\"folded\">"));
         for f in advanced {
             field(f, pen, out);
@@ -482,7 +510,7 @@ fn form(action: &Action, fields: &[Field], submit: &str, pen: &mut Pen, out: &mu
 /// tied to every row's inputs, marking the rows it names ("Line 2: ...")
 /// as wrong, not to the folded-away box (docs/judging UI3-05).
 fn field(f: &Field, pen: &mut Pen, out: &mut String) {
-    let id = pen.unique(&format!("f-{}", path_part(&f.key)), FIELD_ID_ENDS);
+    let id = pen.unique(&format!("{}{}", wick_core::screen::FIELD_ID_START, path_part(&f.key)), FIELD_ID_ENDS);
     let name = escape(&f.key);
     let mut notes: Vec<String> = match &f.kind {
         FieldKind::Lines { example, max_lines } => {
@@ -918,6 +946,9 @@ pub struct Frame<'a> {
     pub logged_in: bool,
     /// "auto", "light" or "dark".
     pub theme: &'a str,
+    /// Glass, or solid layers: the visitor's choice in Layout and theme
+    /// (UX-36), the look reduced transparency gives.
+    pub glass: bool,
     /// Shown above the page: keep, approval, an undo by the timer.
     pub banners: Vec<Node<Action>>,
     /// Load the countdown script (a change waits for Keep).
@@ -931,10 +962,13 @@ pub struct Frame<'a> {
 /// A whole page: head, a skip link, header, menu, banners and body.
 pub fn page(title: &str, frame: &Frame, body: &Node<Action>) -> String {
     let mut out = String::with_capacity(16 * 1024);
-    let theme = match frame.theme {
+    let mut theme = match frame.theme {
         "light" | "dark" => format!(" data-theme=\"{}\"", frame.theme),
         _ => String::new(),
     };
+    if !frame.glass {
+        theme.push_str(" data-glass=\"off\"");
+    }
     // The layout's skin (A145, `look.rs`): a class every rule of its
     // stylesheet starts with, and the stylesheet after wick's own.
     // `data-skin` says a skin draws this page, so wick's own look stands
@@ -1011,7 +1045,13 @@ fn banners(frame: &Frame, pen: &mut Pen) -> (String, String) {
         } else {
             String::new()
         };
-        keep = format!("<aside class=\"banners keep\" aria-label=\"Waiting for Keep\">{warning}{keep}</aside>");
+        // The window's whole length, for the bar that empties (keep.js).
+        let of = keep
+            .split(wick_core::screen::KEEP_WINDOW_WORDS)
+            .nth(1)
+            .map(|rest| rest.chars().take_while(char::is_ascii_digit).collect::<String>());
+        let of = of.filter(|n| !n.is_empty()).map(|n| format!(" data-of=\"{n}\"")).unwrap_or_default();
+        keep = format!("<aside class=\"banners keep\" aria-label=\"Waiting for Keep\"{of}>{warning}{keep}</aside>");
     }
     if !others.is_empty() {
         others = format!("<aside class=\"banners\" aria-label=\"Waiting for you\">{others}</aside>");
@@ -1029,16 +1069,26 @@ pub fn theme_of(req: &actix_web::HttpRequest) -> Option<String> {
 /// bring back, the live graphs): the same head as a framed page, in the
 /// visitor's theme and wick's own look, then `<body>`. `extra_head` is
 /// written into the head as it is (our own markup, never a visitor's).
-pub fn bare_page_start(title: &str, theme: Option<&str>, extra_head: &str) -> String {
+/// `bar`: an owner's page (not the login or a refusal) gets the bar's
+/// brand and tools, so it says where it is and has a way round (UX-46).
+pub fn bare_page_start(title: &str, theme: Option<&str>, extra_head: &str, bar: bool) -> String {
     let theme = match theme {
         Some(chosen @ ("light" | "dark")) => format!(" data-theme=\"{chosen}\""),
         _ => String::new(),
     };
-    format!(
+    let mut out = format!(
         "<!doctype html><html lang=\"en\" class=\"wick\" data-layout=\"simple\"{theme}><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1, viewport-fit=cover\">{extra_head}<title>{} · wick-router</title><link rel=\"stylesheet\" href=\"{}\"></head><body>",
         escape(title),
         crate::assets::asset_url("/style.css")
-    )
+    );
+    if bar {
+        out.push_str("<a class=\"skip\" href=\"#main\">Skip to the page</a><header class=\"top bare\"><a class=\"brand\" href=\"/\"><span class=\"mark\" aria-hidden=\"true\"></span><span class=\"name\">wick-router</span></a><nav class=\"tools\" aria-label=\"Tools\">");
+        for (path, label, sign) in TOOLS {
+            out.push_str(&format!("<a href=\"{path}\" class=\"sign-{sign}\"><span>{label}</span></a>"));
+        }
+        out.push_str("</nav></header>");
+    }
+    out
 }
 
 fn shape_class(shape: Shape) -> &'static str {
@@ -1053,12 +1103,24 @@ fn shape_class(shape: Shape) -> &'static str {
 /// tab bar draws over them (`sign-<name>` in the stylesheet). A word fits a
 /// phone's tab whole, so at most nine letters: "Lifecycle" opens the page
 /// titled "How a change happens" (K-73).
-const TOOLS: [(&str, &str, &str); 4] = [
+const TOOLS: [(&str, &str, &str); 5] = [
     ("/", "Status", "status"),
     ("/guide", "Guide", "guide"),
     ("/concepts", "Concepts", "concepts"),
     ("/lifecycle", "Lifecycle", "lifecycle"),
+    ("/state", "State", "state"),
 ];
+
+/// How many tools a phone's tab bar holds beside Menu: five tabs fit 360
+/// px whole, six do not. The tools after these are in Simple's menu below
+/// 1024 px and in the bar from 1024, where the menu is a rail.
+const TABS_ON_A_PHONE: usize = 4;
+
+/// Is this page the tool at `path`, or one of its own pages (`/state/dhcp`)?
+fn on_tool(page: &str, path: &str) -> bool {
+    let page = page.split(['?', '#']).next().unwrap_or(page);
+    page == path || (path != "/" && page.starts_with(path) && page[path.len()..].starts_with('/'))
+}
 
 /// The top bar: the name, the mode the machine is in, the tools, and (when
 /// logged in) the layout and theme picker, folded under one button, and
@@ -1095,15 +1157,17 @@ fn header(title: &str, frame: &Frame, out: &mut String) {
     };
     let machine = if frame.machine == "simulated" { badge("warning", "Simulated", "simulated machine") } else { String::new() };
     out.push_str(&format!("<div class=\"modes\">{mode}{machine}</div><nav class=\"tools\" aria-label=\"Tools\">"));
-    for (path, label, sign) in TOOLS {
-        let current = if frame.path == path { " aria-current=\"page\"" } else { "" };
-        out.push_str(&format!("<a href=\"{path}\" class=\"sign-{sign}\"{current}><span>{label}</span></a>"));
+    for (index, (path, label, sign)) in TOOLS.iter().enumerate() {
+        let current = if on_tool(frame.path, path) { " aria-current=\"page\"" } else { "" };
+        let more = if index >= TABS_ON_A_PHONE { " more" } else { "" };
+        out.push_str(&format!("<a href=\"{path}\" class=\"sign-{sign}{more}\"{current}><span>{label}</span></a>"));
     }
     // Simple's menu opens from a tab where it is not a rail beside the page
     // (a popover: Escape and a tap outside close it, with no script). On a
     // page no tool owns (a job's page) it is the current tab.
     if frame.logged_in && frame.layout.frame == Shape::Simple {
-        let current = if TOOLS.iter().any(|(path, ..)| frame.path == *path) { "" } else { " aria-current=\"true\"" };
+        let tabs = &TOOLS[..TABS_ON_A_PHONE];
+        let current = if tabs.iter().any(|(path, ..)| on_tool(frame.path, path)) { "" } else { " aria-current=\"true\"" };
         out.push_str(&format!(
             "<button type=\"button\" class=\"menu-tab sign-menu\" popovertarget=\"menu\"{current}><span>Menu</span></button>"
         ));
@@ -1126,9 +1190,16 @@ fn header(title: &str, frame: &Frame, out: &mut String) {
             let checked = if theme == frame.theme { " checked" } else { "" };
             out.push_str(&format!("<label><input type=\"radio\" name=\"theme\" value=\"{theme}\"{checked}><span>{theme}</span></label>"));
         }
-        out.push_str("</div></fieldset><button type=\"submit\" class=\"primary\">Use</button></form>");
+        out.push_str("</div></fieldset><fieldset class=\"choice\"><legend>Glass</legend><div class=\"segmented\">");
+        for (glass, on) in [("on", true), ("off", false)] {
+            let checked = if frame.glass == on { " checked" } else { "" };
+            out.push_str(&format!("<label><input type=\"radio\" name=\"glass\" value=\"{glass}\"{checked}><span>{glass}</span></label>"));
+        }
+        // On a phone Log out is the sheet's last row (UX-49): it sends the
+        // bar's own log-out form, which a phone does not show.
+        out.push_str("</div></fieldset><button type=\"submit\" class=\"primary\">Use</button><button type=\"submit\" form=\"log-out\" class=\"secondary destructive log-out\">Log out</button></form>");
         out.push_str(&format!(
-            "<form method=\"post\" action=\"/logout\" class=\"inline\">{}<button type=\"submit\" class=\"secondary\">Log out</button></form></div>",
+            "<form method=\"post\" action=\"/logout\" class=\"inline\" id=\"log-out\">{}<button type=\"submit\" class=\"secondary\">Log out</button></form></div>",
             csrf_field(frame.csrf)
         ));
     }
@@ -1268,6 +1339,13 @@ fn menu(frame: &Frame, out: &mut String) {
                 out.push_str("</ul></details>");
             }
             out.push_str("<ul class=\"after\">");
+            // The tools a phone's tab bar has no room for (Simple's sheet).
+            if layout.frame == Shape::Simple {
+                for (path, label, _) in &TOOLS[TABS_ON_A_PHONE..] {
+                    let current = if on_tool(frame.path, path) { " class=\"more current\"" } else { " class=\"more\"" };
+                    out.push_str(&format!("<li{current}><a href=\"{path}\">{label}</a></li>"));
+                }
+            }
             not_here_link(frame, on_list, out);
             out.push_str("</ul></nav>");
         }
@@ -1317,152 +1395,6 @@ fn not_here_link(frame: &Frame, current: bool, out: &mut String) {
     out.push_str(&format!("<li{class}><a href=\"/old/{}\"{aria}>Not in wick-router ({count})</a></li>", path_part(&frame.layout.id)));
 }
 
-/// The stylesheet: the theme tokens as CSS custom properties (light, dark,
-/// and the system's choice); then the plain base a skin is drawn on
-/// (`base.css`), kept to pages a skin draws (`html[data-skin]`); then
-/// wick's own look (`style.css`), whose rules read only the tokens, kept
-/// to every other page. So a skin (A145) is never touched by wick's glass,
-/// and wick's look never by the base. Built once when wickd starts;
-/// comments and runs of spaces are taken out, so a phone downloads less.
-pub fn stylesheet() -> String {
-    let light = ThemeName::Light.tokens();
-    let dark = ThemeName::Dark.tokens();
-    format!(
-        ":root{{{}{}color-scheme:light}}\n\
-@media (prefers-color-scheme: dark){{:root:not([data-theme=light]){{{}color-scheme:dark}}}}\n\
-:root[data-theme=dark]{{{}color-scheme:dark}}\n{}\n{}",
-        light.size.css(),
-        light.css(),
-        dark.css(),
-        dark.css(),
-        scoped(&minify(BASE), SKINNED),
-        scoped(&minify(STYLE), UNSKINNED)
-    )
-}
-
-/// wick's own look, written to be read: `server/src/style.css`.
-const STYLE: &str = include_str!("style.css");
-
-/// The plain base the skins were drawn on: `server/src/base.css`.
-const BASE: &str = include_str!("base.css");
-
-/// A page a skin draws, and a page it does not (`page` writes `data-skin`,
-/// or the class `wick`). Every rule of wick's look starts with the second,
-/// so it is short: `:root.wick` weighs what `:root:not([data-skin])` did.
-const SKINNED: &str = ":root[data-skin]";
-const UNSKINNED: &str = ":root.wick";
-
-/// Every rule of (minified) `css`, kept to pages where `root` holds.
-/// `html` and `:root` become `root` itself, and a view transition's parts
-/// hang on it; every other selector is looked for inside it, through
-/// `:where()`, so no rule gets stronger than it was written. `@media`,
-/// `@supports` and `@starting-style` are walked into; any other at-rule
-/// (`@keyframes`, `@view-transition`) is kept as it is.
-fn scoped(css: &str, root: &str) -> String {
-    let mut out = String::with_capacity(css.len() + css.len() / 2);
-    scope_rules(css, root, &mut out);
-    out
-}
-
-fn scope_rules(css: &str, root: &str, out: &mut String) {
-    let mut rest = css;
-    while let Some(open) = rest.find('{') {
-        let prelude = rest[..open].trim();
-        let close = closing(rest, open);
-        let body = &rest[open + 1..close];
-        if prelude.starts_with("@media") || prelude.starts_with("@supports") || prelude.starts_with("@starting-style") {
-            out.push_str(prelude);
-            out.push('{');
-            scope_rules(body, root, out);
-            out.push('}');
-        } else if prelude.starts_with('@') {
-            out.push_str(&rest[..=close]);
-        } else {
-            let selectors: Vec<String> = top_level(prelude, ',').into_iter().map(|s| scope_selector(s.trim(), root)).collect();
-            out.push_str(&selectors.join(","));
-            out.push('{');
-            out.push_str(body);
-            out.push('}');
-        }
-        rest = &rest[(close + 1).min(rest.len())..];
-    }
-}
-
-/// Where the block opened at `open` closes (the end, if it never does).
-fn closing(css: &str, open: usize) -> usize {
-    let mut depth = 0;
-    for (index, c) in css[open..].char_indices() {
-        match c {
-            '{' => depth += 1,
-            '}' => {
-                depth -= 1;
-                if depth == 0 {
-                    return open + index;
-                }
-            }
-            _ => {}
-        }
-    }
-    css.len().saturating_sub(1)
-}
-
-/// `text` cut at each `cut` that is not inside brackets.
-fn top_level(text: &str, cut: char) -> Vec<&str> {
-    let (mut parts, mut depth, mut start) = (Vec::new(), 0i32, 0);
-    for (index, c) in text.char_indices() {
-        match c {
-            '(' | '[' => depth += 1,
-            ')' | ']' => depth -= 1,
-            c if c == cut && depth == 0 => {
-                parts.push(&text[start..index]);
-                start = index + c.len_utf8();
-            }
-            _ => {}
-        }
-    }
-    parts.push(&text[start..]);
-    parts
-}
-
-fn scope_selector(selector: &str, root: &str) -> String {
-    let is_word_end = |rest: &str| rest.chars().next().is_none_or(|c| !(c.is_ascii_alphanumeric() || c == '-' || c == '_'));
-    if let Some(rest) = selector.strip_prefix(":root").filter(|rest| is_word_end(rest)) {
-        format!("{root}{rest}")
-    } else if let Some(rest) = selector.strip_prefix("html").filter(|rest| is_word_end(rest)) {
-        format!("{root}{rest}")
-    } else if selector.starts_with("::view-transition") {
-        format!("{root}{selector}")
-    } else {
-        format!(":where({root}) {selector}")
-    }
-}
-
-/// Take out comments and runs of white space. Strings in the stylesheet
-/// hold no `/*` and no run of spaces that matters.
-fn minify(css: &str) -> String {
-    let mut out = String::with_capacity(css.len());
-    let mut rest = css;
-    while let Some(start) = rest.find("/*") {
-        out.push_str(&rest[..start]);
-        rest = rest[start + 2..].find("*/").map_or("", |end| &rest[start + 2 + end + 2..]);
-    }
-    out.push_str(rest);
-    let mut tight = String::with_capacity(out.len());
-    let mut space = false;
-    for c in out.chars() {
-        if c.is_whitespace() {
-            space = true;
-            continue;
-        }
-        if space && !tight.is_empty() && !"{};,>".contains(c) && !tight.ends_with(['{', '}', ';', ',', '>']) {
-            tight.push(' ');
-        }
-        space = false;
-        tight.push(c);
-    }
-    tight
-}
-
 /// The countdown on the keep banner (`keep.js`, served as `/keep.js`):
 /// without it the page still shows the seconds left when it was drawn;
 /// with it, the number counts down, a screen reader is told once at
@@ -1477,7 +1409,7 @@ pub const KEEP_WARNING_SECONDS: u64 = 20;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wick_core::theme;
+    use wick_core::{theme, ThemeName};
 
     fn draw(n: &Node<Action>) -> String {
         let mut out = String::new();
@@ -1704,11 +1636,12 @@ mod tests {
 
     #[test]
     fn advanced_details_open_when_a_field_inside_has_a_problem() {
+        let basic = field("name", "Name");
         let mut quiet = field("most", "Most devices").advanced();
-        let closed = draw(&Node::Form { on_submit: Action::Keep, fields: vec![quiet.clone()], submit: "Go".into() });
+        let closed = draw(&Node::Form { on_submit: Action::Keep, fields: vec![basic.clone(), quiet.clone()], submit: "Go".into() });
         assert!(closed.contains("<details class=\"advanced\"><summary>"));
         quiet.problem = Some("Most devices must be at least 1.".into());
-        let open = draw(&Node::Form { on_submit: Action::Keep, fields: vec![quiet], submit: "Go".into() });
+        let open = draw(&Node::Form { on_submit: Action::Keep, fields: vec![basic, quiet], submit: "Go".into() });
         assert!(open.contains("<details class=\"advanced\" open><summary>"), "{open}");
     }
 
@@ -1769,6 +1702,7 @@ mod tests {
             csrf: "t",
             logged_in: true,
             theme: "auto",
+            glass: true,
             banners: vec![Node::card(vec![Node::body("An agent asks")])],
             countdown: false,
             path: "/",
@@ -1781,7 +1715,7 @@ mod tests {
 
     #[test]
     fn long_words_wrap_instead_of_pushing_the_page_sideways() {
-        let scope = ":where(:root.wick) ";
+        let scope = ":where(.wick) ";
         let selectors: Vec<String> = ["h1", "h2", "h3", "h4", "h5", "p", "li", "code", "label", "summary", ".field-name"]
             .iter()
             .map(|s| format!("{scope}{s}"))
@@ -1843,6 +1777,7 @@ mod tests {
                 csrf: "t",
                 logged_in: true,
                 theme: "dark",
+                glass: true,
                 banners: Vec::new(),
                 countdown: false,
                 path: "/guide",
@@ -1893,7 +1828,7 @@ mod tests {
     fn the_skins_base_and_wicks_look_never_reach_each_other() {
         let css = stylesheet();
         assert!(css.contains(":where(:root[data-skin]) .card{"), "the base reaches skinned pages only");
-        assert!(css.contains(":where(:root.wick) .card{"), "the glass reaches the other pages only");
+        assert!(css.contains(":where(.wick) .card{"), "the glass reaches the other pages only");
         let look = scoped(&minify(STYLE), UNSKINNED);
         for kept_out in [".glance", ".help-column", "skin-"] {
             assert!(!look.contains(kept_out), "wick's look leaves {kept_out} to the skins");
@@ -2055,6 +1990,7 @@ mod tests {
             csrf: "t",
             logged_in: true,
             theme: "auto",
+            glass: true,
             banners: Vec::new(),
             countdown: false,
             path,
@@ -2092,9 +2028,9 @@ mod tests {
         let layouts = wick_router::layout::built_in(&wick_router::registry::all_ids()).unwrap_or_default();
         let mut frame = simple_frame(&layouts, "/c/wireless-network");
         frame.banners =
-            vec![Node::card(vec![Node::body("development mode")]), wick_core::screen::keep_banner(89, "Gatekeeper", "gatekeeper")];
+            vec![Node::card(vec![Node::body("development mode")]), wick_core::screen::keep_banner(89, 90, "Gatekeeper", "gatekeeper")];
         let out = page("Wireless network", &frame, &Node::column(vec![Node::title("Wireless network")]));
-        assert!(out.contains("<main id=\"main\"><aside class=\"banners keep\" aria-label=\"Waiting for Keep\"><section class=\"card\"><div class=\"row gap-sm\"><p>Keep the change to Gatekeeper? 89 s left</p>"), "{out}");
+        assert!(out.contains("<main id=\"main\"><aside class=\"banners keep\" aria-label=\"Waiting for Keep\" data-of=\"90\"><section class=\"card\"><div class=\"row gap-sm\"><p>Keep the change to Gatekeeper? 89 s left</p>"), "{out}");
         assert!(out.contains("</h1><aside class=\"banners\" aria-label=\"Waiting for you\"><section class=\"card\"><p>development mode</p></section></aside>"), "{out}");
         let line = rules_for("aside.keep");
         assert!(
@@ -2106,6 +2042,27 @@ mod tests {
         assert!(rules_for("aside.keep .row > p").contains("font-variant-numeric: tabular-nums"));
     }
 
+    /// UX-39: the keep window drains as a 2 px bar: the aside says the
+    /// window's length, the script sets what is left through the CSSOM (no
+    /// inline style), the bar shows only while the script runs it, and never
+    /// under reduced motion.
+    #[test]
+    fn the_keep_window_drains_as_a_bar() {
+        let layouts = wick_router::layout::built_in(&wick_router::registry::all_ids()).unwrap_or_default();
+        let mut frame = simple_frame(&layouts, "/");
+        frame.banners = vec![wick_core::screen::keep_banner(70, 90, "Gatekeeper", "gatekeeper")];
+        let out = page("Status", &frame, &Node::column(vec![Node::title("Status")]));
+        assert!(out.contains("<aside class=\"banners keep\" aria-label=\"Waiting for Keep\" data-of=\"90\">"), "{out}");
+        assert!(KEEP_SCRIPT.contains("aside.style.setProperty('--keep-left'"), "the CSSOM, which the policy allows");
+        assert!(!out.contains("style=\""), "no inline style");
+        let bar = rules_for("aside.keep > .card::after");
+        assert!(bar.contains("scale: var(--keep-left,1) 1") && bar.contains("opacity: 0"), "{bar}");
+        assert!(rules_for("aside.keep[data-running] > .card::after").contains("opacity: .9"));
+        let css = minify(STYLE);
+        let still = &css[css.find("@media (prefers-reduced-motion: reduce)").unwrap_or(0)..];
+        assert!(still.contains("aside.keep>.card::after{display: none}"), "no moving bar");
+    }
+
     /// UI-30 (WCAG 2.2.1): the countdown is quiet, but once, near its end,
     /// a polite live region says how long is left; at zero the page comes
     /// back at its title, not at the top of the bar.
@@ -2114,12 +2071,12 @@ mod tests {
         let layouts = wick_router::layout::built_in(&wick_router::registry::all_ids()).unwrap_or_default();
         let mut frame = simple_frame(&layouts, "/");
         frame.countdown = true;
-        frame.banners = vec![wick_core::screen::keep_banner(89, "Gatekeeper", "gatekeeper")];
+        frame.banners = vec![wick_core::screen::keep_banner(89, 90, "Gatekeeper", "gatekeeper")];
         let out = page("Status", &frame, &Node::column(vec![Node::title("Status")]));
         let region = format!(
             "<p class=\"spoken\" id=\"keep-warning\" aria-live=\"polite\" data-at=\"{KEEP_WARNING_SECONDS}\" data-say=\"{KEEP_WARNING_SECONDS} seconds left to keep the change. Press Keep, or it is undone.\"></p>"
         );
-        assert!(out.contains(&format!("<aside class=\"banners keep\" aria-label=\"Waiting for Keep\">{region}")), "{out}");
+        assert!(out.contains(&format!("<aside class=\"banners keep\" aria-label=\"Waiting for Keep\" data-of=\"90\">{region}")), "{out}");
         frame.countdown = false;
         assert!(!page("Status", &frame, &Node::column(vec![Node::title("Status")])).contains("keep-warning"), "no countdown, no warning");
         for part in ["getElementById('keep-warning')", "w.dataset.say", "history.replaceState(null, '', '#main')"] {
@@ -2266,7 +2223,7 @@ mod tests {
             columns: vec![ColumnName::new("what", "setting"), ColumnName::new("expert term", "term"), ColumnName::new("now", "value")],
             rows: vec![vec![Node::body("Network name"), Node::muted("SSID"), Node::body("home")]],
         };
-        assert!(draw_page(&pairs).contains("<table class=\"pairs\">"), "{}", draw_page(&pairs));
+        assert!(draw_page(&pairs).contains("<table class=\"pairs three\">"), "{}", draw_page(&pairs));
         let numbers = Node::Table {
             columns: vec![
                 ColumnName::new("connection", "interface"),
@@ -2637,7 +2594,15 @@ mod tests {
         let numbers: Vec<ColumnName> = names.iter().map(|n| ColumnName::new(n, n)).collect();
         let figures: Vec<Node<Action>> = (0..names.len()).map(|n| Node::body(format!("{n} ms"))).collect();
         assert!(!draw(&Node::Table { columns: numbers, rows: vec![figures] }).contains("records"), "numbers keep their columns");
-        assert!(minify(STYLE).contains("@container (max-width: 1099px){.records,.records>tbody{display: block"));
+        let four: Vec<ColumnName> = names[..4].iter().map(|n| ColumnName::new(n, n)).collect();
+        let row4: Vec<Node<Action>> = names[..4].iter().map(|n| Node::body(*n)).collect();
+        assert!(
+            draw(&Node::Table { columns: four, rows: vec![row4] }).contains("<table class=\"records few\">"),
+            "four word columns list on a phone"
+        );
+        assert!(minify(STYLE).contains("@container (max-width: 1099px){.records:not(.few){display: block;width: 100%;--list: 1}}"));
+        assert!(minify(STYLE).contains("@container (max-width: 719px){.records.few{display: block;width: 100%;--list: 1}}"));
+        assert!(minify(STYLE).contains("@container style(--list: 1){.records>tbody{display: block"), "the list's rules are written once");
         assert!(rules_for(".table-wrap:has(> table.records)").contains("container-type: inline-size"));
         assert!(minify(STYLE).contains(".records tr>td::before{content: attr(data-label) / \"\";"), "each cell names its column");
         assert!(rules_for(".table-wrap").contains("animation-timeline: scroll(self inline)"), "a table that scrolls fades on its cut side");
@@ -2736,9 +2701,13 @@ mod tests {
     /// do not.
     #[test]
     fn only_a_layer_with_something_under_it_blurs() {
-        for idle in [".frame.simple > nav.menu.simple", "form.prefs[popover]", "nav.menu.simple[popover]"] {
-            assert!(!rules_for(idle).contains("backdrop-filter"), "{idle} has no blur: {}", rules_for(idle));
+        assert!(!rules_for(".frame.simple > nav.menu.simple").contains("backdrop-filter"), "the rail has no blur");
+        // A sheet is blurred: at 94 % the page's words under it still read
+        // through it sharp without one, and it is open only a moment.
+        for sheet in ["form.prefs[popover]", "nav.menu.simple[popover]"] {
+            assert!(rules_for(sheet).contains("backdrop-filter: var(--bar-filter)"), "{sheet}: {}", rules_for(sheet));
         }
+        assert!(stylesheet().contains("--sheet-alpha:0.94;"));
         assert!(rules_for("nav.tools").contains("backdrop-filter: var(--bar-filter)"), "the tab bar keeps its glass");
     }
 
@@ -2750,7 +2719,135 @@ mod tests {
         let css = minify(STYLE);
         let coarse = &css[css.find("@media (pointer: coarse){").unwrap_or(0)..];
         assert!(coarse.contains("margin-block: -10px;position: relative;z-index: 1}"), "{coarse}");
-        assert!(coarse.contains(".pace a,input[type=file]{min-height: 44px}"));
+        assert!(coarse.contains(".pace a,input[type=file],td .row>:is(.button,button){min-height: 44px}"));
+    }
+
+    /// UX-27, part 2: a record's actions are a row of their own that wraps,
+    /// never a strip that scrolls; the skins list records in a narrow card
+    /// too; and a container query is kept to its own pages like a media
+    /// query, so wick's records never reach a skin's page.
+    #[test]
+    fn every_action_of_a_record_is_in_sight() {
+        let css = stylesheet();
+        assert!(css.contains("@container style(--list: 1){:where(.wick) .records>tbody"), "wick's records are wick's");
+        assert!(
+            css.contains("@container (max-width:719px){:where(:root[data-skin]) table.records,"),
+            "the skins list a narrow table of records"
+        );
+        assert!(minify(STYLE).contains(".records td>.row:has(>:is(button,.button)){flex-wrap: wrap;"), "actions wrap");
+        assert!(!minify(STYLE).contains("grid-column: -3 / -1;grid-row: 1"), "no actions squeezed beside the name");
+        assert!(minify(STYLE).contains(".pace a,input[type=file],td .row>:is(.button,button){min-height: 44px}"));
+    }
+
+    /// P-4 (UX-38): a link to a field's control goes to its id (a browser
+    /// focuses it there), lands clear of the bar, and a form with nothing
+    /// but advanced fields shows them.
+    #[test]
+    fn a_link_to_the_form_lands_on_its_first_control() {
+        assert_eq!(target(&Action::to_section("f-name")).1, "#f-name");
+        assert_eq!(target(&Action::to_section("page-settings")).1, "#section-page-settings");
+        assert!(rules_for("html").contains("scroll-padding-top: calc(var(--bar-bottom) + 16px)"));
+        let deep = Field::new("deep", "Deep", "", "help", FieldKind::Text { max_len: 8 }, "x").advanced();
+        let mut out = String::new();
+        super::draw(&Node::Form { on_submit: Action::Keep, fields: vec![deep], submit: "Go".into() }, &mut Pen::new("t"), &mut out);
+        assert!(out.contains("<details class=\"advanced\" open>"), "{out}");
+        assert!(out.contains("id=\"f-deep\""), "{out}");
+    }
+
+    /// The state view is a tool: in the bar from 1024 px, in Simple's menu
+    /// below that (a phone's tab bar holds five, Menu one of them); its own
+    /// tables' pages light it too.
+    #[test]
+    fn the_state_is_a_tool_and_a_phone_finds_it_in_the_menu() {
+        let layouts = wick_router::layout::built_in(&wick_router::registry::all_ids()).unwrap_or_default();
+        let out = page("Address leases", &simple_frame(&layouts, "/state/leases"), &Node::column(vec![Node::title("Address leases")]));
+        assert!(out.contains("<a href=\"/state\" class=\"sign-state more\" aria-current=\"page\"><span>State</span></a>"), "{out}");
+        assert!(out.contains("<li class=\"more current\"><a href=\"/state\">State</a></li>"), "{out}");
+        assert!(
+            out.contains("class=\"menu-tab sign-menu\" popovertarget=\"menu\" aria-current=\"true\""),
+            "on a phone Menu holds State, so it is lit"
+        );
+        assert!(on_tool("/state/leases?x=1", "/state") && !on_tool("/statement", "/state") && !on_tool("/guide", "/"));
+        assert!(rules_for("nav.tools a.more").contains("display: none"));
+        assert!(minify(STYLE)
+            .contains("@media (min-width: 1024px){nav.tools a.more{display: inline-flex}nav.menu.simple li.more{display: none}}"));
+    }
+
+    /// A word for a screen reader only stands beside what the eye reads,
+    /// inline and hidden from sight (the state view's "not counted").
+    #[test]
+    fn spoken_words_are_read_and_not_shown() {
+        let out = draw(&Node::row(vec![Node::muted("-"), Node::spoken("not counted")]));
+        assert!(
+            out.contains("<p class=\"muted nowrap\">-</p><span class=\"spoken\">not counted</span>")
+                || out.contains("<p class=\"muted\">-</p><span class=\"spoken\">not counted</span>"),
+            "{out}"
+        );
+        assert!(rules_for(".spoken").contains("clip-path: inset(50%)"));
+    }
+
+    /// UX-40, UX-41, UX-47, UX-48, UX-50: the scroll edge repaints the air;
+    /// a chip and a fold's row answer hover and press; a code well that
+    /// scrolls fades; the calm preferences reach the sheets and the bars; a
+    /// sheet grows from its button and the phone's tab bar thins on scroll.
+    #[test]
+    fn the_lows_of_the_look_hold() {
+        let css = minify(STYLE);
+        assert!(rules_for("header.top ~ .frame::before").contains("background: var(--air),var(--air-color);background-attachment: fixed"));
+        assert!(rules_for("details.fold > summary:active").contains("rgb(var(--text-rgb) / .08)"));
+        assert!(css.contains(".table-wrap,pre{-webkit-mask:"), "a well that scrolls fades");
+        assert!(
+            css.contains(":is(form.prefs,nav.menu.simple)[popover]{transition: opacity 120ms linear"),
+            "a sheet fades, nothing travels"
+        );
+        for block in ["@media (prefers-reduced-transparency: reduce)", "@media (prefers-contrast: more)"] {
+            let at = css.find(block).unwrap_or(0);
+            assert!(css[at..].contains("--sheet-fill: var(--surface)"), "{block}");
+        }
+        assert!(css.contains("@media (forced-colors: active){:root{--bar-filter: none;"), "no blur under forced colours");
+        assert!(css.contains("form.prefs:popover-open{opacity: 0;scale: .6;"), "a sheet grows from its button");
+        assert!(css.contains("animation: tab-thins linear both;animation-timeline: scroll(root)"));
+    }
+
+    /// UX-49: on a phone Log out is the sheet's last row, sending the bar's
+    /// own log-out form; the bar keeps one button.
+    #[test]
+    fn a_phone_logs_out_from_the_sheet() {
+        let layouts = wick_router::layout::built_in(&wick_router::registry::all_ids()).unwrap_or_default();
+        let out = page("Status", &simple_frame(&layouts, "/"), &Node::column(vec![Node::title("Status")]));
+        assert!(
+            out.contains("<button type=\"submit\" form=\"log-out\" class=\"secondary destructive log-out\">Log out</button></form>"),
+            "{out}"
+        );
+        assert!(out.contains("<form method=\"post\" action=\"/logout\" class=\"inline\" id=\"log-out\">"), "{out}");
+        assert!(minify(STYLE).contains("@media (max-width: 719px){.account>form#log-out{display: none}}"));
+        assert!(minify(STYLE).contains("@media (min-width: 720px){form.prefs button.log-out{display: none}}"));
+    }
+
+    /// K-36: a column's expert word is left out when its plain name already
+    /// says it; a word of its own stays.
+    #[test]
+    fn a_column_head_says_a_thing_once() {
+        let columns =
+            vec![ColumnName::new("driver", "driver"), ColumnName::new("expert term", "term"), ColumnName::new("address", "IP address")];
+        let out = draw(&Node::Table { columns, rows: vec![vec![Node::body("a"), Node::body("b"), Node::body("c")]] });
+        assert!(
+            out.contains(
+                "<th scope=\"col\">driver</th><th scope=\"col\">expert term</th><th scope=\"col\">address<small>IP address</small></th>"
+            ),
+            "{out}"
+        );
+    }
+
+    /// UX-46, K-17: an owner's page drawn without the frame (live speed, a
+    /// backup to bring back, the import) has the bar's brand and tools; the
+    /// login and a refusal do not.
+    #[test]
+    fn a_frameless_owners_page_has_the_bar() {
+        let owners = bare_page_start("Live speed", None, "", true);
+        assert!(owners.contains("<header class=\"top bare\"><a class=\"brand\" href=\"/\">"), "{owners}");
+        assert!(owners.contains("<a href=\"/state\" class=\"sign-state\"><span>State</span></a></nav></header>"), "{owners}");
+        assert!(!bare_page_start("Log in", None, "", false).contains("<header"), "the login has no bar");
     }
 
     /// UX-12: under reduced motion a fold and a list change in place: the
