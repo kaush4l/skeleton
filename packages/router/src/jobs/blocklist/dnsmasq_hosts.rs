@@ -86,6 +86,13 @@
 //!   removed when no device is listed (high impact).
 //! - the download of a list that is no longer chosen is removed (low
 //!   impact), so wickd does not read it at every look.
+//! - **on Tailscale** (`answer_on_tailscale`): write or remove
+//!   [`dnsmasq::TAILSCALE_DROP_IN`] (`interface=tailscale0`,
+//!   `no-dhcp-interface=tailscale0`) and restart the home network, so its
+//!   dnsmasq also answers on the board's tailnet address (high impact).
+//!   Refused while another network is shared (its dnsmasq would read the
+//!   same line and stop), while Tailscale has no 100.64.0.0/10 address on
+//!   the router, and while the address pool's own dnsmasq answers the home.
 
 use serde::{Deserialize, Serialize};
 use wick_core::{Allow, Answer, Answers, Change, Command, Look, Need, Plan, Problem, Step, Thing, Way, WayAbout};
@@ -241,6 +248,7 @@ pub const WAY: WayAbout = WayAbout {
         ip::READ_ADDRESSES,
         iw::READ_DEVICES,
         dnsmasq::READ_DROP_IN,
+        dnsmasq::READ_TAILSCALE_DROP_IN,
         networks::READ_NETWORK_LIST,
         SUMMARY,
         Allow::File { path: RESOLVED_FILE },
@@ -333,6 +341,7 @@ pub const WAY: WayAbout = WayAbout {
         dnsmasq::MAKE_HOSTS_DIR,
         dnsmasq::MAKE_DHCP_HOSTS_DIR,
         dnsmasq::WRITE_DROP_IN,
+        dnsmasq::WRITE_TAILSCALE_DROP_IN,
         nmcli::BRING_UP,
         hostapd::RESTART,
         dnsmasq::RESTART_POOL_UNIT,
@@ -432,6 +441,7 @@ impl Way<Blocklist> for DnsmasqHosts {
         looks.extend(nft::table_looks(&EXEMPT_TABLE));
         looks.extend(settings.own_lists.iter().map(|l| resolvectl::query(l.host())));
         looks.push(date::utc_now());
+        looks.push(Look::file(dnsmasq::TAILSCALE_DROP_IN));
         if facts.wickd_not_there {
             looks.extend(fresh_looks());
         }
@@ -523,6 +533,8 @@ impl Way<Blocklist> for DnsmasqHosts {
         facts.inside_networks = inside_networks(&facts, answers);
         let interfaces = answers.text(&ip::addresses()).and_then(|t| ip::parse_interfaces(t).ok()).unwrap_or_default();
         facts.router_addresses = fetch_pin::addresses_of(&interfaces);
+        seen.on_tailscale = dnsmasq::answers_on_tailscale(answers.get(&Look::file(dnsmasq::TAILSCALE_DROP_IN)));
+        seen.tailscale_address = tailnet_address(&interfaces);
         facts.near_networks = facts.inside_networks.iter().copied().chain(fetch_pin::networks_of(&interfaces)).collect();
         for host in settings.own_lists.iter().map(OwnList::host) {
             let found = answers.text(&resolvectl::query(host)).map(resolvectl::parse_query).unwrap_or_default();
@@ -564,6 +576,7 @@ impl Way<Blocklist> for DnsmasqHosts {
             problems.push(Problem::general("The blocklist's own files could not be read, so what is blocked now is not known and a change could not be compared. Nothing can be planned until they can."));
         }
         problems.extend(exempt_problems(new, seen, facts));
+        problems.extend(tailscale_problems(new, seen, facts));
         // A name not looked up yet, or with no answer, is simply not fetched.
         let looked = |l: &&OwnList| facts.own_sites.iter().any(|(host, found)| host == l.host() && !found.is_empty());
         for list in new.own_lists.iter().filter(looked) {
@@ -611,7 +624,7 @@ impl Way<Blocklist> for DnsmasqHosts {
     }
 
     fn plan(&self, old: &Settings, new: &Settings, _own: &Own, seen: &Seen, facts: &Facts) -> Plan {
-        let mut steps = Vec::new();
+        let mut steps: Vec<Step> = tailscale_step(new, seen, facts).into_iter().collect();
         if new.fetch_now || waiting(new, seen) {
             for list in CATALOGUE.iter().filter(|l| new.chose(l) && (new.fetch_now || seen.fetched(l.id).is_none())) {
                 let args = fetch_args(new, list.download, list.url);
@@ -1114,6 +1127,94 @@ fn clock_words(seconds: u64) -> String {
 /// Is a chosen list still to be downloaded? Then this plan only fetches.
 fn waiting(s: &Settings, seen: &Seen) -> bool {
     CATALOGUE.iter().any(|l| s.chose(l) && seen.fetched(l.id).is_none()) || s.own_lists.iter().any(|l| seen.fetched(&l.id()).is_none())
+}
+
+/// Tailscale's address space (RFC 6598 shared space, which Tailscale uses
+/// for its tailnet addresses).
+const TAILNET: Cidr = Cidr { address: std::net::IpAddr::V4(std::net::Ipv4Addr::new(100, 64, 0, 0)), prefix: 10 };
+
+/// The router's own tailnet address: an IPv4 address in 100.64.0.0/10 on
+/// `tailscale0`.
+fn tailnet_address(interfaces: &[ip::Interface]) -> Option<std::net::Ipv4Addr> {
+    interfaces
+        .iter()
+        .filter(|i| i.ifname == dnsmasq::TAILSCALE_INTERFACE)
+        .flat_map(|i| &i.addr_info)
+        .filter(|a| a.family == "inet")
+        .filter_map(|a| a.local.parse::<std::net::Ipv4Addr>().ok())
+        .find(|a| TAILNET.contains(std::net::IpAddr::V4(*a)))
+}
+
+/// Why the name server cannot answer on Tailscale now, if it cannot.
+fn tailscale_problems(new: &Settings, seen: &Seen, facts: &Facts) -> Vec<Problem> {
+    if !new.answer_on_tailscale || seen.on_tailscale == Some(true) {
+        return Vec::new();
+    }
+    let problem = |says: String| Problem::about("answer_on_tailscale", says);
+    let mut problems = Vec::new();
+    if facts.home.answered_by_pool() {
+        problems.push(problem("The address pool's own dnsmasq answers the home network's names, and only NetworkManager's reads the shared folder this uses. Hand the pool back to NetworkManager first.".into()));
+    }
+    if seen.on_tailscale.is_none() {
+        problems.push(problem(format!("{} could not be read, so whether it is there is not known.", dnsmasq::TAILSCALE_DROP_IN)));
+    }
+    if let Some(why) = &facts.others_unread {
+        problems.push(problem(format!(
+            "The other networks could not be read ({why}), so whether another dnsmasq would read the same line is not known."
+        )));
+    }
+    if !facts.others.is_empty() {
+        problems.push(problem(format!(
+            "Every network NetworkManager shares reads the same folder: {}'s dnsmasq would try to answer on Tailscale too and stop. Only while the home network is the only one.",
+            networks::networks_words(&facts.others)
+        )));
+    }
+    if seen.tailscale_address.is_none() {
+        problems.push(problem(
+            "Tailscale has no tailnet address (100.64.0.0/10) on the router now: log the router in to Tailscale first (Tunnel page)."
+                .into(),
+        ));
+    }
+    problems
+}
+
+/// Write or remove the Tailscale drop-in and restart the home network so
+/// its dnsmasq reads it; `None` when it is already as wanted.
+fn tailscale_step(new: &Settings, seen: &Seen, facts: &Facts) -> Option<Step> {
+    let now = seen.on_tailscale?;
+    if now == new.answer_on_tailscale {
+        return None;
+    }
+    let restarts = networks::restart_every_network(&facts.home, &facts.others);
+    let address = seen.tailscale_address.map_or("its Tailscale address".to_string(), |a| a.to_string());
+    let (says, notice) = if new.answer_on_tailscale {
+        (
+            format!("Answer names on Tailscale too ({address}, tailscale0), and restart the home network ({}) so dnsmasq reads it", facts.home.profile),
+            format!("Every device at home drops for a few seconds while its dnsmasq restarts. Then the router answers names at {address} for devices on your tailnet only, never on the uplink. Your step: in the Tailscale admin console (DNS), add {address} as a name server and turn on Override local DNS."),
+        )
+    } else {
+        (
+            format!("Stop answering names on Tailscale, and restart the home network ({})", facts.home.profile),
+            "Every device at home drops for a few seconds. Tailnet devices that use the router for names stop getting answers: remove its address in the Tailscale admin console (DNS) too.".to_string(),
+        )
+    };
+    let mut step = Step::new(says);
+    if new.answer_on_tailscale {
+        step = step
+            .run(Command::write_file(dnsmasq::TAILSCALE_DROP_IN, dnsmasq::tailscale_drop_in()))
+            .undo(Command::remove_file(dnsmasq::TAILSCALE_DROP_IN));
+    } else {
+        step = step
+            .run(Command::remove_file(dnsmasq::TAILSCALE_DROP_IN))
+            .undo(Command::write_file(dnsmasq::TAILSCALE_DROP_IN, dnsmasq::tailscale_drop_in()));
+    }
+    for command in &restarts {
+        step = step.run(command.clone());
+    }
+    for command in restarts {
+        step = step.undo(command);
+    }
+    Some(step.notice(notice))
 }
 
 /// The step that writes (or removes) the wildcard drop-in and restarts the
@@ -1926,6 +2027,57 @@ mod tests {
         let today =
             adopted(this_job()).metrics().into_iter().find(|m| m.id == "turned_away_today").map(|m| m.reading.text()).unwrap_or_default();
         assert!(today.starts_with("not known: counting is off"), "the count is never a zero while off: {today}");
+    }
+
+    /// Ad block everywhere through Tailscale on the recorded board (one
+    /// home network, tailscale0 at 100.64.0.10): one high step that writes
+    /// the drop-in and restarts the home network; undo removes it.
+    #[test]
+    fn answering_on_tailscale_writes_one_drop_in_and_restarts_the_home_network() {
+        let proposal = propose(&adopted(this_job()), &[("answer_on_tailscale", "on")]);
+        assert!(proposal.is_ready(), "{:?}", proposal.problems());
+        assert_eq!(proposal.impact(), Impact::High);
+        let step = &proposal.plan().steps[0];
+        let shown: Vec<String> = step.commands.iter().map(Command::shown).collect();
+        assert!(shown[0].starts_with(&format!("write {}:", dnsmasq::TAILSCALE_DROP_IN)), "{shown:?}");
+        assert!(shown.contains(&"nmcli connection up wick-lan".to_string()), "{shown:?}");
+        assert!(step.notice.as_deref().is_some_and(|n| n.contains("100.64.0.10") && n.contains("Override local DNS")), "{:?}", step.notice);
+        let Command::WriteFile { content, .. } = &step.commands[0] else { panic!("{shown:?}") };
+        let lines: Vec<&str> = content.lines().filter(|l| !l.starts_with('#')).collect();
+        assert_eq!(lines, ["interface=tailscale0", "no-dhcp-interface=tailscale0"]);
+        assert!(!content.contains("wlx"), "never the uplink");
+        assert_eq!(step.undo[0].shown(), format!("remove {}", dnsmasq::TAILSCALE_DROP_IN));
+        assert!(wick_core::reach::refused_commands(&WAY, proposal.plan()).is_empty());
+    }
+
+    #[test]
+    fn answering_on_tailscale_is_refused_beside_another_network_or_without_a_tailnet_address() {
+        let says = |concept: &Concept| -> String {
+            concept
+                .propose(&[("answer_on_tailscale".to_string(), "on".to_string())])
+                .problems()
+                .iter()
+                .map(|p| p.says.clone())
+                .collect::<Vec<_>>()
+                .join(" | ")
+        };
+        let guest = Board::recorded().with_guest_network().adopted(this_job());
+        assert!(says(&guest).contains("Only while the home network is the only one"), "{}", says(&guest));
+        let mut interfaces: Vec<serde_json::Value> = serde_json::from_str(&crate::programs::fixture("ip-addr.json")).unwrap_or_default();
+        interfaces.retain(|i| i["ifname"] != "tailscale0");
+        let offline = Board::recorded().answer(ip::addresses(), serde_json::to_string(&interfaces).unwrap_or_default()).adopted(this_job());
+        assert!(says(&offline).contains("no tailnet address"), "{}", says(&offline));
+    }
+
+    #[test]
+    fn a_tailscale_drop_in_in_place_is_shown_and_turning_it_off_removes_it() {
+        let concept = Board::recorded().file(dnsmasq::TAILSCALE_DROP_IN, dnsmasq::tailscale_drop_in()).adopted(this_job());
+        let page = concept.page().labels().join("\n");
+        assert!(page.contains("answers on Tailscale") && page.contains("Custom: 100.64.0.10"), "{page}");
+        let on = propose(&concept, &[("answer_on_tailscale", "on")]);
+        assert!(on.plan().is_empty(), "already in place: {:?}", on.plan());
+        let off = propose(&concept, &[("answer_on_tailscale", "off")]);
+        assert_eq!(off.plan().steps[0].commands[0].shown(), format!("remove {}", dnsmasq::TAILSCALE_DROP_IN));
     }
 
     #[test]

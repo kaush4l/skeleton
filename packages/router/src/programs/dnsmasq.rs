@@ -131,6 +131,57 @@ pub fn ipv6_listens(answer: Option<&wick_core::Answer>) -> Option<bool> {
         _ => None,
     }
 }
+/// **The blocklist on the tailnet** (the blocklist job). While this file
+/// is there, the home network's dnsmasq also answers names on the board's
+/// Tailscale interface, so the owner can name the board as the tailnet's
+/// name server and every phone and laptop on Tailscale gets the blocklist
+/// on any network, with only its name questions crossing to the board.
+///
+/// Why `interface=tailscale0` and not `listen-address=<100.x>`:
+/// NetworkManager starts its dnsmasq with `--bind-interfaces
+/// --listen-address=10.77.0.1`, so dnsmasq binds each address it is given
+/// at start, one socket each, and never the wildcard address; the uplink
+/// is never one of them. A `listen-address` that is not on the machine
+/// yet (Tailscale still starting at boot) stops dnsmasq at start
+/// ("failed to create listening socket"), and the home network with it,
+/// while an `interface` that does not exist yet is only a warning
+/// (dnsmasq(8), 2.90): names on Tailscale then wait for the next restart,
+/// and the home network keeps its addresses and names. Only addresses on
+/// `tailscale0` are bound, and only tailnet devices (100.64.0.0/10,
+/// fd7a:115c:a1e0::/48) reach them. `no-dhcp-interface` keeps dnsmasq from
+/// ever lending an address or announcing a route there.
+///
+/// Every dnsmasq NetworkManager shares reads this folder: a second shared
+/// network's dnsmasq would try to bind the same address and stop. So the
+/// blocklist refuses this while another network exists, and the home
+/// network job refuses a new network while it is there (as with IPv6's
+/// `listen-address`, round-3 NW3-03).
+pub const TAILSCALE_DROP_IN: &str = "/etc/NetworkManager/dnsmasq-shared.d/wick-tailscale.conf";
+pub const READ_TAILSCALE_DROP_IN: Allow = Allow::File { path: TAILSCALE_DROP_IN };
+pub const WRITE_TAILSCALE_DROP_IN: Change = Change::high(
+    Allow::File { path: TAILSCALE_DROP_IN },
+    "makes the home network's dnsmasq answer names on the board's Tailscale address too; read when the home network restarts",
+);
+/// Tailscale's interface on the board.
+pub const TAILSCALE_INTERFACE: &str = "tailscale0";
+
+/// The drop-in's text: every line dnsmasq reads from it.
+pub fn tailscale_drop_in() -> String {
+    format!(
+        "# wick blocklist: answer names on the board's Tailscale address too (tailnet devices only).\n# Only addresses on {TAILSCALE_INTERFACE} are bound (NetworkManager runs dnsmasq with --bind-interfaces); never the uplink.\ninterface={TAILSCALE_INTERFACE}\nno-dhcp-interface={TAILSCALE_INTERFACE}\n"
+    )
+}
+
+/// Does the drop-in make dnsmasq answer on Tailscale? `None` when it could
+/// not be read.
+pub fn answers_on_tailscale(answer: Option<&wick_core::Answer>) -> Option<bool> {
+    match answer {
+        Some(wick_core::Answer::Text(text)) => Some(text.lines().any(|l| l.trim() == format!("interface={TAILSCALE_INTERFACE}"))),
+        Some(wick_core::Answer::NoSuchFile) => Some(false),
+        _ => None,
+    }
+}
+
 /// Hosts files, one per job (`hostsdir=`).
 pub const HOSTS_DIR: &str = "/etc/wick/dnsmasq/hosts.d";
 /// Fixed-address files, one per job (`dhcp-hostsdir=`).

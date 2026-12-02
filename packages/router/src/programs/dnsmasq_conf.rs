@@ -23,7 +23,10 @@
 //! - a line that changes where dnsmasq listens is never written, except
 //!   `listen-address`, which must be an address on that network: another
 //!   network's address is taken by that network's dnsmasq, and this one
-//!   would stop;
+//!   would stop; and `interface`/`no-dhcp-interface` of Tailscale's
+//!   interface only (the blocklist on the tailnet), which only one network's
+//!   dnsmasq may read, so the blocklist writes it only while the home
+//!   network is the only one;
 //! - a DHCP option or range names the network it is for (`tag:<bridge>`,
 //!   `constructor:<bridge>`), and an announcement setting its bridge
 //!   (`ra-param=<bridge>,...`), so it does nothing elsewhere;
@@ -87,6 +90,9 @@ const KNOWN: &[(&str, Kind)] = &[
     ("nftset", Kind::Many),
     // The blocklist, while the owner counts what is turned away.
     ("log-queries", Kind::Switch),
+    // The blocklist on the tailnet: names answered on Tailscale's interface.
+    ("interface", Kind::Many),
+    ("no-dhcp-interface", Kind::Many),
 ];
 
 /// The least cache dnsmasq takes with DNSSEC on (its `CACHESIZ`).
@@ -195,6 +201,8 @@ fn option_problem(network: &Network, option: &OptionLine) -> Option<String> {
             )),
             Err(_) => Some("not one address".into()),
         },
+        "interface" | "no-dhcp-interface" => (value != crate::programs::dnsmasq::TAILSCALE_INTERFACE)
+            .then(|| format!("only {} may be named: another interface could be the uplink", crate::programs::dnsmasq::TAILSCALE_INTERFACE)),
         "cache-size" => match value.parse::<u32>() {
             Ok(size) if size <= MOST_CACHE => None,
             _ => Some(format!("not a number from 0 to {MOST_CACHE}")),
@@ -433,6 +441,17 @@ mod tests {
         let files = built(&counting, SHARED);
         assert!(files.iter().any(|(_, text)| text.lines().any(|l| l == "log-queries")), "{files:?}");
         assert_eq!(network_problems(&home(), &as_refs(&files)), Vec::<String>::new());
+    }
+
+    /// The blocklist's Tailscale drop-in is one the home network's dnsmasq
+    /// takes, and it never names the uplink.
+    #[test]
+    fn the_blocklists_tailscale_drop_in_is_one_dnsmasq_takes_and_names_only_tailscale() {
+        let file = (dnsmasq::TAILSCALE_DROP_IN.to_string(), dnsmasq::tailscale_drop_in());
+        assert_eq!(network_problems(&home(), &as_refs(&[file])), Vec::<String>::new());
+        let uplink = (dnsmasq::TAILSCALE_DROP_IN.to_string(), "interface=wlx020000000a90\n".to_string());
+        let says = network_problems(&home(), &as_refs(&[uplink])).join(" | ");
+        assert!(says.contains("only tailscale0"), "{says}");
     }
 
     /// Every hosts file the jobs write reads back into the same entries.
