@@ -1088,13 +1088,7 @@ impl Slots {
     /// has sent no request yet). A connection whose peer cannot be read is
     /// closed too.
     pub fn on_connect(self: &Arc<Self>, io: &dyn Any, extensions: &mut Extensions) {
-        let stream = match io.downcast_ref::<actix_web::rt::net::TcpStream>() {
-            Some(plain) => plain,
-            None => match io.downcast_ref::<actix_tls::accept::rustls_0_23::TlsStream<actix_web::rt::net::TcpStream>>() {
-                Some(tls) => (**tls).get_ref().0,
-                None => return,
-            },
-        };
+        let Some((stream, _)) = crate::reading::stream_of(io) else { return };
         let Ok(peer) = stream.peer_addr() else {
             close_now(stream);
             return;

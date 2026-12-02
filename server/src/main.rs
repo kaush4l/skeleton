@@ -70,6 +70,7 @@ mod new_end;
 mod pages;
 mod pictures;
 mod places;
+mod reading;
 mod refused;
 mod reset;
 mod schedule;
@@ -93,7 +94,7 @@ use std::time::{Duration, Instant};
 
 use actix_web::body::MessageBody;
 use actix_web::dev::{ServiceFactory, ServiceRequest, ServiceResponse};
-use actix_web::{middleware, web, App, Error, HttpServer};
+use actix_web::{middleware, web, App, Error};
 use wick_core::{Parameter, KEEP_WINDOW};
 use wick_router::applier::Pending;
 use wick_router::journal::{Journal, JOURNAL_KEEP_DAYS, JOURNAL_KEPT, JOURNAL_MOST, NO_PLAN};
@@ -714,12 +715,46 @@ impl WebLimits {
     }
 }
 
+/// Build one listener's HTTP service: wickd's app, the connection limits,
+/// and `on_connect` (the slots and the web layer's watch), over connections
+/// of the type `$io`. A macro, since the two kinds of connection (plain and
+/// TLS) give the service two types.
+macro_rules! http_service {
+    ($io:ty, $shared:expr, $limits:expr, $slots:expr, $counted:expr, $address:expr) => {{
+        let (slots, counted, request_limit) = (Arc::clone(&$slots), Arc::clone(&$counted), $limits.request_limit);
+        steady::watch_worker(&$shared.steady);
+        actix_http::HttpService::<$io, _, _, _, _>::build()
+            .keep_alive($limits.keep_alive)
+            .client_request_timeout($limits.request_timeout)
+            .client_disconnect_timeout($limits.disconnect_timeout)
+            .local_addr($address)
+            .on_connect_ext(move |io: &$io, extensions: &mut actix_web::dev::Extensions| connected(io, extensions, &slots, &counted))
+            .finish(actix_service::map_config(
+                actix_service::IntoServiceFactory::into_factory(app($shared.clone(), request_limit))
+                    .map_err(|error: Error| error.error_response()),
+                |_| actix_web::dev::AppConfig::default(),
+            ))
+    }};
+}
+
+/// A new connection: its place among the slots, or closed at once; then the
+/// web layer's watch of it.
+fn connected(io: &dyn std::any::Any, extensions: &mut actix_web::dev::Extensions, slots: &Arc<Slots>, counted: &Arc<steady::Steady>) {
+    slots.on_connect(io, extensions);
+    if extensions.contains::<guard::Slot>() {
+        steady::on_connect(io, extensions, counted);
+    } else {
+        counted.closed_at_once();
+    }
+}
+
 /// The web server, built with every limit, on listeners already open:
 /// running once awaited, stopped through its handle (SIGTERM stops it
 /// gracefully: no new connections, answers in flight get `stop_wait`).
 /// A connection is closed as it opens when its address may not connect or
-/// holds too many already (`Slots`), and counted. The tests build the very
-/// same server (`web_tests.rs`).
+/// holds too many already (`Slots`), and counted. Every connection is read
+/// through a pacer of its own (`reading.rs`, RUN-21), plain or under TLS.
+/// The tests build the very same server (`web_tests.rs`).
 fn web_server(
     wick: web::Data<Wick>,
     limits: &WebLimits,
@@ -727,35 +762,46 @@ fn web_server(
     listeners: Vec<(SocketAddr, std::net::TcpListener)>,
     tls: Option<rustls::ServerConfig>,
 ) -> Result<actix_web::dev::Server, String> {
-    let request_limit = limits.request_limit;
-    let (shared, counted) = (wick.clone(), Arc::clone(&wick.steady));
-    let mut server = HttpServer::new(move || {
-        steady::watch_worker(&shared.steady);
-        app(shared.clone(), request_limit)
-    })
-    .on_connect(move |io, extensions| {
-        slots.on_connect(io, extensions);
-        if extensions.contains::<guard::Slot>() {
-            steady::on_connect(io, extensions, &counted);
-        } else {
-            counted.closed_at_once();
-        }
-    })
-    .workers(limits.workers)
-    .max_connections(limits.most_connections)
-    .client_request_timeout(limits.request_timeout)
-    .client_disconnect_timeout(limits.disconnect_timeout)
-    .keep_alive(limits.keep_alive)
-    .shutdown_timeout(limits.stop_wait.as_secs())
-    .worker_max_blocking_threads(limits.blocking_threads);
+    use actix_service::ServiceFactoryExt as _;
+    use actix_web::rt::net::TcpStream;
+    use reading::Paced;
+    let counted = Arc::clone(&wick.steady);
+    let mut builder = actix_web::dev::Server::build()
+        .workers(limits.workers)
+        .max_concurrent_connections(limits.most_connections)
+        .shutdown_timeout(limits.stop_wait.as_secs())
+        .worker_max_blocking_threads(limits.blocking_threads);
     for (address, listener) in listeners {
-        let bound = match &tls {
-            Some(config) => server.listen_rustls_0_23(listener, config.clone()),
-            None => server.listen(listener),
-        };
-        server = bound.map_err(|e| format!("Could not listen on {address}: {e}."))?;
+        let (shared, limits, slots, counted) = (wick.clone(), limits.clone(), Arc::clone(&slots), Arc::clone(&counted));
+        let name = format!("wickd-{address}");
+        builder = match &tls {
+            None => builder.listen(name, listener, move || {
+                let peer = |io: TcpStream| async move {
+                    let from = io.peer_addr().ok();
+                    Ok::<_, actix_http::error::DispatchError>((Paced::new(io), actix_http::Protocol::Http1, from))
+                };
+                actix_service::fn_service(peer).and_then(http_service!(Paced<TcpStream>, shared, limits, slots, counted, address))
+            }),
+            Some(config) => {
+                let mut config = config.clone();
+                config.alpn_protocols.insert(0, b"http/1.1".to_vec());
+                builder.listen(name, listener, move || {
+                    type Tls = actix_tls::accept::rustls_0_23::TlsStream<Paced<TcpStream>>;
+                    type Failed = actix_tls::accept::TlsError<std::io::Error, actix_http::error::DispatchError>;
+                    let paced = |io: TcpStream| async move { Ok::<_, Failed>(Paced::new(io)) };
+                    let accept = actix_tls::accept::rustls_0_23::Acceptor::new(config.clone()).map_err(|e| e.into_service_error());
+                    let peer = |io: Tls| async move {
+                        let from = (*io).get_ref().0.get_ref().peer_addr().ok();
+                        Ok::<_, Failed>((io, actix_http::Protocol::Http1, from))
+                    };
+                    let service = http_service!(Tls, shared, limits, slots, counted, address).map_err(actix_tls::accept::TlsError::Service);
+                    actix_service::fn_service(paced).and_then(accept).and_then(actix_service::fn_service(peer)).and_then(service)
+                })
+            }
+        }
+        .map_err(|e| format!("Could not listen on {address}: {e}."))?;
     }
-    Ok(server.run())
+    Ok(builder.run())
 }
 
 /// Every route, behind the guard (and, for a job's page, a look outside the

@@ -28,6 +28,11 @@ graviola = { workspace = true }
 rcgen = { workspace = true }
 pem = { workspace = true }
 actix-tls = { workspace = true }
+# The HTTP layer and service glue under actix-web, to read each connection
+# through wickd's pacer (reading.rs, RUN-21).
+actix-http = { workspace = true }
+actix-service = { workspace = true }
+tokio = { workspace = true }
 # O_NOFOLLOW and O_NONBLOCK for the root helper's file opens (constants only).
 libc = { workspace = true }
 # Gzip for the stylesheet and script (steady.rs), pure Rust deflate.

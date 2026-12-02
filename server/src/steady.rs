@@ -629,6 +629,12 @@ pub async fn steady(
         req.set_payload(actix_web::dev::Payload::None);
     }
     let asset = (kind == Kind::Files).then(|| AssetAsk::of(&req));
+    // A request has begun: nothing more is read from its connection until it
+    // is answered and the answer taken, but its body (RUN-21).
+    let pace = req.conn_data::<Rc<Connection>>().map(|connection| Rc::clone(&connection.pace));
+    if let Some(pace) = &pace {
+        pace.request_started();
+    }
     let asker = Asker::of(req.path());
     let sends_a_body = sends_a_body(req.headers());
     // Answers not taken hold too much: make no new page until they are
@@ -683,6 +689,11 @@ pub async fn steady(
         Ok(response) => response.status(),
         Err(error) => error.as_response_error().status_code(),
     };
+    // An error is answered by the web server itself, not through `Sent`:
+    // the request is over, and its connection may read its next one.
+    if let (Err(_), Some(pace)) = (&answer, &pace) {
+        pace.request_ended();
+    }
     steady.record(kind, arrived.elapsed(), status, unix_seconds());
     let connection = answer.as_ref().ok().and_then(|r| r.request().conn_data::<Rc<Connection>>().cloned());
     let end = unread.then_some(steady.goodbye);
@@ -745,6 +756,8 @@ pub struct Connection {
     moved: Cell<Option<Instant>>,
     /// Listed among this worker's connections with an answer in hand.
     listed: Cell<bool>,
+    /// How much of what the client sent may be read now (RUN-21).
+    pace: Rc<crate::reading::Pace>,
 }
 
 thread_local! {
@@ -795,17 +808,14 @@ fn cut_the_stalled(steady: &Steady) -> usize {
 /// Called by the web server for every new connection (`main.rs`), after
 /// `guard::Slots` let it in: its [`Connection`], in its own data.
 pub fn on_connect(io: &dyn Any, extensions: &mut Extensions, steady: &Arc<Steady>) {
-    let stream = match io.downcast_ref::<actix_web::rt::net::TcpStream>() {
-        Some(plain) => plain,
-        None => match io.downcast_ref::<actix_tls::accept::rustls_0_23::TlsStream<actix_web::rt::net::TcpStream>>() {
-            Some(tls) => (**tls).get_ref().0,
-            None => return,
-        },
-    };
+    let Some((stream, pace)) = crate::reading::stream_of(io) else { return };
     use std::os::fd::AsFd;
     if let Ok(copy) = stream.as_fd().try_clone_to_owned() {
         steady.open.fetch_add(1, Ordering::Relaxed);
+        // The gate reaches the pace to let a request's body be read (RUN-21).
+        extensions.insert(Rc::clone(&pace));
         extensions.insert(Rc::new(Connection {
+            pace,
             socket: std::net::TcpStream::from(copy),
             steady: Arc::clone(steady),
             due: Cell::new(None),
@@ -828,6 +838,7 @@ impl Connection {
         self.ready.set(Some(Instant::now()));
         self.moved.set(Some(Instant::now()));
         self.due.set(Some(due));
+        self.pace.answer_ready();
         if !self.listed.replace(true) {
             IN_HAND.with(|list| list.borrow_mut().push(Rc::downgrade(self)));
         }
@@ -844,6 +855,7 @@ impl Connection {
         if self.answer.get() == answer {
             self.due.set(None);
             self.holding.set(0);
+            self.pace.answer_taken();
         }
     }
 
