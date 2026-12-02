@@ -918,6 +918,9 @@ pub struct Frame<'a> {
     pub logged_in: bool,
     /// "auto", "light" or "dark".
     pub theme: &'a str,
+    /// Glass, or solid layers: the visitor's choice in Layout and theme
+    /// (UX-36), the look reduced transparency gives.
+    pub glass: bool,
     /// Shown above the page: keep, approval, an undo by the timer.
     pub banners: Vec<Node<Action>>,
     /// Load the countdown script (a change waits for Keep).
@@ -931,10 +934,13 @@ pub struct Frame<'a> {
 /// A whole page: head, a skip link, header, menu, banners and body.
 pub fn page(title: &str, frame: &Frame, body: &Node<Action>) -> String {
     let mut out = String::with_capacity(16 * 1024);
-    let theme = match frame.theme {
+    let mut theme = match frame.theme {
         "light" | "dark" => format!(" data-theme=\"{}\"", frame.theme),
         _ => String::new(),
     };
+    if !frame.glass {
+        theme.push_str(" data-glass=\"off\"");
+    }
     // The layout's skin (A145, `look.rs`): a class every rule of its
     // stylesheet starts with, and the stylesheet after wick's own.
     // `data-skin` says a skin draws this page, so wick's own look stands
@@ -1131,6 +1137,11 @@ fn header(title: &str, frame: &Frame, out: &mut String) {
         for theme in ["auto", "light", "dark"] {
             let checked = if theme == frame.theme { " checked" } else { "" };
             out.push_str(&format!("<label><input type=\"radio\" name=\"theme\" value=\"{theme}\"{checked}><span>{theme}</span></label>"));
+        }
+        out.push_str("</div></fieldset><fieldset class=\"choice\"><legend>Glass</legend><div class=\"segmented\">");
+        for (glass, on) in [("on", true), ("off", false)] {
+            let checked = if frame.glass == on { " checked" } else { "" };
+            out.push_str(&format!("<label><input type=\"radio\" name=\"glass\" value=\"{glass}\"{checked}><span>{glass}</span></label>"));
         }
         out.push_str("</div></fieldset><button type=\"submit\" class=\"primary\">Use</button></form>");
         out.push_str(&format!(
@@ -1775,6 +1786,7 @@ mod tests {
             csrf: "t",
             logged_in: true,
             theme: "auto",
+            glass: true,
             banners: vec![Node::card(vec![Node::body("An agent asks")])],
             countdown: false,
             path: "/",
@@ -1849,6 +1861,7 @@ mod tests {
                 csrf: "t",
                 logged_in: true,
                 theme: "dark",
+                glass: true,
                 banners: Vec::new(),
                 countdown: false,
                 path: "/guide",
@@ -2061,6 +2074,7 @@ mod tests {
             csrf: "t",
             logged_in: true,
             theme: "auto",
+            glass: true,
             banners: Vec::new(),
             countdown: false,
             path,

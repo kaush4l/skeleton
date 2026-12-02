@@ -1970,6 +1970,21 @@ main h1 { view-transition-name: wick-title }
   }
 }
 
+/* Glass off, chosen in Layout and theme (UX-36): the same solid look, for
+   a reader whose machine draws blur slowly or who wants it calm. */
+:root[data-glass=off] {
+  --air: none;
+  --air-rings: none;
+  --card-fill: var(--surface);
+  --card-filter: none;
+  --card-sheen: none;
+  --bar-fill: var(--surface);
+  --bar-filter: none;
+  --bar-sheen: none;
+  --sheet-fill: var(--surface);
+  --rim: none;
+}
+
 /* More contrast: solid layers, every edge drawn in the control colour. */
 @media (prefers-contrast: more) {
   :root {
