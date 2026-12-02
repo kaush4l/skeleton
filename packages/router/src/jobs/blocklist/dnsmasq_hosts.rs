@@ -130,6 +130,42 @@ pub fn summary_look(s: &Settings) -> Look {
 }
 
 /// The own lists' ids a summary look asks about, if it is one.
+/// `wickd` could not be started because its program is not there: the
+/// first answer on a machine wick was never installed on. Only that exact
+/// failure, never another.
+fn wickd_not_there(answer: Option<&Answer>) -> bool {
+    match answer {
+        Some(Answer::NoSuchFile) => true,
+        Some(Answer::Failed(why)) => {
+            why.starts_with(&format!("Could not start {}:", wickd::PATH)) && why.contains("No such file or directory")
+        }
+        _ => false,
+    }
+}
+
+/// `stat` said the path is not there (exit 1, "No such file or
+/// directory"), not that it could not look.
+fn stat_says_missing(answer: Option<&Answer>) -> bool {
+    matches!(answer, Some(Answer::NoSuchFile))
+        || matches!(answer, Some(Answer::Failed(why)) if why.contains("(exit 1)") && why.contains("No such file or directory"))
+}
+
+/// The looks that tell a machine wick was never installed on (no wickd)
+/// from one whose files cannot be read: the downloads folder and the
+/// files dnsmasq would read.
+fn fresh_looks() -> [Look; 4] {
+    [stat::modified(build::DOWNLOADS), Look::file(HOSTS_FILE), Look::file(HOSTS6_FILE), Look::file(WILDCARD_FILE)]
+}
+
+/// Nothing of the blocklist is on this machine: wickd is not there, the
+/// downloads folder is not there, and no file dnsmasq would read is
+/// there. Any other answer (a file there, a refusal, no answer) is not
+/// fresh.
+fn fresh_machine(answers: &Answers) -> bool {
+    let [folder, files @ ..] = fresh_looks();
+    stat_says_missing(answers.get(&folder)) && files.iter().all(|f| matches!(answers.get(f), Some(Answer::NoSuchFile)))
+}
+
 pub fn summary_asks(look: &Look) -> Option<Vec<String>> {
     match look {
         Look::Command { program, args } if program == wickd::PATH && args.first().is_some_and(|a| a == "blocklist-summary") => {
@@ -212,6 +248,9 @@ pub const WAY: WayAbout = WayAbout {
         Allow::File { path: RECIPE_FILE },
         resolvectl::READ_QUERY,
         Allow::Program { program: "stat", args: &["--format=%Y", "/var/lib/wick-blocklist/*.download"] },
+        Allow::Program { program: "stat", args: &["--format=%Y", build::DOWNLOADS] },
+        Allow::File { path: HOSTS_FILE },
+        Allow::File { path: HOSTS6_FILE },
         date::READ_UTC_NOW,
         dnsmasq_log::READ_TODAY,
         nft::READ_RULESET,
@@ -374,6 +413,9 @@ pub struct Facts {
     /// Every network the router is on: the inside networks, and the
     /// uplink's own (where the modem is), so no list comes from there.
     pub near_networks: Vec<Cidr>,
+    /// The summary could not be asked because wickd is not on the machine
+    /// (never installed): look whether anything of the blocklist is.
+    pub wickd_not_there: bool,
 }
 
 impl Way<Blocklist> for DnsmasqHosts {
@@ -384,12 +426,15 @@ impl Way<Blocklist> for DnsmasqHosts {
         WAY
     }
 
-    fn looks(&self, settings: &Settings, own: &Own, seen: &Seen, _facts: &Facts) -> Vec<Look> {
+    fn looks(&self, settings: &Settings, own: &Own, seen: &Seen, facts: &Facts) -> Vec<Look> {
         let mut looks = dnsmasq::shared_home_looks(own.profile());
         looks.extend([summary_look(settings), Look::file(RESOLVED_FILE), Look::file(RECIPE_FILE), networks::other_networks_look()]);
         looks.extend(nft::table_looks(&EXEMPT_TABLE));
         looks.extend(settings.own_lists.iter().map(|l| resolvectl::query(l.host())));
         looks.push(date::utc_now());
+        if facts.wickd_not_there {
+            looks.extend(fresh_looks());
+        }
         // Round two: when each download that is there was made, and, while
         // counting, today's lines.
         looks.extend(CATALOGUE.iter().filter(|l| seen.fetched(l.id).is_some()).map(|l| stat::modified(l.download)));
@@ -418,8 +463,14 @@ impl Way<Blocklist> for DnsmasqHosts {
             }
         }
         seen.files_read = true;
-        match answers.get(&summary_look(settings)) {
+        let summary_answer = answers.get(&summary_look(settings));
+        facts.wickd_not_there = wickd_not_there(summary_answer);
+        match summary_answer {
             Some(Answer::Text(text)) => facts.summary = build::parse_summary(text),
+            // A machine wick was never installed on: nothing downloaded,
+            // nothing built, so nothing is blocked yet (known, not guessed).
+            // (Notes show as "could not read", so none is added.)
+            _ if facts.wickd_not_there && fresh_machine(answers) => {}
             Some(Answer::Failed(why)) => {
                 seen.files_read = false;
                 seen.notes.push(format!("The blocklist's summary (wickd blocklist-summary) could not be read: {why}"));
@@ -1101,6 +1152,91 @@ mod tests {
         assert!(page.contains("not known: the blocklist's files could not be read") && !page.contains("off: no list is in use"), "{page}");
         let proposal = concept.propose(&[("block".to_string(), "ads.example.com".to_string())]);
         assert!(proposal.problems().iter().any(|p| p.says.contains("what is blocked now is not known")), "{:?}", proposal.problems());
+    }
+
+    /// What a board wick was never installed on answers (the owner's
+    /// board, observe mode): no wickd, no downloads folder, no files
+    /// dnsmasq would read. `blocked_file` instead answers the hosts file
+    /// with this.
+    fn never_installed(hosts_file: Option<Answer>) -> impl Fn(&WayAbout, &Look) -> Answer {
+        let recorded = Board::recorded();
+        move |way: &WayAbout, look: &Look| {
+            if summary_asks(look).is_some() {
+                return Answer::Failed(format!("Could not start {}: No such file or directory (os error 2).", wickd::PATH));
+            }
+            if *look == stat::modified(build::DOWNLOADS) {
+                return Answer::Failed(format!(
+                    "`stat --format=%Y {0}` failed (exit 1): stat: cannot statx '{0}': No such file or directory",
+                    build::DOWNLOADS
+                ));
+            }
+            match look {
+                Look::File { path } if path == HOSTS_FILE => hosts_file.clone().unwrap_or(Answer::NoSuchFile),
+                Look::File { path } if path == HOSTS6_FILE || path == WILDCARD_FILE || path == RECIPE_FILE => Answer::NoSuchFile,
+                _ => recorded.look(way, look),
+            }
+        }
+    }
+
+    /// The owner's bug (S19): on a fresh machine nothing is blocked yet and
+    /// choosing StevenBlack plans its fetch.
+    #[test]
+    fn a_machine_wick_was_never_installed_on_blocks_nothing_and_plans_a_list() {
+        let board = never_installed(None);
+        let mut concept = this_job();
+        concept.probe(&|_| true);
+        concept.adopt(&mut { &board });
+        concept.look(&mut { &board });
+        let page = concept.page().labels().join("\n");
+        assert!(
+            page.contains("off: no list is in use")
+                && !page.contains("the blocklist's files could not be read")
+                && !page.contains("could not read"),
+            "{page}"
+        );
+        let proposal = propose(&concept, &[("list_stevenblack", "on")]);
+        assert!(proposal.is_ready(), "{:?}", proposal.problems());
+        let fetch = &proposal.plan().steps[0].commands[0];
+        assert!(
+            fetch.shown().starts_with("curl ") && fetch.shown().contains("/var/lib/wick-blocklist/stevenblack.download"),
+            "{}",
+            fetch.shown()
+        );
+    }
+
+    /// Without wickd, a file that is there but cannot be read is still not
+    /// known: no plan.
+    #[test]
+    fn without_wickd_a_file_there_but_unreadable_still_plans_nothing() {
+        for answer in [
+            Answer::Failed("Could not read /etc/wick/dnsmasq/hosts.d/blocklist: Permission denied.".into()),
+            Answer::Text("0.0.0.0 ads.example.com\n".into()),
+        ] {
+            let board = never_installed(Some(answer));
+            let mut concept = this_job();
+            concept.probe(&|_| true);
+            concept.adopt(&mut { &board });
+            concept.look(&mut { &board });
+            let page = concept.page().labels().join("\n");
+            assert!(page.contains("not known: the blocklist's files could not be read"), "{page}");
+            let proposal = propose(&concept, &[("list_stevenblack", "on")]);
+            assert!(proposal.problems().iter().any(|p| p.says.contains("what is blocked now is not known")), "{:?}", proposal.problems());
+        }
+    }
+
+    /// Only wickd's missing program counts; any other failure of the
+    /// summary is never read as "nothing there".
+    #[test]
+    fn only_a_missing_wickd_and_a_missing_folder_read_as_fresh() {
+        let missing = Answer::Failed(format!("Could not start {}: No such file or directory (os error 2).", wickd::PATH));
+        assert!(wickd_not_there(Some(&missing)));
+        assert!(!wickd_not_there(Some(&Answer::Failed(format!("Could not start {}: Permission denied (os error 13).", wickd::PATH)))));
+        assert!(!wickd_not_there(Some(&Answer::Failed(
+            "`/usr/local/bin/wickd blocklist-summary` failed (exit 1): No such file or directory".into()
+        ))));
+        assert!(!wickd_not_there(None));
+        assert!(!stat_says_missing(Some(&Answer::Failed("`stat` failed (exit 1): stat: cannot statx 'x': Permission denied".into()))));
+        assert!(!stat_says_missing(Some(&Answer::Text("1764547200\n".into()))));
     }
 
     /// A small list in StevenBlack's shape (synthetic: the board has not
