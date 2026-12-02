@@ -48,7 +48,11 @@
 //!    full (all but `connections_kept_free` places taken), the limit is
 //!    `answer_send_crowded_seconds` instead, so a reading client does not
 //!    wait out the never-reading ones; and while answers not taken hold
-//!    more than `answers_held_most_mib`, no new page is made: 503 (RUN-12).
+//!    more than `answers_held_most_mib`, the connections whose answers
+//!    have stalled longest are cut (RUN-16) and the page is made; only
+//!    answers still being read beyond twice that limit refuse one: 503.
+//!    An answer is held as pieces that own their bytes, so a stalled one
+//!    holds what is left of it, counted (RUN-12).
 //! 7. **A body never read.** A request that sent a body the guard did not
 //!    read to its end (refused before it, or a chunked body that never
 //!    ends) has its connection shut `disconnect_timeout_seconds` after its
@@ -348,9 +352,11 @@ impl Steady {
 
     /// Connections closed because an answer was not taken in time.
     /// Nearly full: all but `connections_kept_free` of `most_connections`
-    /// are open, so an answer not taken gets the shorter limit (RUN-12).
+    /// are open (RUN-12), or untaken answers hold more than
+    /// `answers_held_most_mib` (RUN-16), so an answer not taken gets the
+    /// shorter limit.
     pub fn is_crowded(&self) -> bool {
-        self.open.load(Ordering::Relaxed) >= self.crowded_at
+        self.open.load(Ordering::Relaxed) >= self.crowded_at || self.held_bytes() > self.held_most
     }
 
     /// Bytes of answers ready and not yet handed to their connections.
@@ -434,6 +440,10 @@ impl Steady {
             Reading::Count(self.not_taken()),
         ));
         metrics.push(Metric::new("panics_caught", "Bugs caught without stopping wickd", "panics caught (unwound)", Reading::Count(panics)));
+        let held = u64::try_from(self.held_bytes()).unwrap_or(u64::MAX);
+        metrics.push(Metric::new("answers_held", "Answers ready and not yet taken", "unsent response bytes", Reading::Bytes(held)));
+        let open = u64::try_from(self.open.load(Ordering::Relaxed)).unwrap_or(u64::MAX);
+        metrics.push(Metric::new("connections_open", "Connections open now", "open connections", Reading::Count(open)));
         metrics
     }
 }
@@ -623,7 +633,11 @@ pub async fn steady(
     let sends_a_body = sends_a_body(req.headers());
     // Answers not taken hold too much: make no new page until they are
     // taken or cut (RUN-12). Static files are small and refusals need them.
-    let too_busy = (kind != Kind::Files && steady.held_bytes() > steady.held_most).then_some(Refused::TooBusy);
+    // Untaken answers hold too much: the stalled ones are cut first (RUN-16);
+    // only what reading clients hold beyond twice the limit refuses a page.
+    let freed = if kind == Kind::Files { 0 } else { cut_the_stalled(&steady) };
+    let still = steady.held_bytes().saturating_sub(freed);
+    let too_busy = (kind != Kind::Files && still > steady.held_most.saturating_mul(2)).then_some(Refused::TooBusy);
     let answer = match steady.head_problem(&req).or(too_busy) {
         // Refused before anything else ran: an ordinary answer.
         Some(refused) => Ok(req.into_response(refused.answer_to(asker)).map_into_right_body()),
@@ -725,6 +739,57 @@ pub struct Connection {
     watched: Cell<bool>,
     /// The watch, waiting for an answer to be handed over.
     idle_watch: RefCell<Option<Waker>>,
+    /// Bytes of the answer in hand not yet handed over (RUN-16).
+    holding: Cell<usize>,
+    /// When a piece of the answer in hand last went (or it was ready).
+    moved: Cell<Option<Instant>>,
+    /// Listed among this worker's connections with an answer in hand.
+    listed: Cell<bool>,
+}
+
+thread_local! {
+    /// This worker's connections that have had an answer in hand: where
+    /// the stalled ones are found when untaken answers hold too much
+    /// (RUN-16). A connection is a worker's own, so the list is too.
+    static IN_HAND: RefCell<Vec<Weak<Connection>>> = const { RefCell::new(Vec::new()) };
+}
+
+/// How long an answer must have stalled (no piece taken) before it may be
+/// cut for holding too much: a client reading at any pace takes a piece
+/// sooner than this (RUN-16).
+const STALLED_AT_LEAST: Duration = Duration::from_millis(250);
+
+/// While untaken answers hold more than `held_most`, cut this worker's
+/// connections whose answers have stalled longest, until what they hold is
+/// let go: a never-reading crowd loses its answers instead of every other
+/// client being refused (RUN-16). The bytes the cuts let go, counted now;
+/// the web server drops them as it sees each connection end.
+fn cut_the_stalled(steady: &Steady) -> usize {
+    let over = steady.held_bytes().saturating_sub(steady.held_most);
+    if over == 0 {
+        return 0;
+    }
+    let now = Instant::now();
+    let mut stalled: Vec<(Instant, Rc<Connection>)> = IN_HAND.with(|list| {
+        let mut list = list.borrow_mut();
+        list.retain(|c| c.strong_count() > 0);
+        list.iter()
+            .filter_map(Weak::upgrade)
+            .filter(|c| c.due.get().is_some() && c.holding.get() > 0)
+            .filter_map(|c| c.moved.get().filter(|moved| now.saturating_duration_since(*moved) >= STALLED_AT_LEAST).map(|moved| (moved, c)))
+            .collect()
+    });
+    stalled.sort_by_key(|(moved, _)| *moved);
+    let mut freed = 0;
+    for (_, connection) in stalled {
+        if freed >= over {
+            break;
+        }
+        freed += connection.holding.replace(0);
+        connection.due.set(None);
+        connection.close();
+    }
+    freed
 }
 
 /// Called by the web server for every new connection (`main.rs`), after
@@ -748,6 +813,9 @@ pub fn on_connect(io: &dyn Any, extensions: &mut Extensions, steady: &Arc<Steady
             answer: Cell::new(0),
             watched: Cell::new(false),
             idle_watch: RefCell::new(None),
+            holding: Cell::new(0),
+            moved: Cell::new(None),
+            listed: Cell::new(false),
         }));
     }
 }
@@ -758,7 +826,11 @@ impl Connection {
         let answer = self.answer.get().wrapping_add(1);
         self.answer.set(answer);
         self.ready.set(Some(Instant::now()));
+        self.moved.set(Some(Instant::now()));
         self.due.set(Some(due));
+        if !self.listed.replace(true) {
+            IN_HAND.with(|list| list.borrow_mut().push(Rc::downgrade(self)));
+        }
         if !self.watched.replace(true) {
             actix_web::rt::spawn(watch(Rc::downgrade(self)));
         } else if let Some(waker) = self.idle_watch.borrow_mut().take() {
@@ -771,6 +843,7 @@ impl Connection {
     fn answer_done(&self, answer: u64) {
         if self.answer.get() == answer {
             self.due.set(None);
+            self.holding.set(0);
         }
     }
 
@@ -846,8 +919,11 @@ async fn watch(connection: Weak<Connection>) {
 /// holds one answer at most.
 pub struct Sent<B> {
     body: B,
-    /// The rest of the newest chunk, not yet handed over.
-    rest: web::Bytes,
+    /// The rest of the newest chunk, not yet handed over, as pieces that
+    /// each own their bytes: a piece handed over lets its bytes go, so an
+    /// answer stalled half-way holds only what is left (RUN-12; a slice
+    /// of one large chunk would keep the whole chunk until the end).
+    rest: std::collections::VecDeque<web::Bytes>,
     connection: Option<(Rc<Connection>, u64)>,
     /// Shut the connection this long after the answer was handed over: its
     /// request's body was not read (BB-13).
@@ -863,7 +939,7 @@ impl<B> Sent<B> {
             let answer = c.answer_ready(Instant::now() + limit);
             (c, answer)
         });
-        Sent { body, rest: web::Bytes::new(), connection, end_after: None, held: None }
+        Sent { body, rest: std::collections::VecDeque::new(), connection, end_after: None, held: None }
     }
 
     /// Count this answer's bytes in `held` until they are handed over.
@@ -875,6 +951,9 @@ impl<B> Sent<B> {
             let size = usize::try_from(size).unwrap_or(usize::MAX);
             held.fetch_add(size, Ordering::Relaxed);
             self.held = Some((Arc::clone(held), size));
+            if let Some((connection, _)) = &self.connection {
+                connection.holding.set(size);
+            }
         }
         self
     }
@@ -885,6 +964,10 @@ impl<B> Sent<B> {
             let gone = bytes.min(*left);
             *left -= gone;
             held.fetch_sub(gone, Ordering::Relaxed);
+            if let Some((connection, _)) = &self.connection {
+                connection.holding.set(connection.holding.get().saturating_sub(gone));
+                connection.moved.set(Some(Instant::now()));
+            }
         }
     }
 
@@ -921,7 +1004,8 @@ impl<B: MessageBody + Unpin> MessageBody for Sent<B> {
         let this = self.get_mut();
         if this.rest.is_empty() {
             match Pin::new(&mut this.body).poll_next(cx) {
-                Poll::Ready(Some(Ok(chunk))) => this.rest = chunk,
+                Poll::Ready(Some(Ok(chunk))) if chunk.len() <= PIECE => this.rest.push_back(chunk),
+                Poll::Ready(Some(Ok(chunk))) => this.rest.extend(chunk.chunks(PIECE).map(web::Bytes::copy_from_slice)),
                 Poll::Ready(None) => {
                     this.taken();
                     return Poll::Ready(None);
@@ -929,7 +1013,7 @@ impl<B: MessageBody + Unpin> MessageBody for Sent<B> {
                 other => return other,
             }
         }
-        let piece = this.rest.split_to(this.rest.len().min(PIECE));
+        let piece = this.rest.pop_front().unwrap_or_default();
         this.handed(piece.len());
         Poll::Ready(Some(Ok(piece)))
     }
@@ -1379,7 +1463,9 @@ pub mod tests {
         assert!(matches!(find("answer_p50_pages"), Some(Reading::Unknown(_))), "no answers yet is not a zero");
         assert_eq!(find("answers"), Some(Reading::Count(1)));
         assert_eq!(find("connections_closed_at_once"), Some(Reading::Count(1)));
-        assert_eq!(metrics.len(), KINDS.len() * 3 + 3 + 7);
+        assert_eq!(metrics.len(), KINDS.len() * 3 + 3 + 9);
+        assert_eq!(find("answers_held"), Some(Reading::Bytes(0)));
+        assert_eq!(find("connections_open"), Some(Reading::Count(0)));
         assert!(metrics.iter().all(|m| !m.plain.is_empty() && !m.term.is_empty()));
     }
 

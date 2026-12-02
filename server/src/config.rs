@@ -339,7 +339,7 @@ pub const ANSWER_SEND_CROWDED: Parameter = Parameter {
 pub const ANSWERS_HELD_MOST: Parameter = Parameter {
     key: "answers_held_most_mib",
     label: "Most answers waiting to be taken",
-    help: "While answers that their clients have not taken yet hold more than this, a new request for a page, the API or MCP is answered 503 (try again in a moment) before its page is made, so clients that never read cannot fill wickd's memory.",
+    help: "While answers that their clients have not taken yet hold more than this, the connections whose answers have stalled longest are closed, and an answer not taken is cut at Longest time to send one answer when nearly full, so clients that never read cannot fill wickd's memory or keep others waiting. Only while answers still being read hold more than twice this is a new page, the API or MCP answered 503 (try again in a moment).",
     unit: "MiB",
     default: 16,
     min: 4,

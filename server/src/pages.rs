@@ -261,7 +261,11 @@ async fn render_asked(wick: &web::Data<Wick>, asked: Asked, title: &str, here: H
             if let Some(plan) = drawn.told_undo {
                 response.append_header((header::SET_COOKIE, set_cookie(UNDO_SEEN_COOKIE, &html::query_value(&plan), "/")));
             }
-            response.body(drawn.html)
+            // The page's text was grown piece by piece; what an answer holds
+            // until it is taken is its length, not its growth room (RUN-12).
+            let mut html = drawn.html;
+            html.shrink_to_fit();
+            response.body(html)
         }
         None => HttpResponse::InternalServerError().body("No layout is available."),
     }
