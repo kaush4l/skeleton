@@ -78,8 +78,9 @@ use crate::firewall::{
     self, nft_list, nft_names, Label, NEVER_FROM_THE_INTERNET_V6, NOT_INTERNET_V4, PINHOLE_MARK, ROAD_MARK_MASK, UNIQUE_LOCAL_V6,
 };
 use crate::net::{Cidr, IfName};
+use crate::programs::fetch_pin::{self, Near, Refused};
 use crate::programs::nft::{self, NewChain, OwnTable, TableState};
-use crate::programs::{date, ip, nmcli, ss, stat};
+use crate::programs::{date, ip, nmcli, resolvectl, ss, stat};
 
 pub const TABLE: OwnTable = OwnTable {
     name: crate::firewall::GUARD_TABLE,
@@ -259,14 +260,15 @@ pub const WAY: WayAbout = WayAbout {
         Allow::File { path: DOWNLOAD },
         Allow::Program { program: "stat", args: &["--format=%Y", DOWNLOAD] },
         date::READ_UTC_NOW,
+        resolvectl::READ_QUERY,
     ],
     changes: &[
         Change::low(
             Allow::Program {
                 program: "curl",
                 args: &[
-                    FETCH[0], FETCH[1], FETCH[2], FETCH[3], FETCH[4], FETCH[5], FETCH[6], "--create-dirs", "--max-filesize", "?", "--max-time",
-                    "?", "--output", DOWNLOAD, "?",
+                    FETCH[0], FETCH[1], FETCH[2], FETCH[3], FETCH[4], FETCH[5], FETCH[6], "--resolve", "?", "--create-dirs", "--max-filesize", "?",
+                    "--max-time", "?", "--output", DOWNLOAD, "?",
                 ],
             },
             "downloads an address list you named into a file nothing reads until the next plan has checked it",
@@ -361,6 +363,7 @@ impl Way<Gatekeeper> for Nftables {
         looks.push(date::utc_now());
         let feeds = settings.all_feeds();
         looks.extend(feeds.iter().map(|f| Look::file(&f.download())));
+        looks.extend(list_sites(settings).iter().map(|host| resolvectl::query(host)));
         // Round two: when each download that is there was made.
         looks.extend(feeds.iter().filter(|f| seen.feed(&f.name) != FeedSeen::Missing).map(|f| stat::modified(&f.download())));
         looks
@@ -438,6 +441,13 @@ impl Way<Gatekeeper> for Nftables {
             .iter()
             .filter_map(|f| Some((f.name.clone(), answers.text(&stat::modified(&f.download())).and_then(stat::parse_modified)?)))
             .collect();
+        for host in list_sites(settings) {
+            let found = answers.text(&resolvectl::query(&host)).map(resolvectl::parse_query).unwrap_or_default();
+            if found.is_empty() {
+                seen.notes.push(format!("{host} has no address the router could find, so no list is downloaded from it until it has one."));
+            }
+            seen.list_sites.push((host, found));
+        }
         seen.now = answers.text(&date::utc_now()).and_then(stat::seconds_since_1970);
         seen.hardening = answers.text(&hardening::read()).and_then(hardening::parse);
         seen.uplink_rp_filter = seen
@@ -470,6 +480,7 @@ impl Way<Gatekeeper> for Nftables {
         let mut problems = nft::plan_problems(&TABLE, facts);
         if new.on {
             problems.extend(unread(new, seen));
+            problems.extend(list_site_problems(new, seen));
         }
         problems
     }
@@ -482,9 +493,12 @@ impl Way<Gatekeeper> for Nftables {
             return nft::plan_unload(&TABLE, facts, "Remove the gatekeeper's table and its file", OFF_NOTICE);
         }
         let feeds = new.all_feeds();
-        let fetch: Vec<&rules::Feed> = feeds.iter().filter(|f| new.fetch_lists || seen.feed(&f.name) == FeedSeen::Missing).collect();
-        if !fetch.is_empty() {
-            return Plan::new(fetch.into_iter().map(|f| download(new, f)).collect());
+        // Only from the address checked at the last look (K-108, A200): a
+        // list named just now is looked up first, so its download waits.
+        let wanted: Vec<&rules::Feed> = feeds.iter().filter(|f| new.fetch_lists || seen.feed(&f.name) == FeedSeen::Missing).collect();
+        if !wanted.is_empty() {
+            let pinned = wanted.into_iter().filter_map(|f| Some((f, list_pin(seen, f).ok()?)));
+            return Plan::new(pinned.map(|(f, pin)| download(new, f, pin)).collect());
         }
         let text = nft::table_text(&TABLE, "Gatekeeper", &body(new, seen));
         let notice = "New knocks are judged by the new rules at once; conversations already going on keep going. If this shuts you out, do nothing: without Keep, the old rules come back by themselves after the keep window.";
@@ -639,19 +653,67 @@ fn feed_seen(answer: Option<&Answer>) -> FeedSeen {
 
 /// The step that downloads one list into its file. Low impact: nothing
 /// reads that file until the next plan has checked it; undo removes it.
-fn download(s: &Settings, feed: &rules::Feed) -> wick_core::Step {
+fn download(s: &Settings, feed: &rules::Feed, pin: String) -> wick_core::Step {
     let bytes = (s.tuning.get(&LIST_KIB) * 1024).to_string();
     let seconds = s.tuning.get(&LIST_SECONDS).to_string();
     let path = feed.download();
     let mut args: Vec<String> = FETCH.iter().map(|w| w.to_string()).collect();
     args.extend(
-        ["--create-dirs", "--max-filesize", &bytes, "--max-time", &seconds, "--output", &path, feed.url.to_string().as_str()]
-            .map(String::from),
+        [
+            "--resolve",
+            &pin,
+            "--create-dirs",
+            "--max-filesize",
+            &bytes,
+            "--max-time",
+            &seconds,
+            "--output",
+            &path,
+            feed.url.to_string().as_str(),
+        ]
+        .map(String::from),
     );
     wick_core::Step::new(format!("Download the address list {} (it is used with the next Apply)", feed.name))
         .run(wick_core::Command::program_with("curl", args))
         .undo(wick_core::Command::remove_file(&path))
         .notice(format!("The router downloads the list from {}; that site learns the router's internet address. The rules change only with the next Apply, after every line is checked.", feed.url.host()))
+}
+
+/// Each downloaded list's site, once.
+fn list_sites(s: &Settings) -> Vec<String> {
+    let mut hosts: Vec<String> = s.all_feeds().iter().map(|f| f.url.host().to_string()).collect();
+    hosts.sort();
+    hosts.dedup();
+    hosts
+}
+
+/// curl's `--resolve` pin for a list's download: the address its site's
+/// name had at the last look, once every answer was checked against the
+/// places near the router ([`fetch_pin::Near`], A200).
+fn list_pin(seen: &Seen, feed: &rules::Feed) -> Result<String, Refused> {
+    let host = feed.url.host();
+    let answers = seen.list_sites.iter().find(|(h, _)| h == host).map(|(_, a)| a.as_slice()).unwrap_or_default();
+    let (router, networks) = (fetch_pin::addresses_of(&seen.interfaces), fetch_pin::networks_of(&seen.interfaces));
+    Near { router: &router, networks: &networks, public: &[] }.pin(host, fetch_pin::HTTPS_PORT, answers, |_| true)
+}
+
+/// A list whose site points near the router is refused (K-108): the
+/// router would fetch it from itself or a device at home. So is a site
+/// not written in small letters: the pin names it as written.
+fn list_site_problems(s: &Settings, seen: &Seen) -> Vec<Problem> {
+    let mut problems = Vec::new();
+    for feed in s.all_feeds() {
+        let host = feed.url.host();
+        let says = if host != host.to_ascii_lowercase() {
+            format!("Write the site of the list {} in small letters ({host}): the router checks and pins the name as written.", feed.name)
+        } else if let Err(Refused::Near { address, why }) = list_pin(seen, &feed) {
+            format!("{host} points at {address} ({why}): address lists are downloaded from the internet only, never from the router or a device at home.")
+        } else {
+            continue;
+        };
+        problems.push(if s.feeds.contains(&feed) { Problem::about("feeds", says) } else { Problem::general(says) });
+    }
+    problems
 }
 
 /// What could not be read that the table is built from: then nothing is
@@ -2323,6 +2385,7 @@ mod tests {
             Some(text) => Board::recorded().file("/var/lib/wick-gatekeeper/cn.download", text),
             None => Board::recorded(),
         };
+        let board = resolves(board, "example.org", "192.0.2.10");
         let mut concept = board.adopted(this_job());
         let typed = [("on", "on"), ("feeds", "cn https://example.org/zones/cn.zone"), ("blocked_lists", "cn")];
         let typed: Vec<(String, String)> = typed.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
@@ -2341,7 +2404,7 @@ mod tests {
         assert_eq!(steps.len(), 1, "only the download");
         assert_eq!(
             steps[0].commands[0].shown(),
-            "curl --disable --proto =https --tlsv1.2 --fail --silent --show-error --create-dirs --max-filesize 1048576 --max-time 15 --output /var/lib/wick-gatekeeper/cn.download https://example.org/zones/cn.zone"
+            "curl --disable --proto =https --tlsv1.2 --fail --silent --show-error --resolve example.org:443:192.0.2.10 --create-dirs --max-filesize 1048576 --max-time 15 --output /var/lib/wick-gatekeeper/cn.download https://example.org/zones/cn.zone"
         );
         assert_eq!(steps[0].undo[0].shown(), "remove /var/lib/wick-gatekeeper/cn.download");
         assert_eq!(fetch.impact(), Impact::Low, "nothing reads the download yet");
@@ -2353,6 +2416,42 @@ mod tests {
         let again = propose(&with_download(Some("<html>blocked</html>\n")), &[("fetch_lists", "on")]);
         assert!(again.is_ready(), "a refused list can always be downloaded again: {:?}", again.problems());
         assert!(again.plan().steps[0].commands[0].shown().starts_with("curl "));
+    }
+
+    /// resolvectl's answer for a name (synthetic), as the board prints it.
+    fn resolves(board: Board, name: &str, address: &str) -> Board {
+        board.answer(crate::programs::resolvectl::query(name), format!("{name}: {address}                      -- link: wlx020000000a90\n"))
+    }
+
+    /// K-108 (A200): a downloaded list is fetched only after its site's
+    /// name was looked up, from an address on the internet, pinned with
+    /// `--resolve`; a name that points near the router is refused at the
+    /// field, and a name with no answer is said on the page.
+    #[test]
+    fn a_downloaded_list_is_fetched_only_from_an_address_on_the_internet_pinned_there() {
+        let board = resolves(resolves(Board::recorded(), "example.org", "192.0.2.10"), "127.0.0.1.nip.io", "127.0.0.1");
+        let listed = |line: &str| {
+            let mut concept = board.adopted(this_job());
+            let first = propose(&concept, &[("on", "on"), ("feeds", line), ("blocked_lists", "cn")]);
+            let shown: Vec<String> = first.plan().steps.iter().flat_map(|s| s.commands.iter().map(Command::shown)).collect();
+            assert!(!shown.iter().any(|c| c.starts_with("curl ")), "looked up before anything is fetched: {shown:?}");
+            assert!(concept.load(first.settings()).is_ok(), "{:?}", first.problems());
+            board.look_again(&mut concept);
+            concept
+        };
+        let fetch = propose(&listed("cn https://example.org/zones/cn.zone"), &[]);
+        let curl = fetch.plan().steps.first().map(|s| s.commands[0].shown()).unwrap_or_default();
+        assert!(curl.contains(" --resolve example.org:443:192.0.2.10 "), "{curl} {:?}", fetch.problems());
+        let near = propose(&listed("cn https://127.0.0.1.nip.io/cn.zone"), &[]);
+        let at_field = near
+            .problems()
+            .iter()
+            .any(|p| p.setting.as_deref() == Some("feeds") && p.says.contains("127.0.0.1.nip.io points at 127.0.0.1"));
+        assert!(at_field && !near.is_ready(), "{:?}", near.problems());
+        let silent = listed("cn https://silent.example.net/cn.zone");
+        assert!(silent.page().labels().join("\n").contains("silent.example.net has no address the router could find"));
+        let shown: Vec<String> = propose(&silent, &[]).plan().steps.iter().flat_map(|s| s.commands.iter().map(Command::shown)).collect();
+        assert!(!shown.iter().any(|c| c.starts_with("curl ")), "{shown:?}");
     }
 
     #[test]
@@ -2533,6 +2632,7 @@ mod tests {
         if let Some(text) = download {
             board = board.file(DOWNLOAD, text);
         }
+        let board = resolves(board, "www.spamhaus.org", "192.0.2.11");
         let mut concept = board.adopted(this_job());
         let first = propose(&concept, &[("on", "on"), ("known_spamhaus_drop", "on")]);
         let loaded = concept.load(first.settings());
@@ -2549,7 +2649,7 @@ mod tests {
         assert!(fetch.is_ready(), "{:?}", fetch.problems());
         assert_eq!(
             fetch.plan().steps[0].commands[0].shown(),
-            "curl --disable --proto =https --tlsv1.2 --fail --silent --show-error --create-dirs --max-filesize 1048576 --max-time 15 --output /var/lib/wick-gatekeeper/spamhaus-drop.download https://www.spamhaus.org/drop/drop.txt"
+            "curl --disable --proto =https --tlsv1.2 --fail --silent --show-error --resolve www.spamhaus.org:443:192.0.2.11 --create-dirs --max-filesize 1048576 --max-time 15 --output /var/lib/wick-gatekeeper/spamhaus-drop.download https://www.spamhaus.org/drop/drop.txt"
         );
         assert_eq!(fetch.impact(), Impact::Low, "nothing reads the download yet");
         let used = propose(&with_spamhaus(Some(SPAMHAUS), Some(1_796_080_000)), &[]);
