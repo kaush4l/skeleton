@@ -229,8 +229,10 @@ impl Table {
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 pub struct Counted {
     pub table: &'static Table,
-    /// Rows held now.
-    pub rows: usize,
+    /// Rows held now; None when the part cannot say without reading what
+    /// it would not read for a count (a file's lines, the machine's
+    /// answer). Drawn as [`NOT_COUNTED`], never as 0.
+    pub rows: Option<usize>,
     /// Bytes held now.
     pub bytes: usize,
     /// Bytes when every cap is full, when the part can say.
@@ -245,9 +247,18 @@ pub struct Counted {
 impl Counted {
     /// A count with nothing more to say than rows and bytes.
     pub fn new(table: &'static Table, rows: usize, bytes: usize) -> Counted {
-        Counted { table, rows, bytes, fullest: None, age: None, cap_in_use: None }
+        Counted { table, rows: Some(rows), bytes, fullest: None, age: None, cap_in_use: None }
+    }
+
+    /// A count whose rows are not known: only its bytes.
+    pub fn rows_not_known(table: &'static Table, bytes: usize) -> Counted {
+        Counted { rows: None, ..Counted::new(table, 0, bytes) }
     }
 }
+
+/// How a row count that is not known is drawn: a dash, then the word a
+/// screen reader says (and a reader sees) in place of a number.
+pub const NOT_COUNTED: &str = "- (not counted)";
 
 /// One row a part copied out of its table: values keyed by column. Only a
 /// key the table declares is ever drawn.
@@ -358,7 +369,10 @@ fn list_row<M>(counted: &Counted, open: &dyn Fn(&'static Table) -> M) -> Vec<Nod
     vec![
         Node::column(vec![Node::link(table.plain, open(table)), Node::muted(table.expert)]),
         Node::body(table.row),
-        Node::body(counted.rows.to_string()),
+        match counted.rows {
+            Some(n) => Node::body(n.to_string()),
+            None => Node::muted(NOT_COUNTED),
+        },
         Node::body(bytes(counted.bytes)),
         Node::body(cap(counted)),
         Node::body(steps(table)),
@@ -395,25 +409,37 @@ pub fn table<M>(counted: &Counted, rows: &[Row], viewer: Viewer, most: usize) ->
 
 /// The rows, cut at `most`, with each value drawn only as its column allows.
 fn rows_card<M>(counted: &Counted, rows: &[Row], viewer: Viewer, most: usize, columns: &[&Column]) -> Node<M> {
-    let total = counted.rows.max(rows.len());
+    let total = counted.rows.map(|n| n.max(rows.len()));
     let mut card = vec![Node::heading("Rows")];
     if !viewer.gets_rows(counted.table) {
         card.push(Node::body(format!(
-            "{total} rows. A row here says something about a person or a device, so an agent is told only how many there are."
+            "{}. A row here says something about a person or a device, so an agent is told only how many there are.",
+            total.map_or_else(|| format!("Rows: {NOT_COUNTED}"), |n| format!("{n} rows"))
         )));
         return Node::card(card);
     }
-    if total == 0 {
-        card.push(Node::body("No rows now."));
-        return Node::card(card);
+    match (total, rows.is_empty()) {
+        (Some(0), _) => {
+            card.push(Node::body("No rows now."));
+            return Node::card(card);
+        }
+        (None, true) => {
+            card.push(Node::body(format!("Rows: {NOT_COUNTED}; none were read for this page.")));
+            return Node::card(card);
+        }
+        _ => {}
     }
     let drawn: Vec<Vec<Node<M>>> =
         rows.iter().take(most).map(|row| columns.iter().map(|column| Node::body(cell(row, column))).collect()).collect();
     let names = columns.iter().map(|c| ColumnName::new(c.plain, c.expert)).collect();
     let shown = drawn.len();
     card.push(Node::Table { columns: names, rows: drawn });
-    if shown < total {
-        card.push(Node::muted(format!("Showing the first {shown} of {total} rows.")));
+    match total {
+        Some(total) if shown < total => card.push(Node::muted(format!("Showing the first {shown} of {total} rows."))),
+        None if shown < rows.len() => {
+            card.push(Node::muted(format!("Showing the first {shown} rows read; how many there are is not counted.")))
+        }
+        _ => {}
     }
     Node::card(card)
 }
@@ -651,5 +677,32 @@ mod tests {
         assert_eq!(cap(&Counted::new(&NEIGHBOURS, 0, 0)), "the machine's own");
         assert_eq!(steps(&TOKENS), "written at A request (Guard::add_token); read at Look (see)");
         assert_eq!(steps(&LINES), "none named");
+    }
+    /// A row count that is not known is said as not known, on the list and
+    /// on the table's page, for every viewer; never as 0.
+    #[test]
+    fn a_row_count_not_known_is_said_so_and_never_drawn_as_zero() {
+        let unknown = Counted::rows_not_known(&LINES, 640);
+        let list = super::list::<()>(&[unknown], &|_| ());
+        let row = match &list {
+            Node::Column { children, .. } => children.iter().find_map(|c| match c {
+                Node::Card { children } => children.iter().find_map(|n| match n {
+                    Node::Table { rows, .. } => rows.first().cloned(),
+                    _ => None,
+                }),
+                _ => None,
+            }),
+            _ => None,
+        };
+        let rows_cell = row.and_then(|r| r.get(2).cloned()).map(|cell| cell.labels().join(""));
+        assert_eq!(rows_cell.as_deref(), Some(NOT_COUNTED), "the list's Rows cell");
+        for viewer in Viewer::ALL {
+            let page = super::table::<()>(&unknown, &[], viewer, 200);
+            let said = page.labels().join("\n");
+            assert!(said.contains(NOT_COUNTED), "{viewer:?}: {said}");
+            assert!(!said.contains("No rows now") && !said.contains("0 rows"), "{viewer:?} drew a 0: {said}");
+        }
+        let read = super::table::<()>(&unknown, &[Row::new().cell("name", "one")], Viewer::Page, 200);
+        assert!(read.labels().contains(&"one"), "rows read are drawn even when the total is not known");
     }
 }

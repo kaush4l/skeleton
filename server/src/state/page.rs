@@ -34,7 +34,7 @@ pub const SOURCE: &str = file!();
 const ABOUT: &str = "Everything wick keeps or reads to do its work, as tables: what wickd keeps in its memory, what wick keeps on disk, and what the machine holds that wick reads or changes. Each table says what one row is, the number that bounds it (its cap) and the steps of a change that write and read it (look, choose, check, plan, apply, keep). Open a table for what each column means, who reads and changes it, and its rows.";
 
 /// What the list costs, said on it.
-const COST: &str = "This list asks the machine nothing and copies no row: memory tables are counted by the parts that hold them, disk tables from their files' sizes, machine tables from what the machine said lately (their rows are counted on their own page). A personal column is shown to you, the owner, only; a secret one to nobody.";
+const COST: &str = "This list asks the machine nothing and copies no row: memory tables are counted by the parts that hold them, disk tables from their files' sizes, machine tables from what the machine said lately, while it is fresh (else their rows are not counted: open the table to read them). A personal column is shown to you, the owner, only; a secret one to nobody.";
 
 pub fn routes(config: &mut web::ServiceConfig) {
     config.route("/state", web::get().to(list_page)).route("/state/{table}", web::get().to(table_page));
@@ -68,9 +68,8 @@ async fn not_shown(wick: &web::Data<Wick>, req: &HttpRequest) -> HttpResponse {
 pub fn counts(wick: &Wick) -> Vec<Counted> {
     let mut counts: Vec<Counted> = memory(wick, 0).into_iter().map(|(c, _)| c).collect();
     counts.extend(disk::disk(wick, &|_| 0).into_iter().map(|(c, _)| c));
-    let now = wick.now();
-    let (said, _) = wick.life().said_for_a_page(now);
-    counts.extend(machine::counts(&said, now));
+    let (said, asking) = wick.life().said_for_a_page(wick.now());
+    counts.extend(machine::counts(&said, asking));
     counts
 }
 
