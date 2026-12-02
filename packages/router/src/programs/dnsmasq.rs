@@ -250,6 +250,22 @@ pub fn pool_unit(bridge: &str) -> String {
     format!("wick-dnsmasq@{bridge}.service")
 }
 
+/// The address pool's own dnsmasq configuration for one bridge.
+pub const READ_POOL_CONF: Allow = Allow::File { path: "/etc/wick-dnsmasq/*.conf" };
+
+/// The look at the pool's configuration on `bridge`.
+pub fn pool_conf(bridge: &str) -> Look {
+    Look::file(&format!("/etc/wick-dnsmasq/{bridge}.conf"))
+}
+
+/// Does this configuration lend addresses only (`port=0`: no names), as
+/// the pool writes it while NetworkManager's dnsmasq answers names on the
+/// bridge? Once the bridge leaves shared mode, nobody answers names there
+/// until the pool is planned again (round-5 UI-31).
+pub fn lends_only(conf: &str) -> bool {
+    conf.lines().any(|line| line.trim() == "port=0")
+}
+
 /// Is the address pool's own dnsmasq running on this bridge?
 pub fn pool_unit_state(bridge: &str) -> Look {
     systemctl::active_state(&pool_unit(bridge))
@@ -362,6 +378,24 @@ impl SharedHome {
             commands.push(restart_pool_unit(bridge));
         }
         commands
+    }
+
+    /// Out of shared mode with the address pool's own dnsmasq running on
+    /// the bridge: that dnsmasq answers names there, and reads wick's names
+    /// folder (`hostsdir=`) once the pool is planned after the move
+    /// (round-5 UI-35).
+    pub fn answered_by_pool(&self) -> bool {
+        !self.shared && self.pool_runs
+    }
+
+    /// [`SharedHome::problem`] for a job whose names file wick's folder
+    /// holds, which the pool's own dnsmasq reads as well: no problem when
+    /// that dnsmasq answers the bridge.
+    pub fn problem_for_names_files(&self) -> Option<String> {
+        if self.answered_by_pool() && is_interface_name(&self.profile) {
+            return None;
+        }
+        self.problem()
     }
 
     /// Why a plan that needs the shared dnsmasq cannot be made, if it cannot.

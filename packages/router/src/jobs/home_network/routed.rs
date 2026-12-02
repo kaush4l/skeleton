@@ -50,7 +50,7 @@ use wick_core::{Allow, Answer, Answers, Change, Command, Look, Need, Plan, Probl
 use super::nm_bridge::{self, NmBridge, Own};
 use super::{HomeNetwork, Seen, Settings};
 use crate::networks;
-use crate::programs;
+use crate::programs::{self, dnsmasq};
 
 /// NetworkManager's IPv4 method for a plain routed bridge.
 pub const MANUAL: &str = "manual";
@@ -62,7 +62,8 @@ const FORWARDING_NOW: &str = "/proc/sys/net/ipv4/ip_forward";
 const FORWARDING_DROP_IN: &str = "/etc/sysctl.d/90-wick-home-routed.conf";
 
 /// The shared way's reads, and whether Linux forwards now.
-const READS: [Allow; nm_bridge::READS.len() + 1] = programs::join(&[nm_bridge::READS, &[Allow::File { path: FORWARDING_NOW }]]);
+const READS: [Allow; nm_bridge::READS.len() + 2] =
+    programs::join(&[nm_bridge::READS, &[Allow::File { path: FORWARDING_NOW }, dnsmasq::READ_POOL_CONF]]);
 
 /// The shared way's changes, and forwarding turned on now and at boot.
 const CHANGES: [Change; nm_bridge::CHANGES.len() + 2] = programs::join(&[
@@ -113,11 +114,16 @@ impl Way<HomeNetwork> for Routed {
     fn looks(&self, settings: &Settings, own: &Own, seen: &Seen, facts: &Facts) -> Vec<Look> {
         let mut looks = NmBridge.looks(settings, own, seen, &facts.bridge);
         looks.push(Look::file(FORWARDING_NOW));
+        looks.extend(seen.bridge.as_deref().map(dnsmasq::pool_conf));
         looks
     }
 
     fn see(&self, settings: &Settings, own: &Own, answers: &Answers) -> (Seen, Facts) {
-        let (seen, bridge) = NmBridge.see(settings, own, answers);
+        let (mut seen, bridge) = NmBridge.see(settings, own, answers);
+        if seen.own_pool_runs == Some(true) {
+            let conf = seen.bridge.as_deref().map(dnsmasq::pool_conf);
+            seen.pool_lends_only = conf.and_then(|look| answers.text(&look).map(dnsmasq::lends_only));
+        }
         let forwarding = match answers.get(&Look::file(FORWARDING_NOW)) {
             Some(Answer::Text(text)) => Some(text.trim() == "1"),
             _ => None,

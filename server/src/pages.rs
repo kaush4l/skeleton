@@ -534,6 +534,13 @@ fn waiting_lines(life: &Lifecycle, now: Duration) -> Vec<String> {
     for waiting in life.waiting_for_owner() {
         lines.push(format!("{} asks to change {}; read its plan from the banner under the title.", asker(waiting.by), title(&waiting.job)));
     }
+    // A step a kept change left to the owner (K-71), until it is taken:
+    // the routed home network's "plan the address pool once more" (UI-31).
+    for job in registry::all_ids() {
+        if let Some(next) = life.concept(job).and_then(wick_router::concept::Concept::next_step) {
+            lines.push(format!("{}: {next}", title(job)));
+        }
+    }
     lines
 }
 

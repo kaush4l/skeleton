@@ -171,7 +171,9 @@ shared mode" shows each step's state, read from the machine.
    table other than NetworkManager's sharing `10.77.0.0/24`).
 4. **Address pool once more**: plan it; its dnsmasq drops `port=0` and
    answers names on the bridge, passing them to the router's own resolver.
-   Until then, names on the bridge are not answered.
+   Until then, names on the bridge are not answered: Keep says so ("one more
+   step"), and so does Status under "Waiting for you", while the pool's
+   configuration still holds `port=0`.
 
 What stops applying on the bridge once it is routed: Name lookup's own
 settings (chosen servers, DNSSEC, rebinding protection, wildcard
