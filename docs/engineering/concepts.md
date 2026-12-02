@@ -600,7 +600,7 @@ chapter says what each option does in full.
 
 | Way | Id | Trade-off | Hands over | File |
 |---|---|---|---|---|
-| NetworkManager's dnsmasq, a hosts file of blocked names | `dnsmasq-hosts` | Every device at home is covered at once and nothing extra runs; it cannot see devices that use their own encrypted DNS or fixed addresses, a change to a wildcard list restarts the home network, and lists are fetched again only when the owner, or a schedule the owner approved, asks. | no | `packages/router/src/jobs/blocklist/dnsmasq_hosts.rs` |
+| the home network's dnsmasq, a hosts file of blocked names | `dnsmasq-hosts` | Every device at home is covered at once and nothing extra runs; it cannot see devices that use their own encrypted DNS or fixed addresses, a change to a wildcard list restarts the home network, and lists are fetched again only when the owner, or a schedule the owner approved, asks. | no | `packages/router/src/jobs/blocklist/dnsmasq_hosts.rs` |
 
 | Key | Label | Kind | Default | First start (recorded board) | Level | From | What it does |
 |---|---|---|---|---|---|---|---|
