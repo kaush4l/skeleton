@@ -458,20 +458,13 @@ fn profile_file(profile: &str, uuid: Option<&str>, interface: &str, s: &Settings
 
 #[cfg(test)]
 mod tests {
+    use super::super::concept as this_job;
     use super::*;
     use crate::concept::Concept;
     use crate::machine::Machine;
-    use crate::simulated::Simulated;
-    use wick_core::{Impact, Proposal};
+    use crate::simulated::test_board::{adopted, Board};
 
-    fn adopted() -> Concept {
-        let board = Simulated::new();
-        let mut concept = super::super::concept();
-        concept.probe(&|thing| board.has(thing));
-        concept.adopt(&mut |way, look| board.look(way, look));
-        concept.look(&mut |way, look| board.look(way, look));
-        concept
-    }
+    use wick_core::{Impact, Proposal};
 
     fn propose(concept: &Concept, typed: &[(&str, &str)]) -> Proposal {
         concept.propose(&typed.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect::<Vec<_>>())
@@ -483,7 +476,7 @@ mod tests {
 
     #[test]
     fn the_boards_hotel_wifi_is_adopted_without_its_password() {
-        let concept = adopted();
+        let concept = adopted(this_job());
         assert_eq!(concept.way().map(|w| w.id), Some("wifi-client"));
         let settings = concept.settings();
         for expected in [
@@ -500,7 +493,7 @@ mod tests {
 
     #[test]
     fn the_page_shows_the_hotel_link_its_signal_and_double_nat() {
-        let text = adopted().page().labels().join("\n");
+        let text = adopted(this_job()).page().labels().join("\n");
         for expected in [
             "wlx020000000a90 (Wi-Fi)",
             "guest-a9000",
@@ -519,11 +512,12 @@ mod tests {
 
     #[test]
     fn the_internet_check_runs_only_when_turned_on_and_says_where_it_goes() {
-        let mut concept = adopted();
-        assert!(!concept.look(&mut |way, look| Simulated::new().look(way, look)).iter().any(|(l, _)| l.shown().starts_with("curl")));
+        let board = Board::recorded();
+        let mut concept = board.adopted(this_job());
+        assert!(!board.look_again(&mut concept).iter().any(|(l, _)| l.shown().starts_with("curl")));
         let text = concept.settings().replace("\"check_internet\": false", "\"check_internet\": true");
         assert!(concept.load(&text).is_ok());
-        let answers = concept.look(&mut |way, look| Simulated::new().look(way, look));
+        let answers = board.look_again(&mut concept);
         let check = answers.iter().find(|(l, _)| l.shown().starts_with("curl"));
         assert!(check.is_some_and(|(l, _)| l.shown().contains("--interface wlx020000000a90")));
         let page = concept.page().labels().join("\n");
@@ -535,12 +529,14 @@ mod tests {
 
     #[test]
     fn a_sign_in_page_is_reported_with_where_it_points() {
-        let mut concept = adopted();
+        let board = Board::recorded();
+        let mut concept = board.adopted(this_job());
         let text = concept.settings().replace("\"check_internet\": false", "\"check_internet\": true");
         assert!(concept.load(&text).is_ok());
+        // Any check address the page asks answers with the hotel's sign-in page (synthetic).
         let portal = |way: &WayAbout, look: &Look| match look {
             Look::Command { program, .. } if program == "curl" => Answer::Text("302 http://portal.hotel.example/login\n".into()),
-            _ => Simulated::new().look(way, look),
+            _ => board.look(way, look),
         };
         concept.look(&mut { portal });
         assert!(concept
@@ -553,18 +549,18 @@ mod tests {
     #[test]
     fn changing_the_adopted_profile_asks_for_its_password_once() {
         let proposal = propose(
-            &adopted(),
+            &adopted(this_job()),
             &[("addressing", "fixed"), ("address", "192.168.10.50/22"), ("gateway", "192.168.8.1"), ("name_servers", "192.168.8.1")],
         );
         assert!(says(&proposal).contains("type the Wi-Fi password once"), "{}", says(&proposal));
-        let quiet = propose(&adopted(), &[("check_internet", "on")]);
+        let quiet = propose(&adopted(this_job()), &[("check_internet", "on")]);
         assert!(quiet.is_ready() && quiet.plan().is_empty(), "turning on the check rewrites nothing and needs no password");
     }
 
     #[test]
     fn joining_writes_the_whole_profile_owner_only_and_never_shows_the_password() {
         let secret = "corr\\ect horse; battery";
-        let proposal = propose(&adopted(), &[("wifi_network", "Cafe Free"), ("wifi_password", secret)]);
+        let proposal = propose(&adopted(this_job()), &[("wifi_network", "Cafe Free"), ("wifi_password", secret)]);
         assert!(proposal.is_ready(), "{:?}", proposal.problems());
         let step = &proposal.plan().steps[0];
         let shown: Vec<String> = step.commands.iter().map(Command::shown).collect();
@@ -586,7 +582,7 @@ mod tests {
             ["nmcli connection reload", "nmcli --wait 15 connection up guest-a9000"]
         );
         assert!(step.commands[0].holds_a_secret(), "the file is written owner-only");
-        let everything = format!("{shown:?} {:?} {:?}", proposal.plan(), adopted().page().labels());
+        let everything = format!("{shown:?} {:?} {:?}", proposal.plan(), adopted(this_job()).page().labels());
         assert!(!everything.contains("battery") && !everything.contains("horse"), "the password is never shown");
         assert_eq!(proposal.impact(), Impact::High);
         assert!(step.notice.as_deref().is_some_and(|n| n.contains("no second uplink")));
@@ -594,7 +590,7 @@ mod tests {
 
     #[test]
     fn the_password_never_reaches_a_command_line_or_the_form() {
-        let proposal = propose(&adopted(), &[("wifi_password", "hunter2hunter2")]);
+        let proposal = propose(&adopted(this_job()), &[("wifi_password", "hunter2hunter2")]);
         for step in &proposal.plan().steps {
             for command in &step.commands {
                 if let Command::Run { args, .. } = command {
@@ -625,7 +621,7 @@ mod tests {
 
     #[test]
     fn an_open_network_needs_no_password_and_writes_no_security_group() {
-        let proposal = propose(&adopted(), &[("wifi_network", "Lobby"), ("wifi_security", "open")]);
+        let proposal = propose(&adopted(this_job()), &[("wifi_network", "Lobby"), ("wifi_security", "open")]);
         assert!(proposal.is_ready(), "{:?}", proposal.problems());
         let file = proposal.plan().steps[0].commands[0].shown();
         assert!(!file.contains("[wifi-security]") && file.contains("ssid=Lobby"));
@@ -640,7 +636,7 @@ mod tests {
             ("gateway", "192.168.8.1"),
             ("name_servers", "192.168.8.1 9.9.9.9"),
         ];
-        let proposal = propose(&adopted(), &typed);
+        let proposal = propose(&adopted(this_job()), &typed);
         assert!(proposal.is_ready(), "{:?}", proposal.problems());
         let file = proposal.plan().steps[0].commands[0].shown();
         assert!(file.contains("method=manual\naddress1=192.168.10.50/22\ngateway=192.168.8.1\ndns=192.168.8.1;9.9.9.9;"), "{file}");

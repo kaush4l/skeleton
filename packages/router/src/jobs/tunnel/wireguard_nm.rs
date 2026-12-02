@@ -1101,24 +1101,19 @@ fn shorten(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::super::concept as this_job;
     use super::*;
     use crate::concept::Concept;
-    use crate::machine::Machine;
-    use crate::simulated::Simulated;
+    use crate::simulated::test_board::Board;
+
     use wick_core::{Impact, Proposal};
 
     /// A board where Tailscale is not installed, so this way is the one used.
-    fn board() -> Simulated {
-        Simulated::new().without(Thing::Program("tailscale"))
-    }
+    /// Where NetworkManager keeps the tunnel's profile.
+    const PROFILE_PATH: &str = "/etc/NetworkManager/system-connections/wick-wg0.nmconnection";
 
-    fn adopted() -> Concept {
-        let board = board();
-        let mut concept = super::super::concept();
-        concept.probe(&|thing| board.has(thing));
-        concept.adopt(&mut |way, look| board.look(way, look));
-        concept.look(&mut |way, look| board.look(way, look));
-        concept
+    fn board() -> Board {
+        Board::recorded().without(Thing::Program("tailscale"))
     }
 
     fn propose(concept: &Concept, typed: &[(&str, &str)]) -> Proposal {
@@ -1141,7 +1136,8 @@ mod tests {
     /// (bind(2), EADDRINUSE); the tunnel would not come up.
     #[test]
     fn a_port_another_program_listens_on_is_refused_with_its_name() {
-        let tunnel = |port: &str| propose(&adopted(), &[("wg_on", "on"), ("wg_address", "10.99.0.1/24"), ("wg_port", port)]);
+        let tunnel =
+            |port: &str| propose(&board().adopted(this_job()), &[("wg_on", "on"), ("wg_address", "10.99.0.1/24"), ("wg_port", port)]);
         assert!(says(&tunnel("41641")).contains("udp 41641 is taken by tailscaled"), "{}", says(&tunnel("41641")));
         assert!(says(&tunnel("53")).contains("udp 53 is taken by dnsmasq"), "{}", says(&tunnel("53")));
         assert!(!says(&tunnel("51820")).contains("is taken by"), "{}", says(&tunnel("51820")));
@@ -1149,7 +1145,7 @@ mod tests {
 
     #[test]
     fn with_no_tunnel_yet_the_page_says_so() {
-        let concept = adopted();
+        let concept = board().adopted(this_job());
         assert_eq!(concept.way().map(|w| w.id), Some("wireguard-nm"));
         assert!(concept.page().labels().join("\n").contains("There is no WireGuard tunnel yet"));
     }
@@ -1157,7 +1153,7 @@ mod tests {
     #[test]
     fn a_new_tunnel_gets_a_fresh_key_in_an_owner_only_file_never_shown() {
         let peers = format!("phone {} 10.8.0.2/32", phone_key());
-        let proposal = propose(&adopted(), &[("wg_on", "on"), ("wg_address", "10.8.0.1/24"), ("wg_peers", &peers)]);
+        let proposal = propose(&board().adopted(this_job()), &[("wg_on", "on"), ("wg_address", "10.8.0.1/24"), ("wg_peers", &peers)]);
         assert!(proposal.is_ready(), "{}", says(&proposal));
         let step = &proposal.plan().steps[0];
         let shown: Vec<String> = step.commands.iter().map(Command::shown).collect();
@@ -1175,7 +1171,7 @@ mod tests {
             assert!(file.contains(line), "{line} in {file}");
         }
         let fresh = PrivateKey::from_random(od::parse_random(include_str!("../../../fixtures/board/od-random.txt")).unwrap_or([0; 32]));
-        let everything = format!("{shown:?} {:?} {}", proposal.plan(), adopted().page().labels().join(" "));
+        let everything = format!("{shown:?} {:?} {}", proposal.plan(), board().adopted(this_job()).page().labels().join(" "));
         assert!(!everything.contains(&fresh.expose()), "the private key is never in a plan's text or on a page");
         assert!(step.commands[0].holds_a_secret(), "written owner-only");
         assert_eq!(shown[1..], ["nmcli connection reload", "nmcli connection up wick-wg0"]);
@@ -1191,29 +1187,31 @@ mod tests {
     #[test]
     fn on_the_board_the_plan_says_networkmanagers_table_keeps_other_ends_from_home_devices() {
         let peers = format!("phone {} 10.8.0.2/32", phone_key());
-        let proposal = propose(&adopted(), &[("wg_on", "on"), ("wg_address", "10.8.0.1/24"), ("wg_peers", &peers)]);
+        let proposal = propose(&board().adopted(this_job()), &[("wg_on", "on"), ("wg_address", "10.8.0.1/24"), ("wg_peers", &peers)]);
         let notice = proposal.plan().steps.first().and_then(|s| s.notice.clone()).unwrap_or_default();
         assert!(notice.contains("Other ends reach the router, but no home device on it while table ip nm-shared-br-wick turns away every new connection into br-wick"), "{notice}");
-        assert!(adopted().page().labels().join("\n").contains("nm-shared-br-wick"));
+        assert!(board().adopted(this_job()).page().labels().join("\n").contains("nm-shared-br-wick"));
     }
 
     #[test]
     fn peers_may_not_overlap_each_other_or_the_home_network() {
         let peers = format!("phone {} 10.8.0.0/24\nlaptop {} 10.8.0.2/32", phone_key(), laptop_key());
-        let said = says(&propose(&adopted(), &[("wg_on", "on"), ("wg_address", "10.8.0.1/24"), ("wg_peers", &peers)]));
+        let said = says(&propose(&board().adopted(this_job()), &[("wg_on", "on"), ("wg_address", "10.8.0.1/24"), ("wg_peers", &peers)]));
         assert!(said.contains("laptop's range 10.8.0.2/32 overlaps phone's 10.8.0.0/24"), "{said}");
         let peers = format!("phone {} 10.77.0.0/24", phone_key());
-        let said = says(&propose(&adopted(), &[("wg_on", "on"), ("wg_address", "10.8.0.1/24"), ("wg_peers", &peers)]));
+        let said = says(&propose(&board().adopted(this_job()), &[("wg_on", "on"), ("wg_address", "10.8.0.1/24"), ("wg_peers", &peers)]));
         assert!(said.contains("overlaps 10.77.0.0/24 used by the network on br-wick"), "{said}");
     }
 
     #[test]
     fn a_full_tunnel_needs_the_owners_switch_and_says_what_it_does() {
         let peers = format!("vpn {} 0.0.0.0/0 endpoint vpn.example.org:51820 keepalive 25", phone_key());
-        let refused = propose(&adopted(), &[("wg_on", "on"), ("wg_address", "10.8.0.1/24"), ("wg_peers", &peers)]);
+        let refused = propose(&board().adopted(this_job()), &[("wg_on", "on"), ("wg_address", "10.8.0.1/24"), ("wg_peers", &peers)]);
         assert!(says(&refused).contains("Allow carrying all internet traffic"));
-        let allowed =
-            propose(&adopted(), &[("wg_on", "on"), ("wg_address", "10.8.0.1/24"), ("wg_peers", &peers), ("full_tunnel_allowed", "on")]);
+        let allowed = propose(
+            &board().adopted(this_job()),
+            &[("wg_on", "on"), ("wg_address", "10.8.0.1/24"), ("wg_peers", &peers), ("full_tunnel_allowed", "on")],
+        );
         assert!(allowed.is_ready(), "{}", says(&allowed));
         assert!(allowed.plan().steps[0].notice.as_deref().is_some_and(|n| n.contains("All of the router's internet traffic")));
         assert!(allowed.plan().steps[0].commands[0].shown().contains("endpoint=vpn.example.org:51820\npersistent-keepalive=25"));
@@ -1221,16 +1219,17 @@ mod tests {
 
     #[test]
     fn the_tunnel_address_must_be_private_and_free() {
-        let said = says(&propose(&adopted(), &[("wg_on", "on"), ("wg_address", "192.168.9.1/24")]));
+        let said = says(&propose(&board().adopted(this_job()), &[("wg_on", "on"), ("wg_address", "192.168.9.1/24")]));
         assert!(said.contains("used by the uplink") || said.contains("wlx020000000a90"), "{said}");
-        assert!(says(&propose(&adopted(), &[("wg_on", "on"), ("wg_address", "203.0.113.1/24")])).contains("not a private address"));
-        assert!(says(&propose(&adopted(), &[("wg_on", "on"), ("wg_address", "100.100.0.1/24")])).contains("RFC 6598"));
-        assert!(says(&propose(&adopted(), &[("wg_on", "on")])).contains("needs its own address"));
+        assert!(says(&propose(&board().adopted(this_job()), &[("wg_on", "on"), ("wg_address", "203.0.113.1/24")]))
+            .contains("not a private address"));
+        assert!(says(&propose(&board().adopted(this_job()), &[("wg_on", "on"), ("wg_address", "100.100.0.1/24")])).contains("RFC 6598"));
+        assert!(says(&propose(&board().adopted(this_job()), &[("wg_on", "on")])).contains("needs its own address"));
     }
 
     #[test]
     fn a_peer_line_with_a_typo_says_which_line() {
-        let said = says(&propose(&adopted(), &[("wg_peers", "phone notakey 10.8.0.2/32")]));
+        let said = says(&propose(&board().adopted(this_job()), &[("wg_peers", "phone notakey 10.8.0.2/32")]));
         assert!(said.contains("Line 1:") && said.contains("not a WireGuard public key"), "{said}");
         assert!(parse_peer(&format!("phone {} 10.8.0.2/32 endpoint host:0", phone_key())).is_err());
         assert!(parse_peer(&format!("phone {} 10.8.0.2/32 endpoint [2001:db8::1]:51820", phone_key())).is_ok());
@@ -1240,7 +1239,7 @@ mod tests {
 
     #[test]
     fn off_with_no_tunnel_means_nothing_to_run() {
-        let proposal = propose(&adopted(), &[("wg_on", "off")]);
+        let proposal = propose(&board().adopted(this_job()), &[("wg_on", "off")]);
         assert!(proposal.is_ready() && proposal.plan().is_empty());
     }
 
@@ -1259,16 +1258,7 @@ mod tests {
             if active { "wg0" } else { "" },
             if active { "yes" } else { "no" }
         );
-        let answer = move |way: &WayAbout, look: &Look| match look {
-            Look::File { path } if path.ends_with("wick-wg0.nmconnection") => Answer::Text(text.clone()),
-            _ if look == &nmcli::list() => Answer::Text(list.clone()),
-            _ => board().look(way, look),
-        };
-        let mut concept = super::super::concept();
-        concept.probe(&|thing| board().has(thing));
-        concept.adopt(&mut { answer.clone() });
-        concept.look(&mut { answer });
-        concept
+        board().file(PROFILE_PATH, text).answer(nmcli::list(), list).adopted(this_job())
     }
 
     #[test]
@@ -1391,11 +1381,8 @@ mod tests {
 
     #[test]
     fn on_the_recorded_board_wireguard_takes_over_from_tailscale_which_keeps_running() {
-        let board = Simulated::new();
-        let mut concept = super::super::concept();
-        concept.probe(&|thing| board.has(thing));
-        concept.adopt(&mut |way, look| board.look(way, look));
-        concept.look(&mut |way, look| board.look(way, look));
+        let board = Board::recorded();
+        let concept = board.adopted(this_job());
         assert_eq!(concept.way().map(|w| w.id), Some("tailscale"), "the board runs Tailscale");
         assert!(concept.fields().iter().any(|f| f.key == "way"), "WireGuard can be chosen");
         let typed = [
@@ -1421,11 +1408,8 @@ mod tests {
 
     #[test]
     fn choosing_wireguard_with_nothing_filled_in_or_turned_off_is_refused_with_what_to_do() {
-        let board = Simulated::new();
-        let mut concept = super::super::concept();
-        concept.probe(&|thing| board.has(thing));
-        concept.adopt(&mut |way, look| board.look(way, look));
-        concept.look(&mut |way, look| board.look(way, look));
+        let board = Board::recorded();
+        let concept = board.adopted(this_job());
         let fields = concept.fields();
         let wg_on = fields.iter().find(|f| f.key == "wg_on").unwrap_or_else(|| panic!("WireGuard's fields are on the form"));
         assert!(wg_on.help.starts_with("Only for \"WireGuard through NetworkManager\""), "{}", wg_on.help);
@@ -1443,14 +1427,11 @@ mod tests {
     /// router makes, and its one-time config waits to be shown.
     #[test]
     fn after_the_switch_a_phone_and_its_one_time_config_can_be_made_on_the_simulated_board() {
-        let board = Simulated::new();
+        let board = Board::recorded();
         let look = |concept: &mut Concept| {
-            concept.look(&mut |way, look| board.look(way, look));
+            board.look_again(concept);
         };
-        let mut concept = super::super::concept();
-        concept.probe(&|thing| board.has(thing));
-        concept.adopt(&mut |way, look| board.look(way, look));
-        look(&mut concept);
+        let mut concept = board.adopted(this_job());
         let switch = propose(&concept, &[("way", "wireguard-nm"), ("wg_on", "on"), ("wg_address", "10.8.0.1/24")]);
         assert!(switch.is_ready(), "{}", says(&switch));
         let journal = crate::journal::Journal::in_memory();
@@ -1464,7 +1445,7 @@ mod tests {
         let phone = propose(&concept, &[("wg_peers", "phone new 10.8.0.2/32"), ("wg_reached_at", "vpn.example.org:51820")]);
         assert!(phone.is_ready(), "{}", says(&phone));
         crate::applier::apply(&board, &journal, &pending, "p-phone", &WAY, phone.plan()).unwrap_or_else(|f| panic!("{}", f.says));
-        let config = board.file(new_end::FILE).unwrap_or_default();
+        let config = board.machine().file(new_end::FILE).unwrap_or_default();
         assert!(config.contains("[Interface]") && config.contains("Endpoint = vpn.example.org:51820"), "{config}");
         assert!(concept.load(phone.settings()).is_ok());
         look(&mut concept);
@@ -1492,16 +1473,7 @@ mod tests {
         };
         let text = profile_file(&own, &PrivateKey::from_random([3u8; 32]), &[]).unwrap_or_default();
         let list = "wick-wg0:3f2b8c1e-7a44-4d0e-9b61-5c2d8e9f0a13:wireguard:wg0:yes:/etc/NetworkManager/system-connections/wick-wg0.nmconnection\n";
-        let board = Simulated::new();
-        let answer = |way: &WayAbout, look: &Look| match look {
-            Look::File { path } if path.ends_with("wick-wg0.nmconnection") => Answer::Text(text.clone()),
-            _ if look == &nmcli::list() => Answer::Text(list.into()),
-            _ => board.look(way, look),
-        };
-        let mut concept = super::super::concept();
-        concept.probe(&|thing| board.has(thing));
-        concept.adopt(&mut { answer });
-        concept.look(&mut { answer });
+        let concept = Board::recorded().file(PROFILE_PATH, text).answer(nmcli::list(), list).adopted(this_job());
         assert_eq!(concept.way().map(|w| w.id), Some("wireguard-nm"), "listed first, so used while both run");
         let proposal = propose(&concept, &[("way", "tailscale")]);
         assert!(proposal.is_ready(), "{}", says(&proposal));
@@ -1523,9 +1495,12 @@ mod tests {
     #[test]
     fn an_end_that_may_use_everything_in_a_road_map_of_its_own_needs_no_full_tunnel_switch_and_never_becomes_the_road_out() {
         let peers = format!("vpn {} 0.0.0.0/0 endpoint vpn.example.org:51820 keepalive 25", laptop_key());
-        let main = propose(&adopted(), &[("wg_on", "on"), ("wg_address", "10.8.0.1/24"), ("wg_peers", &peers)]);
+        let main = propose(&board().adopted(this_job()), &[("wg_on", "on"), ("wg_address", "10.8.0.1/24"), ("wg_peers", &peers)]);
         assert!(says(&main).contains("Allow carrying all internet traffic"), "in the main road map it needs the switch");
-        let own = propose(&adopted(), &[("wg_on", "on"), ("wg_address", "10.8.0.1/24"), ("wg_peers", &peers), ("wg_table", "100")]);
+        let own = propose(
+            &board().adopted(this_job()),
+            &[("wg_on", "on"), ("wg_address", "10.8.0.1/24"), ("wg_peers", &peers), ("wg_table", "100")],
+        );
         assert!(own.is_ready(), "{}", says(&own));
         let file = own.plan().steps[0].commands[0].shown();
         for line in ["ip4-auto-default-route=false", "route-table=100", "never-default=true"] {
@@ -1533,7 +1508,7 @@ mod tests {
         }
         let back = read_file(&file.replace("(hidden)", &PrivateKey::from_random([1u8; 32]).expose()));
         assert_eq!(back.route_table, 100, "read back for adoption");
-        let tailscales = propose(&adopted(), &[("wg_on", "on"), ("wg_address", "10.8.0.1/24"), ("wg_table", "52")]);
+        let tailscales = propose(&board().adopted(this_job()), &[("wg_on", "on"), ("wg_address", "10.8.0.1/24"), ("wg_table", "52")]);
         assert!(says(&tailscales).contains("not 52 (Tailscale's)"), "{}", says(&tailscales));
     }
 

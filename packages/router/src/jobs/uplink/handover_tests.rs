@@ -8,22 +8,12 @@
 //! answers for a cable and a login (round-3 judging CD3-01, NW3-06,
 //! UI3-02).
 
-use wick_core::{Answer, Command, Impact, Look, Proposal, WayAbout};
+use wick_core::{Command, Impact, Proposal};
 
 use super::{cable, pppoe, wifi_client, PROFILE_FIELDS};
 use crate::concept::Concept;
-use crate::machine::Machine;
 use crate::programs::{ip, nmcli};
-use crate::simulated::Simulated;
-
-fn held(answer: &mut dyn FnMut(&WayAbout, &Look) -> Answer) -> Concept {
-    let board = Simulated::new();
-    let mut concept = super::concept();
-    concept.probe(&|thing| board.has(thing));
-    concept.adopt(answer);
-    concept.look(answer);
-    concept
-}
+use crate::simulated::test_board::{adopted, Board};
 
 fn propose(concept: &Concept, typed: &[(&str, &str)]) -> Proposal {
     concept.propose(&typed.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect::<Vec<_>>())
@@ -43,8 +33,7 @@ const LOGIN: [(&str, &str); 4] =
 
 #[test]
 fn on_the_board_every_other_uplink_way_is_offered_and_its_fields_are_on_the_form() {
-    let board = Simulated::new();
-    let concept = held(&mut |way, look| board.look(way, look));
+    let concept = adopted(super::concept());
     assert_eq!(concept.way().map(|w| w.id), Some("wifi-client"), "the board's uplink is the hotel Wi-Fi");
     let fields = concept.fields();
     let way = fields.iter().find(|f| f.key == "way").unwrap_or_else(|| panic!("the way is offered"));
@@ -60,8 +49,7 @@ fn on_the_board_every_other_uplink_way_is_offered_and_its_fields_are_on_the_form
 
 #[test]
 fn on_the_board_the_hotel_wifi_hands_the_uplink_to_a_new_login_in_one_plan() {
-    let board = Simulated::new();
-    let concept = held(&mut |way, look| board.look(way, look));
+    let concept = adopted(super::concept());
     let proposal = propose(&concept, &LOGIN);
     assert!(proposal.is_ready(), "{}", says(&proposal));
     assert_eq!((proposal.way().map(|w| w.id), proposal.impact()), (Some("pppoe"), Impact::High));
@@ -86,8 +74,7 @@ fn on_the_board_the_hotel_wifi_hands_the_uplink_to_a_new_login_in_one_plan() {
 
 #[test]
 fn the_whole_form_posted_as_a_browser_does_hands_over_with_the_new_ways_own_packet_size() {
-    let board = Simulated::new();
-    let concept = held(&mut |way, look| board.look(way, look));
+    let concept = adopted(super::concept());
     let mut typed: Vec<(String, String)> = concept.fields().into_iter().filter(|f| !f.is_secret()).map(|f| (f.key, f.value)).collect();
     typed.retain(|(key, _)| !LOGIN.iter().any(|(k, _)| k == key));
     typed.extend(LOGIN.iter().map(|(k, v)| (k.to_string(), v.to_string())));
@@ -99,25 +86,27 @@ fn the_whole_form_posted_as_a_browser_does_hands_over_with_the_new_ways_own_pack
 
 #[test]
 fn the_handover_runs_on_the_simulated_board_and_undo_puts_the_hotel_wifi_back() {
-    let board = Simulated::new();
-    let concept = held(&mut |way, look| board.look(way, look));
+    let board = Board::recorded();
+    let concept = board.adopted(super::concept());
     let proposal = propose(&concept, &LOGIN);
     let journal = crate::journal::Journal::in_memory();
     let pending = crate::applier::Pending::nowhere();
     let way = proposal.way().copied().unwrap_or(pppoe::WAY);
     let applied =
         crate::applier::apply(&board, &journal, &pending, "p-login", &way, proposal.plan()).unwrap_or_else(|f| panic!("{}", f.says));
-    assert!(board.file("/etc/NetworkManager/system-connections/wick-uplink-pppoe.nmconnection").is_some());
+    assert!(board.machine().file("/etc/NetworkManager/system-connections/wick-uplink-pppoe.nmconnection").is_some());
     assert!(crate::applier::undo(&board, &journal, &pending, applied, "nobody pressed Keep").complete());
-    assert!(board.file("/etc/NetworkManager/system-connections/wick-uplink-pppoe.nmconnection").is_none(), "the new profile goes");
-    let last: Vec<String> = board.ran().iter().rev().take(2).map(Command::shown).collect();
+    assert!(
+        board.machine().file("/etc/NetworkManager/system-connections/wick-uplink-pppoe.nmconnection").is_none(),
+        "the new profile goes"
+    );
+    let last: Vec<String> = board.machine().ran().iter().rev().take(2).map(Command::shown).collect();
     assert_eq!(last, ["nmcli --wait 15 connection up guest-a9000", "nmcli connection modify guest-a9000 connection.autoconnect yes"]);
 }
 
 #[test]
 fn on_the_board_choosing_the_cable_without_one_plugged_in_says_what_to_do() {
-    let board = Simulated::new();
-    let concept = held(&mut |way, look| board.look(way, look));
+    let concept = adopted(super::concept());
     let refused = propose(&concept, &[("way", "cable")]);
     assert!(!refused.is_ready() && refused.plan().is_empty());
     assert!(
@@ -129,19 +118,17 @@ fn on_the_board_choosing_the_cable_without_one_plugged_in_says_what_to_do() {
 
 /// A cable in `end0` with the road to the internet, its profile `wan`
 /// (hand-written answers; the board has no cable plugged in).
-fn on_a_cable(way: &WayAbout, look: &Look) -> Answer {
-    match look {
-        _ if look == &nmcli::list() => Answer::Text("# synthetic\nwan:00000000-0000-4000-8000-000000000010:802-3-ethernet:end0:yes:/etc/NetworkManager/system-connections/wan.nmconnection\n".into()),
-        _ if look == &nmcli::show(PROFILE_FIELDS, "wan") => Answer::Text("# synthetic\nconnection.id:wan\nconnection.type:802-3-ethernet\nconnection.interface-name:end0\nipv4.method:auto\nipv4.addresses:\nipv4.gateway:\nipv4.dns:\n".into()),
-        _ if look == &nmcli::show(cable::PORT_FIELDS, "wan") => Answer::Text("# synthetic\n802-3-ethernet.mtu:auto\n802-3-ethernet.cloned-mac-address:\nipv6.method:auto\n".into()),
-        _ if look == &ip::routes_v4() => Answer::Text(r#"[{"dst":"default","dev":"end0","protocol":"dhcp","metric":100,"flags":[]}]"#.into()),
-        _ => Simulated::new().look(way, look),
-    }
+fn on_a_cable() -> Board {
+    Board::recorded()
+    .answer(nmcli::list(), "# synthetic\nwan:00000000-0000-4000-8000-000000000010:802-3-ethernet:end0:yes:/etc/NetworkManager/system-connections/wan.nmconnection\n")
+    .answer(nmcli::show(PROFILE_FIELDS, "wan"), "# synthetic\nconnection.id:wan\nconnection.type:802-3-ethernet\nconnection.interface-name:end0\nipv4.method:auto\nipv4.addresses:\nipv4.gateway:\nipv4.dns:\n")
+    .answer(nmcli::show(cable::PORT_FIELDS, "wan"), "# synthetic\n802-3-ethernet.mtu:auto\n802-3-ethernet.cloned-mac-address:\nipv6.method:auto\n")
+    .answer(ip::routes_v4(), r#"[{"dst":"default","dev":"end0","protocol":"dhcp","metric":100,"flags":[]}]"#)
 }
 
 #[test]
 fn a_cable_hands_the_uplink_to_a_login_on_its_own_port_which_keeps_only_the_link() {
-    let concept = held(&mut on_a_cable);
+    let concept = on_a_cable().adopted(super::concept());
     assert_eq!(concept.way().map(|w| w.id), Some("cable"));
     let proposal = propose(&concept, &LOGIN);
     assert!(proposal.is_ready(), "{}", says(&proposal));
@@ -161,21 +148,19 @@ fn a_cable_hands_the_uplink_to_a_login_on_its_own_port_which_keeps_only_the_link
 
 /// The same router after the move: logged in as `dsl` on `ppp0` over
 /// `end0`, whose own profile keeps only the link.
-fn on_a_login(way: &WayAbout, look: &Look) -> Answer {
-    match look {
-        _ if look == &nmcli::list() => Answer::Text("# synthetic\ndsl:00000000-0000-4000-8000-00000000000e:pppoe:ppp0:yes:/etc/NetworkManager/system-connections/dsl.nmconnection\nwan:00000000-0000-4000-8000-000000000010:802-3-ethernet:end0:yes:/etc/NetworkManager/system-connections/wan.nmconnection\n".into()),
-        _ if look == &nmcli::show(PROFILE_FIELDS, "dsl") => Answer::Text("# synthetic\nconnection.id:dsl\nconnection.uuid:00000000-0000-4000-8000-00000000000e\nconnection.type:pppoe\nconnection.interface-name:ppp0\nipv4.method:auto\nipv4.addresses:\nipv4.gateway:\nipv4.dns:\n".into()),
-        _ if look == &nmcli::show(pppoe::PPPOE_FIELDS, "dsl") => Answer::Text("# synthetic\npppoe.parent:end0\npppoe.username:home123@isp.example\nppp.mtu:0\n".into()),
-        _ if look == &nmcli::show(PROFILE_FIELDS, "wan") => Answer::Text("# synthetic\nconnection.id:wan\nconnection.type:802-3-ethernet\nconnection.interface-name:end0\nipv4.method:disabled\nipv4.addresses:\nipv4.gateway:\nipv4.dns:\n".into()),
-        _ if look == &nmcli::show(cable::PORT_FIELDS, "wan") => Answer::Text("# synthetic\n802-3-ethernet.mtu:auto\n802-3-ethernet.cloned-mac-address:\nipv6.method:disabled\n".into()),
-        _ if look == &ip::routes_v4() => Answer::Text(r#"[{"dst":"default","dev":"ppp0","protocol":"static","metric":50,"flags":[]}]"#.into()),
-        _ => Simulated::new().look(way, look),
-    }
+fn on_a_login() -> Board {
+    Board::recorded()
+    .answer(nmcli::list(), "# synthetic\ndsl:00000000-0000-4000-8000-00000000000e:pppoe:ppp0:yes:/etc/NetworkManager/system-connections/dsl.nmconnection\nwan:00000000-0000-4000-8000-000000000010:802-3-ethernet:end0:yes:/etc/NetworkManager/system-connections/wan.nmconnection\n")
+    .answer(nmcli::show(PROFILE_FIELDS, "dsl"), "# synthetic\nconnection.id:dsl\nconnection.uuid:00000000-0000-4000-8000-00000000000e\nconnection.type:pppoe\nconnection.interface-name:ppp0\nipv4.method:auto\nipv4.addresses:\nipv4.gateway:\nipv4.dns:\n")
+    .answer(nmcli::show(pppoe::PPPOE_FIELDS, "dsl"), "# synthetic\npppoe.parent:end0\npppoe.username:home123@isp.example\nppp.mtu:0\n")
+    .answer(nmcli::show(PROFILE_FIELDS, "wan"), "# synthetic\nconnection.id:wan\nconnection.type:802-3-ethernet\nconnection.interface-name:end0\nipv4.method:disabled\nipv4.addresses:\nipv4.gateway:\nipv4.dns:\n")
+    .answer(nmcli::show(cable::PORT_FIELDS, "wan"), "# synthetic\n802-3-ethernet.mtu:auto\n802-3-ethernet.cloned-mac-address:\nipv6.method:disabled\n")
+    .answer(ip::routes_v4(), r#"[{"dst":"default","dev":"ppp0","protocol":"static","metric":50,"flags":[]}]"#)
 }
 
 #[test]
 fn a_login_hands_back_to_the_cable_which_asks_for_an_address_and_ipv6_again() {
-    let concept = held(&mut on_a_login);
+    let concept = on_a_login().adopted(super::concept());
     assert_eq!(concept.way().map(|w| w.id), Some("pppoe"));
     let proposal = propose(&concept, &[("way", "cable")]);
     assert!(proposal.is_ready(), "{}", says(&proposal));
@@ -194,7 +179,7 @@ fn a_login_hands_back_to_the_cable_which_asks_for_an_address_and_ipv6_again() {
 
 #[test]
 fn a_login_hands_the_uplink_to_someone_elses_wifi_and_only_one_way_says_it_runs_after() {
-    let concept = held(&mut on_a_login);
+    let concept = on_a_login().adopted(super::concept());
     let proposal = propose(&concept, &[("way", "wifi-client"), ("wifi_network", "Cafe"), ("wifi_password", "correct horse")]);
     assert!(proposal.is_ready(), "{}", says(&proposal));
     assert_eq!(proposal.way().map(|w| w.id), Some("wifi-client"));

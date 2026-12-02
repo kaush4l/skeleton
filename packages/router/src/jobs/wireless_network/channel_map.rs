@@ -458,13 +458,9 @@ mod tests {
 
     #[test]
     fn it_is_drawn_from_the_settings_file_and_the_latest_look() {
-        use crate::machine::Machine;
-        use crate::simulated::Simulated;
-        let board = Simulated::new();
-        let mut concept = super::super::concept();
-        concept.probe(&|_| true);
-        concept.adopt(&mut |way, look| board.look(way, look));
-        let answers = concept.look(&mut |way, look| board.look(way, look));
+        let board = crate::simulated::test_board::Board::recorded();
+        let mut concept = board.adopted(super::super::concept());
+        let answers = board.look_again(&mut concept);
         let Some((picture, Node::Table { rows, .. }, says)) = from_look(&concept.settings(), &answers) else { panic!("drawn") };
         assert!(picture.contains("Hotel-Staff") && rows.len() == 5);
         assert!(says.contains("This network: channel 149 at 80 MHz"), "{says}");

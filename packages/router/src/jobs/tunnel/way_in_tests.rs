@@ -29,8 +29,7 @@ use wick_core::reach::check_command;
 use wick_core::{Command, Proposal};
 
 use crate::concept::Concept;
-use crate::machine::Machine;
-use crate::simulated::Simulated;
+use crate::simulated::test_board::adopted;
 
 /// Words that stop, restart, change or log out a program or its service.
 const STOPPING_OR_CHANGING: &[&str] = &[
@@ -109,14 +108,6 @@ fn ways_to_cut_tailscale_off() -> Vec<Command> {
     ]
 }
 
-fn held_on(board: &Simulated) -> Concept {
-    let mut concept = super::concept();
-    concept.probe(&|thing| board.has(thing));
-    concept.adopt(&mut |way, look| board.look(way, look));
-    concept.look(&mut |way, look| board.look(way, look));
-    concept
-}
-
 fn propose(concept: &Concept, typed: &[(&str, &str)]) -> Proposal {
     concept.propose(&typed.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect::<Vec<_>>())
 }
@@ -133,8 +124,7 @@ fn the_check_catches_every_usual_way_of_stopping_tailscale_and_nothing_else() {
 
 #[test]
 fn handing_the_tunnel_from_tailscale_to_wireguard_never_stops_changes_or_logs_out_tailscale() {
-    let board = Simulated::new();
-    let concept = held_on(&board);
+    let concept = adopted(super::concept());
     assert_eq!(concept.way().map(|w| w.id), Some("tailscale"), "the recorded board runs Tailscale");
     let key = super::keys::base64(&[7u8; 32]);
     let full = format!("vpn {key} 0.0.0.0/0 endpoint vpn.example.org:51820 keepalive 25");
@@ -175,12 +165,9 @@ fn handing_the_tunnel_from_tailscale_to_wireguard_never_stops_changes_or_logs_ou
 /// or changing word.
 #[test]
 fn no_handover_of_any_job_on_the_recorded_board_stops_or_cuts_off_tailscale() {
-    let board = Simulated::new();
     let mut checked = 0;
-    for mut concept in crate::registry::built() {
-        concept.probe(&|thing| board.has(thing));
-        concept.adopt(&mut |way, look| board.look(way, look));
-        concept.look(&mut |way, look| board.look(way, look));
+    for concept in crate::registry::built() {
+        let concept = adopted(concept);
         let fields = concept.fields();
         let Some(choice) = fields.iter().find(|f| f.key == "way") else { continue };
         let wick_core::FieldKind::Choice { options } = &choice.kind else { continue };
