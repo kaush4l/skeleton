@@ -380,6 +380,8 @@
   color: var(--db-ink);
 }
 .skin-dark-bar aside.banners .card a:not(.button) { color: var(--db-note-link); }
+/* A banner's quiet line reads in the banner's ink: grey on the amber is under 4.5:1 (UI-36). */
+.skin-dark-bar aside.banners .card p.muted { color: var(--db-ink); }
 
 /* A setting: the label right-aligned in a 180px column, then the control. */
 .skin-dark-bar form.settings { gap: 14px; }

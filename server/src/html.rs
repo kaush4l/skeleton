@@ -1530,6 +1530,15 @@ mod tests {
                 }
             }
         }
+        // UI-36: a banner's quiet line is the banner's ink, not the page's grey.
+        for (night, ink) in values(side, "db-ink").into_iter().enumerate() {
+            for ground in ["db-note-top", "db-note-bottom"] {
+                if let Some(on) = values(side, ground).get(night) {
+                    read(ink, *on, &format!("a banner's quiet line on {ground} ({night})"));
+                }
+            }
+        }
+        assert!(side.contains("aside.banners .card p.muted { color: var(--db-ink); }"), "the side menu's banners read their quiet line in ink");
         for (night, undo) in values(side, "db-undo").into_iter().enumerate() {
             for ground in ["db-page", "db-panel"] {
                 if let Some(on) = values(side, ground).get(night) {
