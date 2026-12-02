@@ -138,11 +138,8 @@ impl Board {
 
     /// The job as wickd first meets it on this board: its ways probed, the
     /// way that runs adopted, then one look.
-    pub fn adopted(&self, mut concept: Concept) -> Concept {
-        concept.probe(&|thing| self.has(thing));
-        concept.adopt(&mut |way, look| self.look(way, look));
-        self.look_again(&mut concept);
-        concept
+    pub fn adopted(&self, concept: Concept) -> Concept {
+        adopted_on(self, concept)
     }
 
     /// One more look of the job, as its page makes on every visit.
@@ -175,6 +172,15 @@ const IOT: Network = Network { name: "iot", number: 22, address: "10.79.0.1", ss
 /// The job as wickd first meets it on the recorded board.
 pub fn adopted(concept: Concept) -> Concept {
     Board::recorded().adopted(concept)
+}
+
+/// The job as wickd first meets it on any machine: a simulated one a test
+/// shares between jobs and runs plans on, say.
+pub fn adopted_on(machine: &impl Machine, mut concept: Concept) -> Concept {
+    concept.probe(&|thing| machine.has(thing));
+    concept.adopt(&mut |way, look| machine.look(way, look));
+    concept.look(&mut |way, look| machine.look(way, look));
+    concept
 }
 
 /// The numbers a job measures on the recorded board, to ask by key:

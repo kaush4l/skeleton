@@ -466,34 +466,18 @@ fn noticeable(name: &str) -> Option<(&str, &'static str)> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::concept as this_job;
     use super::*;
     use crate::concept::Concept;
     use crate::machine::Machine;
+    use crate::simulated::test_board::{adopted, Board};
     use crate::simulated::Simulated;
     use wick_core::{Impact, Proposal};
-
-    fn adopted() -> Concept {
-        let board = Simulated::new();
-        let mut concept = super::super::concept();
-        concept.probe(&|thing| board.has(thing));
-        concept.adopt(&mut |way, look| board.look(way, look));
-        concept.look(&mut |way, look| board.look(way, look));
-        concept
-    }
 
     /// The simulated board, except that answers to these looks are given
     /// by hand (synthetic).
     fn with(changed: Vec<(Look, Answer)>) -> Concept {
-        let board = Simulated::new();
-        let mut concept = super::super::concept();
-        concept.probe(&|thing| board.has(thing));
-        let mut answer = |way: &WayAbout, look: &Look| match changed.iter().find(|(l, _)| l == look) {
-            Some((_, answer)) => answer.clone(),
-            None => board.look(way, look),
-        };
-        concept.adopt(&mut answer);
-        concept.look(&mut answer);
-        concept
+        changed.into_iter().fold(Board::recorded(), |board, (look, answer)| board.answer_with(look, answer)).adopted(this_job())
     }
 
     fn propose(concept: &Concept, typed: &[(&str, &str)]) -> Proposal {
@@ -507,7 +491,7 @@ mod tests {
 
     #[test]
     fn the_board_is_done_the_apt_way_and_its_page_lists_the_waiting_updates() {
-        let concept = adopted();
+        let concept = adopted(this_job());
         assert_eq!(concept.way().map(|w| w.id), Some("apt"));
         let text = concept.page().labels().join("\n");
         assert!(text.contains("Updates waiting (7)"));
@@ -520,16 +504,16 @@ mod tests {
 
     #[test]
     fn the_page_shows_wickds_own_version_and_says_self_update_is_refused_until_releases_are_signed() {
-        let text = adopted().page().labels().join("\n");
+        let text = adopted(this_job()).page().labels().join("\n");
         assert!(text.contains(&format!("Version {}", env!("CARGO_PKG_VERSION"))));
         assert!(text.contains("self-update refused: releases are not signed yet"));
-        let proposal = adopted().propose(&[("update_wickd".to_string(), "on".to_string())]);
+        let proposal = adopted(this_job()).propose(&[("update_wickd".to_string(), "on".to_string())]);
         assert!(proposal.problems().iter().any(|p| p.says.contains("no release signing key")));
     }
 
     #[test]
     fn the_page_lists_what_every_way_needs_with_how_to_install_it() {
-        let text = adopted().page().labels().join("\n");
+        let text = adopted(this_job()).page().labels().join("\n");
         assert!(text.contains("apt install hostapd"), "the wireless network's hostapd way needs it");
         assert!(text.contains("the systemd-run program"));
     }
@@ -537,7 +521,7 @@ mod tests {
     #[test]
     fn the_settings_file_holds_the_switch_as_found_and_the_parameters() {
         assert_eq!(
-            adopted().settings(),
+            adopted(this_job()).settings(),
             "{\n  \"way\": \"apt\",\n  \"settings\": {\n    \"security_by_itself\": true,\n    \"tuning\": {}\n  }\n}"
         );
     }
@@ -545,7 +529,7 @@ mod tests {
     /// F-35: the first start adopts what the machine does and changes nothing.
     #[test]
     fn the_switch_is_adopted_from_the_machine_and_nothing_changes_at_first_start() {
-        let concept = adopted();
+        let concept = adopted(this_job());
         assert!(concept.fields().iter().any(|f| f.key == "security_by_itself" && f.value == "on"));
         assert!(propose(&concept, &[("security_by_itself", "on")]).plan().is_empty());
         let off = with(vec![(Look::file(apt::AUTO_UPGRADES), Answer::NoSuchFile)]);
@@ -556,11 +540,8 @@ mod tests {
     /// upgrade, and undo puts the old file back.
     #[test]
     fn turning_security_fixes_off_writes_ubuntus_switch_file_and_undo_puts_it_back() {
-        let board = Simulated::new();
-        let mut concept = super::super::concept();
-        concept.probe(&|thing| board.has(thing));
-        concept.adopt(&mut |way, look| board.look(way, look));
-        concept.look(&mut |way, look| board.look(way, look));
+        let board = Board::recorded();
+        let concept = board.adopted(this_job());
         let proposal = propose(&concept, &[("security_by_itself", "off")]);
         assert!(proposal.is_ready(), "{}", says(&proposal));
         let step = &proposal.plan().steps[0];
@@ -571,13 +552,13 @@ mod tests {
         );
         assert!(!written.contains("systemd-run") && !written.contains("apt-get"), "the switch never runs an upgrade");
         assert_eq!(proposal.impact(), Impact::High);
-        let before = board.file(apt::AUTO_UPGRADES);
+        let before = board.machine().file(apt::AUTO_UPGRADES);
         let (journal, pending) = (crate::journal::Journal::in_memory(), crate::applier::Pending::nowhere());
         let applied =
             crate::applier::apply(&board, &journal, &pending, "p-software", &WAY, proposal.plan()).unwrap_or_else(|f| panic!("{}", f.says));
-        assert!(board.file(apt::AUTO_UPGRADES).is_some_and(|t| t.contains("Unattended-Upgrade \"0\"")));
+        assert!(board.machine().file(apt::AUTO_UPGRADES).is_some_and(|t| t.contains("Unattended-Upgrade \"0\"")));
         assert!(crate::applier::undo(&board, &journal, &pending, applied, "nobody pressed Keep").complete());
-        assert_eq!(board.file(apt::AUTO_UPGRADES), before);
+        assert_eq!(board.machine().file(apt::AUTO_UPGRADES), before);
     }
 
     /// F-35: without the package, the page and the check say how to get it.
@@ -601,7 +582,7 @@ mod tests {
 
     #[test]
     fn an_upgrade_runs_in_the_background_with_exactly_those_packages_and_no_undo() {
-        let proposal = propose(&adopted(), &[("upgrade", "openssl\nlibssl3t64")]);
+        let proposal = propose(&adopted(this_job()), &[("upgrade", "openssl\nlibssl3t64")]);
         assert!(proposal.is_ready(), "{}", says(&proposal));
         let step = &proposal.plan().steps[0];
         assert_eq!(
@@ -614,14 +595,14 @@ mod tests {
 
     #[test]
     fn an_upgrade_is_high_impact_so_an_agents_waits_for_the_owner() {
-        let proposal = propose(&adopted(), &[("upgrade", "tzdata")]);
+        let proposal = propose(&adopted(this_job()), &[("upgrade", "tzdata")]);
         assert_eq!(proposal.plan().steps[0].impact(), Impact::High);
         assert_eq!(proposal.impact(), Impact::High);
     }
 
     #[test]
     fn a_check_for_new_versions_is_low_impact_and_installs_nothing() {
-        let proposal = propose(&adopted(), &[("refresh", "on")]);
+        let proposal = propose(&adopted(this_job()), &[("refresh", "on")]);
         assert!(proposal.is_ready(), "{}", says(&proposal));
         let step = &proposal.plan().steps[0];
         assert_eq!(
@@ -634,7 +615,7 @@ mod tests {
 
     #[test]
     fn upgrading_everything_lists_every_waiting_package_and_says_what_restarts() {
-        let proposal = propose(&adopted(), &[("upgrade_all", "on")]);
+        let proposal = propose(&adopted(this_job()), &[("upgrade_all", "on")]);
         assert!(proposal.is_ready(), "{}", says(&proposal));
         let step = &proposal.plan().steps[0];
         let shown = step.commands[0].shown();
@@ -645,19 +626,19 @@ mod tests {
 
     #[test]
     fn nothing_asked_means_nothing_to_run() {
-        assert!(propose(&adopted(), &[("refresh", "off"), ("upgrade_all", "off"), ("upgrade", "")]).plan().is_empty());
+        assert!(propose(&adopted(this_job()), &[("refresh", "off"), ("upgrade_all", "off"), ("upgrade", "")]).plan().is_empty());
     }
 
     #[test]
     fn a_name_that_is_not_a_package_never_reaches_the_command_line() {
-        let proposal = propose(&adopted(), &[("upgrade", "openssl\n--allow-unauthenticated")]);
+        let proposal = propose(&adopted(this_job()), &[("upgrade", "openssl\n--allow-unauthenticated")]);
         assert!(!proposal.is_ready());
         assert!(says(&proposal).contains("Line 2: \"--allow-unauthenticated\" is not a package name"));
     }
 
     #[test]
     fn a_package_that_is_not_waiting_is_refused() {
-        let proposal = propose(&adopted(), &[("upgrade", "vim")]);
+        let proposal = propose(&adopted(this_job()), &[("upgrade", "vim")]);
         assert!(says(&proposal).contains("Line 1: vim has no newer version waiting"));
     }
 

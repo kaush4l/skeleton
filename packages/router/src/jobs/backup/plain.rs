@@ -128,6 +128,7 @@ pub(super) fn open_step(copy: &str) -> Step {
 
 #[cfg(test)]
 mod tests {
+
     use super::super::tests::{kept_wifi, looked, propose, WICKD};
     use super::*;
     use crate::machine::Machine;

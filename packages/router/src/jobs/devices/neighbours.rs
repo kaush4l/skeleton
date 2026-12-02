@@ -187,6 +187,7 @@ fn new_device(mac: &str) -> Device {
 
 #[cfg(test)]
 mod tests {
+
     use super::*;
     use crate::concept::Concept;
     use crate::machine::Machine;

@@ -653,9 +653,11 @@ fn server_problems(s: &Settings, facts: &Facts) -> Vec<Problem> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::concept as this_job;
     use super::*;
     use crate::concept::Concept;
     use crate::machine::Machine;
+    use crate::simulated::test_board::Board;
     use crate::simulated::Simulated;
     use wick_core::{Impact, Proposal};
 
@@ -664,18 +666,11 @@ mod tests {
     /// The board, with wick's folders on and name lookup's file giving
     /// `printer` (synthetic answers on top of the recordings).
     fn folders_on() -> Concept {
-        let board = Simulated::new();
-        let answer = |way: &WayAbout, look: &Look| match look {
-            Look::File { path } if path == dnsmasq::DROP_IN => Answer::Text(dnsmasq::drop_in()),
-            Look::File { path } if path == NAME_LOOKUP_HOSTS => Answer::Text("# x\n10.77.0.50 printer.home.arpa printer\n".into()),
-            Look::File { path } if path == ANSWER => Answer::Text("OK".into()),
-            _ => board.look(way, look),
-        };
-        let mut concept = super::super::concept();
-        concept.probe(&|thing| board.has(thing));
-        concept.adopt(&mut { answer });
-        concept.look(&mut { answer });
-        concept
+        Board::recorded()
+            .file(dnsmasq::DROP_IN, dnsmasq::drop_in())
+            .file(NAME_LOOKUP_HOSTS, "# x\n10.77.0.50 printer.home.arpa printer\n")
+            .file(ANSWER, "OK")
+            .adopted(this_job())
     }
 
     fn propose(concept: &Concept, typed: &[(&str, &str)]) -> Proposal {
@@ -698,17 +693,10 @@ mod tests {
     /// K-4, through the concept: wickd published `router` for its pages.
     #[test]
     fn a_name_wickds_pages_answer_to_is_refused() {
-        let board = Simulated::new();
+        let board = Board::recorded().file(dnsmasq::DROP_IN, dnsmasq::drop_in());
         let published = Command::write_file(crate::net::ADMIN_NAMES_FILE, "router.home.arpa\n");
         assert!(board.run(&WAY_THAT_PUBLISHES, &published).is_ok());
-        let answer = |way: &WayAbout, look: &Look| match look {
-            Look::File { path } if path == dnsmasq::DROP_IN => Answer::Text(dnsmasq::drop_in()),
-            _ => board.look(way, look),
-        };
-        let mut concept = super::super::concept();
-        concept.probe(&|thing| board.has(thing));
-        concept.adopt(&mut { answer });
-        concept.look(&mut { answer });
+        let concept = board.adopted(this_job());
         let proposal = propose(&concept, &[("services", "router 10.77.0.9 80")]);
         assert!(proposal.problems().iter().any(|p| p.says.contains("router's own pages")), "{:?}", proposal.problems());
     }

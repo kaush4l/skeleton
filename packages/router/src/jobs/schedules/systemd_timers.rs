@@ -351,9 +351,11 @@ impl Way<Schedules> for SystemdTimers {
 
 #[cfg(test)]
 mod tests {
+    use super::super::concept as this_job;
     use super::*;
     use crate::concept::Concept;
     use crate::machine::Machine;
+    use crate::simulated::test_board::adopted_on;
     use crate::simulated::Simulated;
     use wick_core::{Impact, Proposal};
 
@@ -371,11 +373,7 @@ mod tests {
     }
 
     fn concept_on(board: &Simulated) -> Concept {
-        let mut concept = super::super::concept();
-        concept.probe(&|thing| board.has(thing));
-        concept.adopt(&mut |way, look| board.look(way, look));
-        concept.look(&mut |way, look| board.look(way, look));
-        concept
+        adopted_on(board, this_job())
     }
 
     fn propose(concept: &Concept, typed: &[(&str, &str)]) -> Proposal {

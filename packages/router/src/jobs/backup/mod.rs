@@ -1266,6 +1266,7 @@ pub fn concept() -> crate::concept::Concept {
 mod tests {
     use super::archive::{make_copy, path_text, strip, LONGEST_SETTINGS_FILE};
     use super::*;
+    use crate::simulated::test_board::adopted_on;
 
     #[test]
     fn its_numbers_come_from_the_recorded_board() {
@@ -1318,9 +1319,8 @@ mod tests {
     /// the Wi-Fi and the devices jobs (made by the real jobs from the
     /// board's recordings).
     pub(super) fn board_with_settings(board: Simulated) -> Simulated {
-        for mut concept in [crate::jobs::wireless_network::concept(), crate::jobs::devices::concept()] {
-            concept.probe(&|thing| board.has(thing));
-            concept.adopt(&mut |way, look| board.look(way, look));
+        for concept in [crate::jobs::wireless_network::concept(), crate::jobs::devices::concept()] {
+            let concept = adopted_on(&board, concept);
             let _ = board.run(&WICKD, &Command::write_file(&settings_path(concept.about().id), concept.settings()));
         }
         board
@@ -1328,11 +1328,7 @@ mod tests {
 
     /// This job on that board, adopted and looked at.
     pub(super) fn looked(board: &Simulated) -> Concept {
-        let mut concept = concept();
-        concept.probe(&|thing| board.has(thing));
-        concept.adopt(&mut |way, look| board.look(way, look));
-        concept.look(&mut |way, look| board.look(way, look));
-        concept
+        adopted_on(board, concept())
     }
 
     pub(super) fn propose(concept: &Concept, typed: &[(&str, &str)]) -> Proposal {

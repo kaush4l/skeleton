@@ -101,17 +101,13 @@ impl Way<Schedules> for WickdClock {
 mod tests {
     use super::*;
     use crate::concept::Concept;
-    use crate::machine::Machine;
-    use crate::simulated::Simulated;
+    use crate::simulated::test_board::Board;
+
     use wick_core::{Impact, Proposal};
 
     /// The board without systemctl, so this way is the one that can run.
-    fn adopted(board: &Simulated) -> Concept {
-        let mut concept = super::super::concept();
-        concept.probe(&|thing| thing != &Thing::Program("systemctl") && board.has(thing));
-        concept.adopt(&mut |way, look| board.look(way, look));
-        concept.look(&mut |way, look| board.look(way, look));
-        concept
+    fn without_systemctl(board: Board) -> Concept {
+        board.without(Thing::Program("systemctl")).adopted(super::super::concept())
     }
 
     fn propose(concept: &Concept, typed: &[(&str, &str)]) -> Proposal {
@@ -123,7 +119,7 @@ mod tests {
 
     #[test]
     fn without_systemd_this_way_is_used_and_the_page_shows_the_clock() {
-        let concept = adopted(&Simulated::new());
+        let concept = without_systemctl(Board::recorded());
         assert_eq!(concept.way().map(|w| w.id), Some("wickd-clock"));
         let text = concept.page().labels().join("\n");
         assert!(text.contains("It is Tuesday 00:35") && text.contains("synced"));
@@ -131,7 +127,7 @@ mod tests {
 
     #[test]
     fn a_new_line_writes_only_the_timetable_and_is_high_impact() {
-        let proposal = propose(&adopted(&Simulated::new()), &[("entries", NIGHT)]);
+        let proposal = propose(&without_systemctl(Board::recorded()), &[("entries", NIGHT)]);
         assert!(proposal.is_ready(), "{:?}", proposal.problems());
         let step = &proposal.plan().steps[0];
         assert_eq!(step.commands.len(), 1);
@@ -143,10 +139,8 @@ mod tests {
 
     #[test]
     fn an_armed_timetable_is_adopted_and_nothing_changed_means_nothing_to_run() {
-        let board = Simulated::new();
         let armed = timetable_text(&[super::super::parse_entry(NIGHT).unwrap_or_else(|e| panic!("{e}"))]);
-        assert!(board.run(&WAY, &Command::write_file(TIMETABLE, armed)).is_ok());
-        let concept = adopted(&board);
+        let concept = without_systemctl(Board::recorded().file(TIMETABLE, armed));
         assert!(concept.settings().contains(NIGHT));
         assert!(propose(&concept, &[("entries", NIGHT)]).plan().is_empty());
         assert!(concept.page().labels().contains(&"armed"));
