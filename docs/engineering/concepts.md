@@ -199,6 +199,7 @@ Every value here is passed in by the caller and returned by value or by borrow.
 | schedules runner | runs a due timetable line the owner approved, as the clock | `schedule::tick`, `schedule::lines`, `Runner` | `server/src/schedule.rs` |
 | health tick | asks the armed health checks' probes when due, counts them, writes the results file | `health::health_forever`, `health::round`, `Monitor` | `server/src/health.rs` |
 | live graphs | the speed page, read only while someone watches | `/graphs`, `graphs::rate` | `server/src/graphs.rs` |
+| live page | the dashboard read in two seconds: internet, devices now, the router, what waits; JSON for its script | `/live`, `/api/live`, `/live.js`, `live::gather` | `server/src/live.rs` |
 | steady answers | the outermost layer around every request: refuses too big a head, cuts a late answer (503), turns a panic into a 500, times each answer by kind; `/api/wickd` gives those times (A147) | `steady::steady`, `Steady`, `steady::watch_worker`, `steady::on_connect`, `steady::watch_panics` | `server/src/steady.rs` |
 | auto check | runs the fixed list of read-only checks for the owner, an agent or the health tick; keeps the newest reports | `Wick::run_auto_check`, `auto_check::Reports` | `server/src/auto_check.rs` |
 | monitor | the Status page's cards of how the network has been, and the owner's "run the auto check" button | `monitor::status_cards`, `/admin/auto-check` | `server/src/monitor.rs` |
@@ -236,7 +237,7 @@ sends a ping and a name lookup: `read` means "changes nothing", not "sends nothi
 and `/plans/{plan}/apply`, `/plans/{plan}/confirm` (the password again, by GET), `/plans/{plan}/approve`, `/plans/{plan}/decline`; `/keep`,
 `/undo`; `/old/{layout}` and `/old/{layout}/{number}` an old product's menu and its pages;
 `/guide` and `/guide/{page}` the manual; `/concepts` every job on one page; `/lifecycle` the
-stages; `/state` and `/state/{table}` the state view; `/graphs`; `/backups` and `/backups/{name}`; `/import/dd-wrt` the DD-WRT import;
+stages; `/state` and `/state/{table}` the state view; `/graphs`; `/live`, its numbers `/api/live` and its script `/live.js`; `/backups` and `/backups/{name}`; `/import/dd-wrt` the DD-WRT import;
 `/tunnel/new-end` a new tunnel end; `/admin/password`, `/admin/token`, `/admin/revoke`,
 `/admin/sign-out-everywhere`, `/admin/auto-check`; `/api/jobs`, `/api/jobs/{id}` and
 `/api/wickd` (the web server's own answer times); `/api/state` and `/api/state/{table}` the

@@ -533,7 +533,7 @@ fn schedule_banner(note: &str, news: bool) -> Node<Action> {
     Node::card(vec![Node::row(vec![badge, Node::body(note.to_string()), Node::link("Schedules", Action::open("schedules"))])])
 }
 
-fn waiting_lines(life: &Lifecycle, now: Duration) -> Vec<String> {
+pub(crate) fn waiting_lines(life: &Lifecycle, now: Duration) -> Vec<String> {
     let title = |job: &str| life.concept(job).map(|c| c.about().title).unwrap_or("a job");
     let mut lines = Vec::new();
     if let Some((_, job, seconds)) = life.in_flight(now) {
@@ -1633,10 +1633,11 @@ fn after_login(next: &str) -> String {
         && path.chars().all(|c| c.is_ascii_alphanumeric() || "/-_.".contains(c))
         && !matches!(path, "/login" | "/logout");
     let plain_query = query.chars().all(|c| c.is_ascii_alphanumeric() || "=&-_.%".contains(c));
-    if plain_path && plain_query && next.len() <= LONGEST_NEXT {
+    if plain_path && plain_query && next.len() <= LONGEST_NEXT && path != "/" {
         next.to_string()
     } else {
-        "/".to_string()
+        // The owner's first page after login is the live dashboard.
+        "/live".to_string()
     }
 }
 

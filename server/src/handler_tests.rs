@@ -597,10 +597,10 @@ fn a_login_goes_back_to_the_page_asked_for_once_and_logging_out_says_so() {
         for (next, lands) in [
             ("/c/wireless-network", "/c/wireless-network"),
             ("/c/uplink?at=3", "/c/uplink?at=3"),
-            ("//evil.example/x", "/"),
-            ("https://evil.example", "/"),
-            ("/\\evil.example", "/"),
-            ("/login", "/"),
+            ("//evil.example/x", "/live"),
+            ("https://evil.example", "/live"),
+            ("/\\evil.example", "/live"),
+            ("/login", "/live"),
         ] {
             let form = call_service(&app, get(&format!("/login?next={}", html::query_value(next))).to_request()).await;
             let cookie = form.headers().get("set-cookie").and_then(|v| v.to_str().ok()).unwrap_or_default();
