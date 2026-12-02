@@ -514,6 +514,8 @@ impl Way<Blocklist> for DnsmasqHosts {
             }
             seen.own_fetched.push((id, fetched));
         }
+        seen.joined_exact = summary.joined_exact.clone();
+        seen.joined_wildcard = summary.joined_wildcard.clone();
         seen.kept = summary.kept.clone();
         seen.kept_count = summary.kept_count;
         let wildcard_text = answers.text(&Look::file(WILDCARD_FILE));
@@ -595,11 +597,14 @@ impl Way<Blocklist> for DnsmasqHosts {
                 ),
             ));
         }
-        let count = most_names(new, seen);
+        let (exact, wildcard) = (exact_counts(new, seen), wildcard_counts(new, seen));
+        let count = exact.unique + wildcard.unique;
         let most = new.tuning.get(&MOST_NAMES);
         if count as i64 > most {
             problems.push(Problem::general(format!(
-                "The chosen lists and your own names come to up to {count} names; this page writes at most {most} (Most blocked names). Choose fewer lists, or raise that limit."
+                "The chosen lists and your own names come to up to {count} unique names (exact: {}; wildcard: {}); this page writes at most {most} (Most blocked names). Choose fewer lists, or raise that limit.",
+                exact.words(),
+                wildcard.words()
             )));
         }
         problems
@@ -663,8 +668,14 @@ impl Way<Blocklist> for DnsmasqHosts {
         // drop-in, no restart of NetworkManager's (UI-35).
         let mut folders_on = facts.home.ready() || facts.home.answered_by_pool();
         if wildcard_changes {
-            let names = recipe.wildcard.lists.iter().filter_map(|l| seen.fetched(&l.id)).map(|f| f.count).sum();
-            steps.push(wildcard_step(names, drop_in_wanted, &recipe_text, new.count_turned_away, facts, !folders_on && exact_wanted));
+            steps.push(wildcard_step(
+                wildcard_counts(new, seen),
+                drop_in_wanted,
+                &recipe_text,
+                new.count_turned_away,
+                facts,
+                !folders_on && exact_wanted,
+            ));
             folders_on = true;
         }
         match (exact_changes, exact_wanted) {
@@ -682,14 +693,7 @@ impl Way<Blocklist> for DnsmasqHosts {
                 if !folders_on {
                     steps.push(dnsmasq::turn_on_folders(&facts.home));
                 }
-                let says = if recipe.exact.lists.is_empty() {
-                    format!("Answer {} blocked names with nothing (0.0.0.0 and ::)", recipe.exact.block.len())
-                } else {
-                    format!(
-                        "Answer up to {} blocked names with nothing (0.0.0.0 and ::), less your allowed names and the router's needs",
-                        exact_names(new, seen)
-                    )
-                };
+                let says = exact_says(&recipe, new, seen);
                 // A list in use left out takes a protection away (SEC-10).
                 let fewer = facts.in_use.iter().any(|id| !recipe.exact.lists.iter().any(|l| &l.id == id));
                 steps.push(
@@ -759,21 +763,61 @@ fn recipe(s: &Settings, seen: &Seen, facts: &Facts) -> Recipe {
     }
 }
 
+/// What one kind of file's lists come to: joined (each name once, and
+/// for wildcard lists without the names a parent covers) when the summary
+/// joined exactly the chosen downloads of that kind, else their sum (the
+/// most it could be, until the next look joins them). `extra` are your own
+/// names, counted as they are.
+fn part_counts(ids: Vec<String>, joined: Option<&build::JoinedLists>, seen: &Seen, extra: usize) -> build::Counts {
+    let mut wanted = ids;
+    wanted.sort();
+    let same = joined.is_some_and(|j| {
+        let mut had = j.ids.clone();
+        had.sort();
+        had == wanted
+    });
+    let mut counts = match joined {
+        Some(j) if same => j.counts,
+        _ => {
+            let sum = wanted.iter().filter_map(|id| seen.fetched(id)).map(|f| f.count).sum();
+            build::Counts { from_lists: sum, unique: sum, ..build::Counts::default() }
+        }
+    };
+    counts.from_lists += extra;
+    counts.unique += extra;
+    counts
+}
+
+/// What the exact build step says it does, with the joined counts.
+fn exact_says(recipe: &Recipe, s: &Settings, seen: &Seen) -> String {
+    if recipe.exact.lists.is_empty() {
+        return format!("Answer {} blocked names with nothing (0.0.0.0 and ::)", recipe.exact.block.len());
+    }
+    let counts = exact_counts(s, seen);
+    format!(
+        "Answer up to {} blocked names with nothing (0.0.0.0 and ::), less your allowed names and the router's needs ({})",
+        counts.unique,
+        counts.words()
+    )
+}
+
+/// The chosen ids of one kind that were downloaded.
+fn fetched_ids(s: &Settings, seen: &Seen, matches: Matches) -> Vec<String> {
+    s.chosen().filter(|l| l.matches == matches && seen.fetched(l.id).is_some()).map(|l| l.id.to_string()).collect()
+}
+
 /// The most exact names the build could write: the chosen hosts and plain
-/// lists' names and your own (some may be the same, allowed or needed).
-fn exact_names(s: &Settings, seen: &Seen) -> usize {
-    let lists: usize = s.chosen().filter(|l| l.matches == Matches::Exactly).filter_map(|l| seen.fetched(l.id)).map(|f| f.count).sum();
-    lists + own_names(s, seen) + s.block.len()
+/// lists' names and your own lists, joined, and your own names (some may
+/// be allowed or needed).
+fn exact_counts(s: &Settings, seen: &Seen) -> build::Counts {
+    let mut ids = fetched_ids(s, seen, Matches::Exactly);
+    ids.extend(s.own_lists.iter().map(OwnList::id).filter(|id| seen.fetched(id).is_some()));
+    part_counts(ids, seen.joined_exact.as_ref(), seen, s.block.len())
 }
 
-/// The names your own lists hold, as downloaded.
-fn own_names(s: &Settings, seen: &Seen) -> usize {
-    s.own_lists.iter().filter_map(|l| seen.fetched(&l.id())).map(|f| f.count).sum()
-}
-
-/// The most names the build could write in all.
-fn most_names(s: &Settings, seen: &Seen) -> usize {
-    s.chosen().filter_map(|l| seen.fetched(l.id)).map(|f| f.count).sum::<usize>() + own_names(s, seen) + s.block.len()
+/// The most wildcard names the build could write, joined.
+fn wildcard_counts(s: &Settings, seen: &Seen) -> build::Counts {
+    part_counts(fetched_ids(s, seen, Matches::AndBelow), seen.joined_wildcard.as_ref(), seen, 0)
 }
 
 /// The downloads of lists that are no longer chosen, removed, so wickd
@@ -1077,14 +1121,19 @@ fn waiting(s: &Settings, seen: &Seen) -> bool {
 /// the drop-in, and only when it starts), so dnsmasq reads it; with
 /// `folders`, it also turns on wick's shared folders, so each network
 /// restarts once.
-fn wildcard_step(names: usize, wanted: bool, recipe: &str, counting: bool, facts: &Facts, folders: bool) -> Step {
+fn wildcard_step(counts: build::Counts, wanted: bool, recipe: &str, counting: bool, facts: &Facts, folders: bool) -> Step {
     let home: &SharedHome = &facts.home;
     let networks = networks::networks_words(&facts.others);
+    let names = counts.unique;
     let says = match (names == 0, counting) {
         (true, false) => format!("Stop blocking names with everything under them, and restart {networks} ({})", home.profile),
         (true, true) => format!("Keep dnsmasq's diary of every question for counting, and restart {networks} ({})", home.profile),
         (false, _) => {
-            format!("Block up to {names} names and everything under them, and restart {networks} ({}) so dnsmasq reads them", home.profile)
+            format!(
+                "Block up to {names} names and everything under them, and restart {networks} ({}) so dnsmasq reads them ({})",
+                home.profile,
+                counts.words()
+            )
         }
     };
     let mut step = Step::new(says);
@@ -1558,6 +1607,84 @@ mod tests {
         files(&[(OISD_DL, OISD)])
     }
 
+    const PHISHING_DL: &str = "/var/lib/wick-blocklist/phishing-army.download";
+    const HAGEZI_LIGHT_DL: &str = "/var/lib/wick-blocklist/hagezi-light.download";
+
+    /// Owner, 12-02 ("every bucket joins"): two lists holding the same
+    /// name are joined, so the name is counted once, written once, and the
+    /// plan and the page say how many were shared.
+    #[test]
+    fn two_lists_sharing_names_are_counted_and_written_once() {
+        let files = files(&[
+            (SB, "0.0.0.0 ads.shared.example\n0.0.0.0 only.steven.example\n0.0.0.0 track.shared.example\n"),
+            (PHISHING_DL, "ads.shared.example\ntrack.shared.example\nonly.phish.example\n"),
+        ]);
+        let both = [("list_stevenblack", "on"), ("list_phishing_army", "on")];
+        let proposal = propose(&board(&files), &both);
+        assert!(proposal.is_ready(), "{:?}", proposal.problems());
+        let says: Vec<&str> = proposal.plan().steps.iter().map(|s| s.says.as_str()).collect();
+        let exact = says.iter().find(|s| s.starts_with("Answer up to")).copied().unwrap_or_default();
+        assert!(
+            exact.starts_with("Answer up to 4 blocked names")
+                && exact.contains("6 names from the lists, 2 on more than one list (kept once)"),
+            "{says:?}"
+        );
+        apply(&proposal, &files);
+        let four = files.get(HOSTS_FILE).unwrap_or_default();
+        assert_eq!(four.matches("ads.shared.example").count(), 1, "{four}");
+        assert!(four.ends_with("\n0.0.0.0 ads.shared.example only.phish.example only.steven.example track.shared.example\n"), "{four}");
+        let page = board(&files).page().labels().join("\n");
+        assert!(
+            page.contains("Exact lists joined")
+                && page.contains("6 names from the lists, 2 on more than one list (kept once), 0 covered by a wildcard parent, 4 unique"),
+            "{page}"
+        );
+    }
+
+    /// A name a wildcard list already covers with its parent is left out:
+    /// dnsmasq's `local=/parent/` answers for it (OISD's and Hagezi's
+    /// wildcard meaning, [`Matches::AndBelow`]).
+    #[test]
+    fn a_wildcard_parent_drops_the_names_under_it() {
+        let files = files(&[
+            (OISD_DL, "ads.example.org\nx.ads.example.org\n"),
+            (HAGEZI_LIGHT_DL, "y.x.ads.example.org\nads.example.org\nother.example.net\n"),
+        ]);
+        let proposal = propose(&board(&files), &[("list_oisd_small", "on"), ("list_hagezi_light", "on")]);
+        assert!(proposal.is_ready(), "{:?}", proposal.problems());
+        let step = &proposal.plan().steps[0].says;
+        assert!(
+            step.starts_with("Block up to 2 names")
+                && step.contains("5 names from the lists, 1 on more than one list (kept once), 2 covered by a wildcard parent, 2 unique"),
+            "{step}"
+        );
+        apply(&proposal, &files);
+        let drop_in = files.get(WILDCARD_FILE).unwrap_or_default();
+        assert!(drop_in.ends_with("\nlocal=/ads.example.org/other.example.net/\n"), "{drop_in}");
+    }
+
+    /// Most blocked names is held against the unique names, not the
+    /// lists' sum: two lists of 600 names sharing 500 come to 700.
+    #[test]
+    fn the_cap_applies_to_the_unique_names() {
+        let list = |from: usize| -> String { (from..from + 600).map(|i| format!("n{i}.example.com\n")).collect() };
+        let files = files(&[(SB, &list(0)), (PHISHING_DL, &list(100))]);
+        let both = [("list_stevenblack", "on"), ("list_phishing_army", "on")];
+        let fits = propose(&board(&files), &[both[0], both[1], ("most_blocked_names", "1000")]);
+        assert!(fits.is_ready(), "1,200 from the lists but 700 unique fit 1,000: {:?}", fits.problems());
+        apply(&fits, &files);
+        assert_eq!(build::parse_summary(&build::summary(&files, &[])).exact.names(), 700);
+        let more: String = (0..700).map(|i| format!("m{i}.example.com\n")).collect();
+        files.0.borrow_mut().insert(HAGEZI_LIGHT_DL.into(), more);
+        let refused = propose(&board(&files), &[both[0], both[1], ("list_hagezi_light", "on"), ("most_blocked_names", "1000")]);
+        assert!(
+            refused.problems().iter().any(|p| p.says.contains("come to up to 1400 unique names")
+                && p.says.contains("exact: 1200 names from the lists, 500 on more than one list")),
+            "{:?}",
+            refused.problems()
+        );
+    }
+
     #[test]
     fn a_wildcard_list_blocks_each_name_and_everything_under_it_and_restarts_the_home_network() {
         let files = wildcard();
@@ -1656,7 +1783,10 @@ mod tests {
             &[("list_stevenblack", "on"), ("most_blocked_names", "1000"), ("block", "a.example.com")],
         );
         assert!(
-            proposal.problems().iter().any(|p| p.says.contains("come to up to 1002 names; this page writes at most 1000")),
+            proposal
+                .problems()
+                .iter()
+                .any(|p| p.says.contains("come to up to 1002 unique names") && p.says.contains("writes at most 1000")),
             "{:?}",
             proposal.problems()
         );
@@ -1666,7 +1796,8 @@ mod tests {
     fn the_file_packs_names_and_reads_like_hosts() {
         let names: Vec<String> = (0..9).map(|i| format!("n{i}.example.com")).collect();
         for (_, address) in build::HOSTS_FILES {
-            let entries = dnsmasq::parse_hosts(&build::hosts_text(&names, address, "from recipe 0000000000000000"));
+            let entries =
+                dnsmasq::parse_hosts(&build::hosts_text(names.iter().map(String::as_str), address, "from recipe 0000000000000000"));
             assert_eq!(entries.len(), 2, "eight names on the first line, one on the second");
             assert_eq!(entries.iter().map(|(_, n)| n.len()).sum::<usize>(), 9);
         }
@@ -1754,7 +1885,8 @@ mod tests {
     /// synthetic fixture.
     fn counting(top: bool) -> Concept {
         let names = ["ads.example.org".to_string(), "tracker.example".to_string()];
-        let files = files(&[(WILDCARD_FILE, &build::wildcard_text(&names, true, "from recipe 0000000000000000"))]);
+        let files =
+            files(&[(WILDCARD_FILE, &build::wildcard_text(names.iter().map(String::as_str), true, "from recipe 0000000000000000"))]);
         let today = crate::programs::fixture("journalctl-dnsmasq-today.txt");
         let base = Board::recorded().answer(dnsmasq_log::today(20_000), today);
         let mut concept = board_over(&files, &base);

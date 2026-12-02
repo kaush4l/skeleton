@@ -168,9 +168,15 @@ project page, and the size of its download):
 | Hagezi Gambling mini | gambling | HaGeZi | `https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/wildcard/gambling.mini-onlydomains.txt` | wildcard domains | 54,164 names, 931 KiB | GPL-3.0 |
 | Hagezi Encrypted DNS servers (DoH bypass) | encrypted DNS servers | HaGeZi | `https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/wildcard/doh-onlydomains.txt` | wildcard domains | 3,609 names, about 70 KiB | GPL-3.0 |
 
-Every list here can be chosen on its own with the limits as they ship: the
-biggest, Phishing Army (about 147,000 names), fits "Most blocked names"
-(150,000). Two big lists together need the limits raised. The lists are
+Every list here can be chosen, all eight together, with the limits as they
+ship: together they hold about 457,000 names before joining, under "Most
+blocked names" (500,000), and about 9,800 KiB of text, under "Most list text
+held" (12,288 KiB). The lists are joined before they are counted or written:
+a name on two lists is one name, and a name a wildcard list already covers
+with its parent (an OISD or Hagezi name and everything under it) is left out,
+since dnsmasq's wildcard answers for it. The page shows, for each kind, the
+names from the lists, those on more than one list, those covered by a
+wildcard, and the unique names written; the plan's steps say the same. The lists are
 never part of the program: they are fetched when you choose them.
 
 **Looked at and left out** (2026-12-01), so nobody adds them by mistake:
@@ -480,9 +486,9 @@ the middle of a download. Unit: KiB. Default 4096, range 64 to 65536.
 ### Most list text held
 
 The most the chosen lists may come to together, as downloaded (before a
-download, as the catalogue says they usually are). The default is the same
-as "Largest list download", so every list this page offers can be chosen on
-its own (the biggest, Phishing Army, is about 3,100 KiB). wickd itself never
+download, as the catalogue says they usually are). The default, 12,288 KiB,
+fits every list this page offers chosen together (about 9,800 KiB; the
+biggest, Phishing Army, is about 3,100 KiB). wickd itself never
 holds the lists: the summary and the build read them, each in a process of
 its own that ends when it is done, and this limit bounds what they read.
 Measured (release build, synthetic lists of the usual sizes), what wickd's
@@ -491,7 +497,7 @@ the lists were held by reference, StevenBlack cost about 15 MB and
 StevenBlack with Hagezi Light about 21 MB. Choosing more than this is refused
 at this field, which opens Advanced details. A list you turn off has its
 download removed (low impact), so it is not read again. Unit: KiB. Default
-4096, range 256 to 65536.
+12288, range 256 to 65536.
 
 ### Longest a download may take
 
@@ -501,13 +507,21 @@ also applies. Unit: seconds. Default 15, range 5 to 300.
 
 ### Most blocked names
 
-The most names the blocklist may hold. dnsmasq keeps every name in its own
+The most names the blocklist may hold, counted after the chosen lists are
+joined: a name on two lists counts once, and a name a wildcard list already
+covers with its parent is left out. dnsmasq keeps every name in its own
 memory, each about 24 bytes in each of its two files (one answers IPv4
-questions, one IPv6; eight names to a line), so about 150,000 names fit
-every list above on its own; two big ones together usually do not. The
-plan counts the chosen lists' names and your own before anything runs, and
-the build refuses more than this. Unit: names. Default 150000, range 1000
-to 2000000.
+questions, one IPv6; eight names to a line): 500,000 names take about 24 MB
+of dnsmasq's memory, 2,000,000 about 96 MB. The default fits every list
+above chosen together (about 457,000 names before joining). The plan counts
+the joined names and your own before anything runs (until the next look
+has joined a list just downloaded, it counts that list's names as they
+are, the most they could be), and the build refuses more than this. The
+build itself joins the names in about 30 bytes each (one text of names and
+an 8-byte place per name), in a process of its own that ends when it is
+done: measured in release, joining two lists of 300,000 synthetic names
+that share 100,000 held about 27 MB beyond the files it wrote, in about a
+quarter of a second. Unit: names. Default 500000, range 1000 to 2000000.
 
 ### Most names in your own lists
 
