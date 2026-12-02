@@ -1215,6 +1215,15 @@ mod tests {
         }
     }
 
+    /// A switch and a select answer the pointer, as a button does.
+    #[test]
+    fn a_switch_and_a_select_answer_the_pointer() {
+        let css = minify(STYLE);
+        let hover = &css[css.find("@media (hover: hover) and (pointer: fine)").unwrap_or(0)..];
+        assert!(hover.contains("input.switch:not(:disabled):not(:checked):hover{background:"), "{hover}");
+        assert!(hover.contains("select:not(:disabled):hover{background-color:"));
+    }
+
     fn rules_for(selector: &str) -> String {
         fn walk(css: &str, selector: &str, out: &mut String) {
             let mut rest = css;

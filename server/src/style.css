@@ -2018,6 +2018,11 @@ main h1 { view-transition-name: wick-title }
   .subtabs li:not(.current) > a:hover, nav.menu ul.parts a:hover { background: rgb(var(--accent-rgb) / .08) }
   nav.sidebar li:not(.current) > a:hover, nav.sidebar summary:hover, nav.sidebar ul.after a:hover { background: rgb(var(--text-rgb) / .055) }
   nav.simple li:not(.current) > a:hover { background: rgb(var(--text-rgb) / .05) }
+  /* A switch and a select answer the pointer as a button does: a little
+     more of the text colour in what they are filled with. */
+  input.switch:not(:disabled):not(:checked):hover { background: color-mix(in srgb, var(--track), rgb(var(--text-rgb)) 8%) }
+  input.switch:not(:disabled):checked:hover { background: color-mix(in srgb, var(--on), rgb(var(--text-rgb)) 10%) }
+  select:not(:disabled):hover { background-color: color-mix(in srgb, var(--field-fill), rgb(var(--text-rgb)) 5%) }
   /* A chip and a fold's row answer the pointer too (UX-41). */
   .row:has(> a ~ a ~ a) > a:not(.button):hover { background-color: color-mix(in srgb, var(--chip-fill), rgb(var(--text-rgb)) 5%) }
   details.fold > summary:hover { background-color: rgb(var(--text-rgb) / .05) }
