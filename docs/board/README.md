@@ -90,37 +90,23 @@ in "Lanes and order".
 ## Owner
 
 One list, ordered by how much work waits on each answer. The groups follow the order the work
-comes in: the nine choices of [the space study](../research/space.md), which is the page the
-owner has now; the picks wave 2 needs; what the second designs ask; the fifteen choices of
+comes in: the picks wave 2 needs; what the second designs ask; the fifteen choices of
 [the hosting study](../research/hosting.md), whose page for the owner is published; then the
 older questions.
 Inside a group, the answer that frees the most comes first. "Waits" counts the tickets that
 cannot start, or cannot finish, without the answer. The first choice is the advice, where
 there is one. Nothing that waits on a question moves until the owner answers.
 
-**What blocks work today.** Four of the study's nine choices block the memory scenarios
-(F-84): **Q1, Q3, Q5 and the second half of Q7**. The other five block nothing: the study's
-first option is built as a named default, and the owner curates the number when ready.
-**OW-19** holds the one High that has no lane (UI-3). **OW-15** and **O25** hold 21 of
-wave 2's tickets between them. **OW-7** holds the first run of `wickd install` and every
-number only the board can show. **H1 and H5** hold storage and hosting: 35 stories and four of the
-architect's tickets under five epics, and nothing of them is built before the owner answers.
-H2, H4, H7, H8, H10, H13 and H14 each hold one or two stories more; the other six set order
-and defaults. **OW-27** is new and touches the memory scenarios: at today's caps wickd's memory
-adds up to 61.2 MiB, over the study's 48 MB for a small router.
+**What blocks work today.** The owner answered the space study and the hosting study on
+2026-12-01: every choice its option A (decisions A207 and A208), with `answers_held_most_mib` 16
+(OW-27). Those 26 questions are under Done now, and their work is Ready or waits only on its own
+first ticket: the profile setting (MS-1, then MS-4 to MS-13) and the hosting epics in H3's
+order (F-90's Personal VPN, F-89, F-88, F-92, F-91). **OW-19** holds the one High that has no
+lane (UI-3). **OW-15** and **O25** hold 21 of wave 2's tickets between them. **OW-7** holds the
+first run of `wickd install` and every number only the board can show.
 
 | id | Group | Question | Choices | Waits | What waits on it | Source |
 |---|---|---|---|---|---|---|
-| Q1 | space study | One switch for the two memory scenarios, or many? | (a) one word, `profile`, in `wickd.json`: `small` or `roomy`. It sets every cap's default; any single cap can still be set by hand; the installer writes the first value from the memory it finds and says so; wickd never changes it by itself. (b) the same switch, and the installer always writes `small`. (c) only today's separate caps: about twenty numbers tuned by hand, and no test can name "the roomy machine" | 3 | MS-1, then MS-4 and MS-8, and with them the second scenario's gate (MS-7). ARCH-16, ARCH-19 and the ledger are the same under every answer and do not wait | space study Q1; swarm-architect-2 2.2, 2.8, 7; P-25 |
-| Q3 | space study | What may one password check cost on a small router? | (a) small: 7 MiB and five passes; roomy: 19 MiB and two passes (today's). The same strength by OWASP's list; a hash made at one cost is checked at the other and replaced at the next correct login. (b) 19 MiB everywhere (today): one login holds as much as the small router's whole idle budget. (c) 47 MiB and one pass on roomy: more memory, no more strength | 1 | MS-5, with the security department's review. Since the door lane merged, an agent's token is checked this way once for each start of wickd, not on every call (BB-H1, in Testing) | space study Q3; swarm-architect-2 2.6, 7; P-31 |
-| Q5 | space study | Where does a month of monitor history live? | (a) small: an hour of detail and a day of p99s in memory (today); roomy: the same, and 30 days written to a file once an hour (about 16.6 MB of disk for 16 checks). (b) roomy keeps the 30 days in memory (16.6 MB). (c) a day for everyone (today) | 1 | MS-6: two designs, not two numbers. A file is one more writer, and wear on flash | space study Q5; swarm-architect-2 2.8, 7 |
-| Q7 | space study | How many backups are kept, and may a full list remove its oldest? | (a) small 5, roomy 50, and a full list removes its oldest by a plan (the study's advice; the architect gives none on the removing). (b) 10 everywhere, and a new backup is refused when the list is full (today). (c) 100 on roomy | 1 | the second half only: removing the oldest is wick deleting the owner's data by a rule, so the backups row of MS-4 waits for it. The number blocks nothing | space study Q7; swarm-architect-2 2.8, 7 |
-| Q2 | space study | The memory budgets | (a) small: 20 MB idle and 48 MB at the worst moment; roomy: 64 MB and 320 MB; both held by the gate and checked on the board. (b) 20 MB idle for both, and no budget for the worst moment. (c) roomy only, which gives up routers with 128 MB | 0 | nothing: the numbers of (a) are built as named defaults and the owner curates each. MS-7 holds whatever they are | space study Q2; swarm-architect-2 2.3, 2.7, 7; P-28 |
-| Q6 | space study | How big may block lists be? | (a) small: 85,000 names; roomy: 1,000,000 (a 47 MB file; dnsmasq about 100 to 150 MB, estimated). (b) today's path. (c) roomy 2,000,000 | 0 | nothing: lists by reference are merged (S-1, in Testing). One thing to settle with the answer: the shield lane has since made 150,000 names the default for every router, so that each offered list can be chosen alone (UI-1); the study's "small: 85,000" did not know that | space study Q6; b1-shield |
-| Q8 | space study | Plans and looks kept | (a) small: 8 plans, and a look reused for 2 s; roomy: 64 plans and 10 s. (b) 32 plans and 2 s for both (today). (c) roomy reuses a look for 30 s: faster pages, numbers up to 30 s old | 0 | nothing: the answers row waits for ARCH-17, not for the owner; the plans' bound is merged (RQ-H4, in Testing) | space study Q8 |
-| Q9 | space study | Connections at once | (a) small 64, roomy 512, and 8 for one address in both. (b) 256 for both (today). (c) small 32, roomy 1,024 | 0 | nothing: the send limit it waited for is merged (RUN-3, in Testing) | space study Q9 |
-| Q4 | space study | How big may the journal get? | (a) small: 1 MiB and four put-aside files (5 MiB, today's); roomy: 16 MiB and eight (144 MiB, about a year and a half of a busy home). (b) 5 MiB everywhere. (c) on 16 MB of flash, the journal in memory and only change lines on flash: lines are lost at a power cut | 0 | nothing: the mend it waited for is merged (RUN-1, in Testing) | space study Q4 |
-| OW-27 | space study | wickd's memory at today's caps adds up to 61.2 MiB; the study's small budget is 48 MB. Which gives? | (a) halve the one largest line: answers nobody has taken yet may hold 16 MiB, not 32 (`answers_held_most_mib`); the sum is then about 45 MiB. (b) keep 32 MiB and raise the small budget: a crowd of slow clients is what the line guards against (RUN-12). (c) leave both until the board has measured real memory (RUN-4, RUN-5) | 2 | MS-7's test holds today's sum under 72 MiB and no more; the profile's two budgets (MS-1, MS-4) are set against this number. Q2 (the budgets) and Q9 (connections at once) are the same question from the study's side | b4-steady, part 2, "MS-7: what is built, what waits"; the ledger: answers 2 MiB, answers not taken 32 MiB, one password check 19 MiB, wickd at start 8 MiB |
 | OW-15 | wave 2 | Does Tailscale become a job of its own, and is it called the "Anywhere network"? | (a) a job of its own, with that name; (b) a job of its own, with a name the owner picks; (c) it stays a way of the tunnel | 12 | ARCH-5, then F-25, F-26, F-27, F-28, F-29, F-72, F-73, F-74; and F-30, F-23, F-24, which follow ARCH-5 | swarm-architect 2, 8; P-8 |
 | O25 | wave 2 | Does each network get a name and address server of its own? | (a) yes: every routed network gets its own dnsmasq, with one folder for each network; (b) no: NetworkManager's one folder stays, so guests can look up home names and IPv6 runs on one network only | 9 | F-68, then F-69, F-70, F-71, F-38, NW3-01, F-9, F-17, F-19 | swarm-architect 1, 8; P-6; architecture O25 |
 | OW-19 | wave 2 | A task that takes several jobs: one Keep for each, or one for all? | (a) a recipe: a few answers fill each job's form; the answers are kept, and each job's step is proposed, checked, applied and kept on its own when its turn comes; (b) one plan across jobs with one Keep, which changes "one change at a time" (A55) | 4 | F-7, UI-3 (a High: six plans to open a door), F-86, F-27. The second designs moved the recipes up: they are what makes several networks usable at all | swarm-architect 8; swarm-architect-2, its first table; P-7 |
@@ -134,22 +120,6 @@ adds up to 61.2 MiB, over the study's 48 MB for a small router.
 | OW-24 | second designs | Does the owner's own state page show personal rows at once, or behind one more click? | (a) at once, as the design is drawn; (b) behind one more click | 0 | nothing: ST-6 builds (a), and the other is one switch | swarm-architect-2 7 |
 | OW-25 | second designs | The code rule's three limits | (a) a function at most 100 lines, a file at most 1,500 lines outside its tests, nesting at most 6 levels: 71 known exceptions as built, each with a ticket; (b) the owner's own numbers: tighter makes the list of exceptions longer, looser makes it shorter | 0 | nothing: CR-1 is merged with (a), and each limit is one named constant the owner may move | swarm-architect-2 3.4, 7; P-29; b2-structure P-1; ARCH-15 |
 | OW-28 | second designs | More than one admin, and an account that may only look: build it as designed? | (a) yes, as the admin access chapter has it ("More than one admin"). (b) one owner only, as today | 1 | F-65 | b5-door, its P-3; features 14.7 |
-| H1 | hosting | What does "the proton kind" mean here? | (a) add-ons that wick supports, offered by hardware, over one general base; and, as a small extra, wick as a client of outside services (H13). (b) only the client reading: a provider's VPN as the way out and a cloud drive for copies, nothing hosted. (c) only the general base ("run anything"), no catalogue | 39 | everything of storage and hosting: the 35 stories under F-88 to F-92 and ARCH-20, ARCH-21, ARCH-25, ARCH-26. (b) would leave AD-11 and little else | the hosting study, "Choices for the owner"; swarm-architect-3 8.3 and 12 |
-| H5 | hosting | Where does hosting's code live? | (a) a second package, `packages/addons`, built into the one `wickd` by default and left out by a build switch; about 1.0 to 1.4 MB, so the program would be 10.0 to 10.7 MB of 12,000,000 with the first designs' lanes. (b) more jobs inside the router package. (c) a second program with its own budget | 32 | AD-2 with ARCH-20, and through it every story that lives in the package: all of RM and SR, AD-3, AD-5 to AD-10 and AD-12, RC-1 to RC-4 and RC-6 | the hosting study, "Choices for the owner"; swarm-architect-3 8.3 and 12 |
-| H2 | hosting | How does a hosted thing run? | (a) a room is a sandboxed systemd service, and Podman makes the same room for images (40.7 MB installed, only when the owner turns images on). (b) Podman for everything. (c) small virtual machines. (d) Docker: not advised | 2 | RM-7, and AD-10 behind it; the room module's two adapters (RM-1) are written for (a) | the hosting study, "Choices for the owner"; swarm-architect-3 8.3 and 12 |
-| H4 | hosting | May anything outside the catalogue be hosted? | (a) yes, as "host your own": images only, in the same room, off until the owner writes one line in `wickd.json` by hand, and only where 2 GB are left after the reserve. (b) no: the catalogue only. (c) yes, with a hand on the box the first time | 2 | RM-7, and AD-10 behind it | the hosting study, "Choices for the owner"; swarm-architect-3 8.3 and 12 |
-| H7 | hosting | What storage is required, and what is optional? | (a) a store that is its own file system for every add-on but the VPN: on a drive of its own by default, on the system drive only as a fixed-size image, never on a router's flash; stores wick prepares are btrfs. (b) ext4 everywhere: no kept moments, no size for a shelf. (c) wick never formats | 2 | SR-3 and SR-6; SR-4 and SR-5 stand on (a) | the hosting study, "Choices for the owner"; swarm-architect-3 8.3 and 12 |
-| H8 | hosting | Is stored data encrypted by default? | (a) yes on stores wick prepares, with a key file on the system drive and a recovery passphrase shown once. (b) no by default; the owner turns it on. (c) yes, with a passphrase typed on the admin page after every start | 2 | SR-3 and SR-6 | the hosting study, "Choices for the owner"; swarm-architect-3 8.3 and 12 |
-| H10 | hosting | How do people with their own tailnet, or with no mesh at all, reach a service? | (a) reach by the room's own address first; then a mesh door for each service, once a session is tied to its address (ARCH-23); then a WireGuard end of wick's own. (b) invite them into the owner's tailnet. (c) Tailscale Services: a name, an address and a certificate for each service | 1 | RC-4 | the hosting study, "Choices for the owner"; swarm-architect-3 8.3 and 12 |
-| H13 | hosting | Outside services: the second reading | (a) a provider's WireGuard file as a plan in the tunnel job now; a cloud drive as a place for the second copy later. (b) neither. (c) both now | 1 | AD-11 | the hosting study, "Choices for the owner"; swarm-architect-3 8.3 and 12 |
-| H14 | hosting | Who turns on the Raspberry Pi's memory controller? | (a) the owner, by hand, from the exact line the page shows: wick writes no boot file. (b) wick, by a plan with a restart: the one plan Keep could not undo. (c) `wickd install` offers it as a step | 1 | RM-3's words for a Pi | the hosting study, "Choices for the owner"; swarm-architect-3 8.3 and 12 |
-| H3 | hosting | Which add-ons come first? | (a) the Personal VPN, the store, streaming by direct play, the backup server with an append-only target, then file share and Time Machine. (b) file share first, as every router does. (c) only the three the owner named, no file share | 0 | the order of AD-5 to AD-10, not whether they start | the hosting study, "Choices for the owner"; swarm-architect-3 8.3 and 12 |
-| H6 | hosting | How much memory is kept back for routing? | (a) worked out once by the plan that turns hosting on, shown in it, then the owner's number; never under 256 MB. (b) a fixed share: half. (c) fixed numbers by profile: 256 MB small, 1,024 MB roomy | 0 | a default in RM-3; the third record also asks for the floor itself (OW-26) | the hosting study, "Choices for the owner"; swarm-architect-3 8.3 and 12 |
-| H9 | hosting | What does the mesh see by default? | (a) nothing: each add-on asks who may reach it when it is turned on, and "home only" is offered first. (b) every add-on open to the owner's whole mesh. (c) home sees nothing either: every device is named | 0 | a default in RC-1 | the hosting study, "Choices for the owner"; swarm-architect-3 8.3 and 12 |
-| H11 | hosting | Which hardware classes get hosting at all? | (a) machines with systemd and at least 256 MB left after the reserve: a Pi with 2 GB or more, the board, any PC; flashed OpenWrt routers get the Personal VPN and known servers, and say why. (b) also write the procd way now. (c) roomy machines only | 0 | what AD-1's judge says; feature 13.26 | the hosting study, "Choices for the owner"; swarm-architect-3 8.3 and 12 |
-| H12 | hosting | What may "known servers" do to a machine wick does not own? | (a) ask and point, never change: a name, a health check, a wake-up packet, who on the mesh may reach it, and its use as a place for copies. (b) also read its state with a read-only token. (c) names only, as today | 0 | the reach of RC-5 and SR-7 | the hosting study, "Choices for the owner"; swarm-architect-3 8.3 and 12 |
-| H15 | hosting | Is the owner's password enough to turn hosting on? | (a) for add-ons of the catalogue, yes: apply mode, the password asked again, and an agent's plan waits for the owner; "host your own" also needs the line in `wickd.json`. (b) the line for all hosting. (c) the password for everything | 0 | a rule in RM-3 and RM-7 | the hosting study, "Choices for the owner"; swarm-architect-3 8.3 and 12 |
-| OW-26 | hosting | What the third designs ask beside the fifteen choices: the words (add-on, room, store, shelf, kept moment, second copy, known server); whether old kept moments are removed by a rule; whether a door from the internet may ever lead to a room; whether streaming may stand on the home network until the finder exists; the floor of the reserve, and the bounds of the board check | each has the architect's proposal: the words as written; yes, by the counts the owner set; yes, by the owner's own line on the door forwarding page; the owner's call; 256 MB | 0 | defaults and names in RM-3, RM-8, SR-5, AD-6 and RC-1; none stops a story from starting | swarm-architect-3 12, items 2 to 6; the owner, 2026-12-01, twice; decision A164 |
 | OW-7 | older | May wick's five service units be enabled on the board (first guard, helper, the two boot stages, wickd)? | (a) yes, the owner present: `nft -c -f` of both guard files first, observe mode first; (b) not yet: keep running it by hand, read-only | 10 | the first run of `wickd install` on a Linux machine (F-55 is merged and has never run on one: it is the command that enables these units); O14, O22, O31; then O1, O28, F-22, NW3-01; RUN-4 and RUN-5, which only the board's own allocator settles; and every row of "Only the board can show" | [round2-board](../judging/round2-board.md) "Not tried"; architecture O22 |
 | OW-8 | older | May the board be cleaned before that run, and of what? The repository knows only what was recorded: three container bridges, two unused hotspot profiles, throwaway folders of the read-only runs | (a) leave everything; (b) only what wick's own runs left; (c) the unused profiles and container networks too | 1 | O14 | the lead's brief; [parity](../parity.md) part 0 |
 | OW-13 | older | Which earlier "not planned" decisions do the words "every possible feature" open again? The architect's designs open three (the finder, the address relay, the numbers door, with SNMP last), and the owner's words on storage and hosting open five more (A164: a drive shared at home, media, a web server, apps and containers, a service shown to the tailnet). Still closed: lights and the reset button; upgrade by image; Wi-Fi bridge links and mesh | open or keep closed, one by one | 4 | F-60, F-59, F-40, F-41 | features † rows |
@@ -225,7 +195,7 @@ not lost; each cell says which lane takes it, or what it waits for.
 | ARCH-3 | A change in flight is three modules the lifecycle keeps in step by hand | Medium | M | lifecycle, second round, part 2 (in part, merged `a31cf96`); the rest: install, third round | the rest: one place still writes on the machine outside a plan: `boot.rs`, loading the first guard at boot (`put_back_guard`). Its row in the structure test stays | ARCH; it closes RQ-M3 with the lifecycle builder's P-1 and P-2, and takes RQ-M5's last place in `boot.rs`; it goes before F-46 and F-79. Two tests say "only the applier runs a command" now (the structure test's number 9 and the lifecycle's own text search): one can go here (b2-structure); as built: the keeper holds the change in flight, and four of the five places go through one door (`lifecycle::outside_a_plan`), each allowed only to write or only to remove |
 | UX-45 | Tiles are 104 to 168 px by page; two hold a sentence | Low | S | pages, part 1 (in part, merged `e86d931`); the rest: the jobs' sweep | the rest: two tiles hold a sentence, which is the jobs' own words (with UX-42) | UX, round 5; the rest of UX-23; `server/src/concepts.rs:364` and `style.css` (b1-ux needs 4); the jobs' values (needs 7); a tile's name clamps to two lines |
 | ARCH-13 | 26 of the server's 35 modules are one circle, through `main.rs` | Medium | M | steady, part 2 (in part, merged `454ab73`); the rest: lifecycle and pages | the rest: five server modules still go round. `lifecycle.rs:966` fetches the guard's fact from `boot` (the lifecycle lane's line), and `html` with `look` ends with ARCH-10 (the pages lane, running) | ARCH; the architect's CR-4; with ARCH-9. Two of its lines are in `lifecycle.rs` and one in `schedule.rs`, the lifecycle second round's files. Its deletion test no longer holds: without `main.rs` the server's circle is one of 22 modules now, not one of 10 and one of 7 (b2-structure); the structure test prints every use inside it. With it: the two `on_connect` functions that both find the TCP stream (b1-steady); The joins lane is in: it starts now. Its three uses in `lifecycle.rs` and `schedule.rs` are the lifecycle builder's to turn round, and `html.rs:53` with `look.rs:41` is the pages lane's; as built: `Wick` left `main.rs`, and the circle of server modules fell from 26 to 5 |
-| MS-7 | The gate for both budgets: the ledger, the two memory runs, the crowd | T1 | M | steady, part 2 (in part, merged `58a95d8`); the rest: the board, and the owner | the rest: the two memory runs and the crowd's memory (Linux or the board only); the second profile after MS-1 (the owner's Q1). The ledger itself is over the small budget: OW-27 | swarm-architect-2 2.7 and 2.9; under F-84; P-28; the send limit is merged (RUN-3, in Testing); as built: a ledger adds up wickd's memory at its caps, table by table: 61.2 MiB today, held under 72 MiB by a test |
+| MS-7 | The gate for both budgets: the ledger, the two memory runs, the crowd | T1 | M | steady, part 2 (in part, merged `58a95d8`); the rest: the board, and the owner | the rest: the two memory runs and the crowd's memory (Linux or the board only); the second profile after MS-1 (Q1 decided, A208). The ledger's 61.2 MiB comes to about 45 with the 16 MiB answers default (A208) | swarm-architect-2 2.7 and 2.9; under F-84; P-28; the send limit is merged (RUN-3, in Testing); as built: a ledger adds up wickd's memory at its caps, table by table: 61.2 MiB today, held under 72 MiB by a test |
 | W-3 | Keep the last scan answer a few minutes, so neighbours do not vanish after 30 s | Low | S | lifecycle, part 1 (in part, merged `ee02c86`); the rest: a small design in core | the rest: the page does not say how old a survey is. The age never reaches the job: `Ask` would return it beside the answer, and `Answers` keep it (b5-wifi need 1); or the server says "read N min ago" under any job's facts from the look's own time | swarm-wifi W-3; the Wi-Fi's two sentences no longer say "30 s" (`c82bd6c`) |
 | UX-43 | A history's figures are still one sentence of 154 to 200 characters; the live graph has no time marks | Low | S | steady, part 1 (in part, merged `5a93cf5`); the rest: steady, third round | the rest: the live graph has no time marks (`graphs.rs`) | UX, round 5; the rest of UX-9; the figures are tiles since steady's part 1 merged (after the critic looked); K-74 was the planner's row for it |
 
@@ -419,6 +389,12 @@ the ticket is not on its list. "Lanes and order" says which lane comes when.
 | K-102 | Four places in the documents are behind wave 5: a masked unit at install, the study's line on a program that will not die, the laptop's four tasks, and the glossary's "talk, door, change" | Low | S | docs, fourth round |  | the architect, at `5f335ec`: the glossary row still says talk is only counted, and it has a share of its own since RUN-13; b5-small needs 2 and 3 (`README.md:173-176`, `docs/engineering/working.md` section 11, word for word); b5-machine needs (`docs/research/hosting.md:240`, README "Try it on a laptop") |
 | K-103 | The reserved test ranges count as "on the internet" for every fetch wick makes (192.0.2/24, 198.51.100/24, 203.0.113/24, 198.18/15) | Low | S | shield and links, third round |  | SEC, the short look, "what no ticket covers"; b5-small, seen: one rule now lives in `fetch_pin` |
 | K-104 | The home network plans again when a form with an added network is sent a second time | Low | S | machine, third round | to be seen again first: the builder saw it once and did not chase it | b5-machine, seen, while walking the guest network on the lab |
+| MS-1 | The switch: `profile` in `wickd.json` (`small` or `roomy`), the one table of roomy values, and where each value in use came from | T1 | M | scenarios | decided (A208, Q1): the first of the profile lane | swarm-architect-2 2.2 and 2.9; under F-84; P-25; one line in `main.rs` |
+| F-90 | Add-ons: servers wick itself joins in and supports (a personal VPN, a backup server, a streaming server, others), each offered only where the machine can carry it | T2 | L | add-ons | first in H3's order (decided, A207): the Personal VPN, which needs no room or store; then streaming by direct play and the backup server, after F-88 and F-89. Its stories AD-1 to AD-12, with ARCH-20, ARCH-25 and ARCH-26 | the owner (A164), first: "inbuilt servers like the backup server"; later the same day: "So, we can use the proton kind. For a personal VPN, backup server, streaming server or other services. Based on hardware, these can addon the best value as they add direct integration and support." The lead's reading: a short suite that wick joins in and supports. Features 13.2, 13.14, 13.15, 13.26; its personal VPN stands on the tunnel job and the anywhere network |
+| F-89 | Storage: drives, shares, quotas, disk health | T2 | L | store | second in H3's order (decided, A207: H7 and H8 option A): the store. Its stories SR-1 to SR-9 | the owner (A164): "a router with a space and hosting"; features 13.1, 13.13, 13.17, 13.18, 13.19, 13.21, 13.22; F-63 is its first story |
+| F-88 | Hosted services: the owner's own service runs on the router, kept apart from the router's own work | T2 | L | rooms | third: the room that streaming and the backup server run in (decided, A207: H1, H2, H4, H5, H14 option A). Its stories RM-1 to RM-8 | the owner, 2026-12-01 (decision A164): "The local servers should be possible to hold or host personal servers or services", and "how can we separate out the security?"; features 13.8, 13.10, 13.16, 13.20, 13.25; the third designs call the thing a room: a walled service that one module makes, for a program of the base system or for an image |
+| F-92 | Reach over the owner's own tailnet or mesh, for each service and each person | T2 | L | reach | fourth (decided, A207: H10 option A). Its stories RC-1 to RC-4 and RC-6; ARCH-23 | the owner (A164): "they can connect to this using their own tailscale or their personal mesh"; features 7.33, 13.24 |
+| F-91 | Known servers: one that already runs at home, which wick knows by name, door, health and reach | T2 | L | reach | fifth (decided, A207: H12 option A). Its story RC-5 | the owner (A164): "integrations for the existing home servers"; features 13.23; a name for a service and help choosing how to reach it are built (13.4, 13.5) |
 
 ## Backlog
 
@@ -468,7 +444,7 @@ the ticket is not on its list. "Lanes and order" says which lane comes when.
 | F-41 | Mesh, and more access points set up from one place | T3 | L | relay | a board whose radio lists mesh point; OW-13 | features 9.5, 9.6 |
 | F-43 | IPv6 passed down when the provider gives one small block | T3 | M | relay | O23 | features 9.18 |
 | O7 | wick's journal lines also go to the system log, so a log server carries them off the router | T3 | S | monitor | RUN-1 and RUN-2 were seen mended in round 5: it can start | architecture O7 (rest); features 11.52; the architect's M7; P-19; `main.rs` is free |
-| F-51 | The numbers door: a page of numbers for monitoring tools; which jobs are read on a timer | T3 | M | monitor | ARCH-2; BB-H1 and RUN-3 seen mended in round 5 (both in Testing) | features 11.23, 11.27, 11.46; the architect's M1; P-15 |
+| F-51 | The numbers door: a page of numbers for monitoring tools; which jobs are read on a timer | T3 | M | monitor | ARCH-2; BB-H1 (decided, A207) and RUN-3 seen mended in round 5 (both in Testing) | features 11.23, 11.27, 11.46; the architect's M1; P-15 |
 | F-78 | Limits: a number may have a line it should not pass | T2 | M | monitor | ARCH-2 | features 11.37; the architect's M3; P-16; NET-3 went first (merged): a limit on speed alone misses a link that loses packets. Slow and lossy are two rules of one shape (a number, a window, a limit), so they can be rows like `WATCHED` (b2-health) |
 | F-46 | News told: a message when something is wrong, to a place the owner armed | T1 | L | monitor | ARCH-2, F-78, ARCH-3, OW-18 | features 11.35, 8.25; the architect's M4; P-17; its rating is reviewed by the security department before it merges (SEC-1's lesson) |
 | F-79 | Step times: how long each step of a change took | T3 | S | monitor | ARCH-3 (the same files) | features 11.28; the architect's M5 |
@@ -507,34 +483,31 @@ the ticket is not on its list. "Lanes and order" says which lane comes when.
 | F-59 | A wick image for a router model: the base, a seam for the service manager, plain ways, switch ports, upgrade by image | T1 | L | image | O29, OW-2 | features 2.6, 12.15, 12.16; drop-in 5 to 7 |
 | F-60 | Lights that mean something; a reset button that works | T2 | M | image | O29, OW-13 | features 12.19; drop-in 8.1 #19 |
 | F-62 | Pages in other languages | T2 | L | pages | the pages lane | features 12.26 |
-| F-63 | A USB drive shared at home (a storage package) | T2 | L | hosting | F-89, of which it is the first story; so the hosting study and OW-26 | features 13.1; drop-in 8.1 #6; the owner's A164 opened the earlier decision again |
+| F-63 | A USB drive shared at home (a storage package) | T2 | L | hosting | F-89, of which it is the first story; hosting decided (A207) | features 13.1; drop-in 8.1 #6; the owner's A164 opened the earlier decision again |
 | F-64 | Certificates and one front door for home services | T3 | L | hosting | the hosting study: it says where a front door for home services stands | features 13.6, 13.7, 9.20; it was the links lane's before A164 |
-| F-88 | Hosted services: the owner's own service runs on the router, kept apart from the router's own work | T2 | L | rooms | its stories: RM-1 to RM-8; the owner's answers (H1 and H5 for all of it; H2, H4 and H14 for three stories) | the owner, 2026-12-01 (decision A164): "The local servers should be possible to hold or host personal servers or services", and "how can we separate out the security?"; features 13.8, 13.10, 13.16, 13.20, 13.25; the third designs call the thing a room: a walled service that one module makes, for a program of the base system or for an image |
-| ARCH-21 | The helper's unit check knows one shape, and it lives far from who writes the unit | Medium | M | rooms | with RM-1 and RM-2; the owner's answers (H1, H5) | swarm-architect-3 8.1; `server/src/helper_content.rs` `unit_problem`; P-35 |
+| ARCH-21 | The helper's unit check knows one shape, and it lives far from who writes the unit | Medium | M | rooms | with RM-1 and RM-2; decided (A207: H1, H5) | swarm-architect-3 8.1; `server/src/helper_content.rs` `unit_problem`; P-35 |
 | RM-1 | The room module: a room, its wall lines, the text of its unit and its link, the reader | T2 | M | rooms | AD-2 | swarm-architect-3 8.2; under F-88 |
 | RM-2 | The helper learns the room's shapes from the module | T2 | M | rooms | ARCH-21, RM-1; the security department reads the design first | swarm-architect-3 8.2; under F-88 |
-| RM-3 | The rooms job: on and off, the slice, the controller check, its numbers | T2 | M | rooms | RM-1; H14 for its words on a Pi | swarm-architect-3 8.2; under F-88 |
+| RM-3 | The rooms job: on and off, the slice, the controller check, its numbers | T2 | M | rooms | RM-1; H14 (decided, A207) for its words on a Pi | swarm-architect-3 8.2; under F-88 |
 | RM-4 | The wall and a room's link, loaded before the network | T2 | M | rooms | RM-3 | swarm-architect-3 8.2; under F-88 |
 | RM-5 | The rooms' own log and its limits | T2 | S | rooms | RM-3 | swarm-architect-3 8.2; under F-88 |
 | RM-6 | Pressure and stopped rooms as watched numbers with limits; the rooms in the state view | T2 | S | rooms | ARCH-2, F-78; ST-2 | swarm-architect-3 8.2; under F-88 |
-| RM-7 | The image adapter and "host your own", with its switch in `wickd.json` | T2 | L | rooms | RM-4; H2 and H4 | swarm-architect-3 8.2; under F-88 |
+| RM-7 | The image adapter and "host your own", with its switch in `wickd.json` | T2 | L | rooms | RM-4; H2 and H4 (decided, A207) | swarm-architect-3 8.2; under F-88 |
 | RM-8 | The board list for rooms: three checks, run and written down | T2 | S | rooms | RM-4; the board | swarm-architect-3 8.2; under F-88 |
-| F-89 | Storage: drives, shares, quotas, disk health | T2 | L | store | its stories: SR-1 to SR-9; the owner's answers (H7, H8 for two of them) | the owner (A164): "a router with a space and hosting"; features 13.1, 13.13, 13.17, 13.18, 13.19, 13.21, 13.22; F-63 is its first story |
 | SR-1 | Drives seen: the `lsblk` reader and the store's boards for tests | T2 | S | store | AD-2 | swarm-architect-3 8.2; under F-89 |
 | SR-2 | The store job, plain way: adopt, a mount nothing waits for, eject | T2 | M | store | SR-1, ARCH-21 | swarm-architect-3 8.2; under F-89 |
-| SR-3 | Prepare a store: a file on the system drive (undone), or a drive (a request) | T2 | M | store | SR-2; H7 and H8 | swarm-architect-3 8.2; under F-89 |
+| SR-3 | Prepare a store: a file on the system drive (undone), or a drive (a request) | T2 | M | store | SR-2; H7 and H8 (decided, A207) | swarm-architect-3 8.2; under F-89 |
 | SR-4 | The `btrfs` way: shelves, each with a size | T2 | M | store | SR-2 | swarm-architect-3 8.2; under F-89 |
 | SR-5 | Kept moments by a timetable line, hidden from rooms | T2 | M | store | SR-4 | swarm-architect-3 8.2; under F-89 |
-| SR-6 | Lock with a key: the unlock unit, the key made by root, the passphrase shown once | T2 | M | store | SR-3; H8 | swarm-architect-3 8.2; under F-89 |
+| SR-6 | Lock with a key: the unlock unit, the key made by root, the passphrase shown once | T2 | M | store | SR-3; H8 (decided, A207) | swarm-architect-3 8.2; under F-89 |
 | SR-7 | The second copy: to another drive, to a known server | T2 | M | store | SR-2; RC-5 | swarm-architect-3 8.2; under F-89 |
 | SR-8 | Health: fullness, wear and heat as numbers; "safe to remove" | T2 | S | store | SR-2 | swarm-architect-3 8.2; under F-89 |
 | SR-9 | The router's own backups kept on the store or a known server | T2 | S | store | SR-2 | swarm-architect-3 8.2; under F-89 |
-| F-90 | Add-ons: servers wick itself joins in and supports (a personal VPN, a backup server, a streaming server, others), each offered only where the machine can carry it | T2 | L | add-ons | its stories: AD-1 to AD-12, with ARCH-20, ARCH-25 and ARCH-26; the owner's answers (H5 first: it holds the package, and so all of it) | the owner (A164), first: "inbuilt servers like the backup server"; later the same day: "So, we can use the proton kind. For a personal VPN, backup server, streaming server or other services. Based on hardware, these can addon the best value as they add direct integration and support." The lead's reading: a short suite that wick joins in and supports. Features 13.2, 13.14, 13.15, 13.26; its personal VPN stands on the tunnel job and the anywhere network |
-| ARCH-20 | The server knows one package, so a second has no place to plug in | Medium | M | add-ons | with AD-2; the owner's H5 (where hosting's code lives) | swarm-architect-3 8.1; `registry::` is written 59 times in 14 server files; P-33. For the lead to copy into `issues/ARCH.md` |
-| ARCH-25 | A way can say which programs it needs, not what hardware | Low | S | add-ons | the owner's answers (H1); AD-1 builds it | swarm-architect-3 8.1; `core/src/declare.rs` `Need`, `Thing`; P-32 |
-| ARCH-26 | wick can say how to install what a way needs, and cannot install it | Low | M | add-ons | the owner's answers (H1); the security department's rating: it is the first plan that adds a program to the machine | swarm-architect-3 8.1; `jobs/software/mod.rs` `missing_card`; AD-4 builds it |
+| ARCH-20 | The server knows one package, so a second has no place to plug in | Medium | M | add-ons | with AD-2; decided (A207: H5, `packages/addons`) | swarm-architect-3 8.1; `registry::` is written 59 times in 14 server files; P-33. For the lead to copy into `issues/ARCH.md` |
+| ARCH-25 | A way can say which programs it needs, not what hardware | Low | S | add-ons | decided (A207: H1); AD-1 builds it | swarm-architect-3 8.1; `core/src/declare.rs` `Need`, `Thing`; P-32 |
+| ARCH-26 | wick can say how to install what a way needs, and cannot install it | Low | M | add-ons | decided (A207: H1); the security department's rating: it is the first plan that adds a program to the machine | swarm-architect-3 8.1; `jobs/software/mod.rs` `missing_card`; AD-4 builds it |
 | AD-1 | What a way needs of the hardware (fit) in its declaration, and one judge | T2 | S | add-ons | ARCH-25 agreed | swarm-architect-3 8.2; under F-90 |
-| AD-2 | The package `packages/addons`, the server's one list of packages, and the four "pays nothing" tests | T2 | M | add-ons | ARCH-20; H5 | swarm-architect-3 8.2; under F-90 |
+| AD-2 | The package `packages/addons`, the server's one list of packages, and the four "pays nothing" tests | T2 | M | add-ons | ARCH-20; H5 (decided, A207) | swarm-architect-3 8.2; under F-90 |
 | AD-3 | The catalogue page `/add-ons` | T2 | M | add-ons | AD-1, AD-2 | swarm-architect-3 8.2; under F-90 |
 | AD-4 | "Install what this way needs" | T2 | M | add-ons | ARCH-26 agreed; the security department's review | swarm-architect-3 8.2; under F-90 |
 | AD-5 | Backup server, the append-only target | T2 | M | add-ons | RM-4, SR-2, RC-1 | swarm-architect-3 8.2; under F-90 |
@@ -543,15 +516,13 @@ the ticket is not on its list. "Lanes and order" says which lane comes when.
 | AD-8 | File share; its first task: does Samba run without being root | T2 | L | add-ons | RM-4, SR-2, RC-1; RM-7 if it must be root inside | swarm-architect-3 8.2; under F-90 |
 | AD-9 | Backup server, the Time Machine way | T2 | M | add-ons | AD-8 | swarm-architect-3 8.2; under F-90 |
 | AD-10 | Streaming, the Jellyfin way | T2 | M | add-ons | RM-7, AD-6 | swarm-architect-3 8.2; under F-90 |
-| AD-11 | A provider's WireGuard file as a plan | T2 | M | add-ons | H13 | swarm-architect-3 8.2; under F-90 |
+| AD-11 | A provider's WireGuard file as a plan | T2 | M | add-ons | H13 (decided, A207) | swarm-architect-3 8.2; under F-90 |
 | AD-12 | Chapters, layout items, the features and parity rows | T2 | S | add-ons | each add-on as it lands | swarm-architect-3 8.2; under F-90 |
-| F-91 | Known servers: one that already runs at home, which wick knows by name, door, health and reach | T2 | L | reach | its story: RC-5; the owner's answers (H12) | the owner (A164): "integrations for the existing home servers"; features 13.23; a name for a service and help choosing how to reach it are built (13.4, 13.5) |
-| RC-5 | Known servers: health and reach by suggestion | T2 | S | reach | the owner's answers (H1, H12); nothing else | swarm-architect-3 8.2; under F-91 |
-| F-92 | Reach over the owner's own tailnet or mesh, for each service and each person | T2 | L | reach | its stories: RC-1 to RC-4 and RC-6; ARCH-23; the owner's answers (H10) | the owner (A164): "they can connect to this using their own tailscale or their personal mesh"; features 7.33, 13.24 |
+| RC-5 | Known servers: health and reach by suggestion | T2 | S | reach | decided (A207: H1, H12); nothing else | swarm-architect-3 8.2; under F-91 |
 | RC-1 | Reach rows: an add-on's own table and the door mark | T2 | M | reach | RM-4 | swarm-architect-3 8.2; under F-92 |
 | RC-2 | A room's name at home | T2 | S | reach | RC-1 | swarm-architect-3 8.2; under F-92 |
 | RC-3 | The mesh by the room's own address | T2 | M | reach | RC-1; F-29 (the anywhere network offers home) | swarm-architect-3 8.2; under F-92 |
-| RC-4 | Mesh doors | T2 | M | reach | ARCH-23; H10 | swarm-architect-3 8.2; under F-92 |
+| RC-4 | Mesh doors | T2 | M | reach | ARCH-23; H10 (decided, A207) | swarm-architect-3 8.2; under F-92 |
 | RC-6 | Found from home: the finder pairs home with the rooms | T2 | S | reach | F-37 (the finder) | swarm-architect-3 8.2; under F-92 |
 | K-28 | Settings from DD-WRT: what is still left out (a second radio, doors for chosen senders, the country, priority rules, VLANs, tunnels' keys, the public name, a third Wi-Fi name) | T2 | M | flow, second round | F-20, F-6, F-11 for the rest; K-43 is its two parts that can start | drop-in 10.3; features 12.8; NET-16, NET-14 |
 | K-31 | Small parts the job pages say are not built: a usage period from a chosen day; sticky timeouts in load balancing; names through a tunnel's own name server; probes tied to one uplink; a secret per RADIUS server | T3 | M |  |  | parity, Status lines of usage, load-balancing, road-rules, health-checks, wireless-network |
@@ -563,11 +534,15 @@ the ticket is not on its list. "Lanes and order" says which lane comes when.
 | F-83 | The state view: every table wick keeps in memory, on disk or reads from the machine, what each row means, and which step of the lifecycle reads and writes it (a page, an API, an MCP read) | T3 | L | state | its stories: ST-1 to ST-9; ARCH-17 for a row per question | the owner's bar; features 11.53; swarm-architect-2 1 |
 | ST-3 | The other twelve machine tables | T3 | S | state | ST-2 | swarm-architect-2 1.7; under F-83 |
 | ST-8 | The agent tool `state`, the eighth, with scope `read` | T3 | S | state | ST-6; OW-23 | swarm-architect-2 1.5 and 1.7; under F-83; nothing secret, no personal row, no other asker's plan, no journal line |
-| F-84 | Two memory scenarios: a small router within the 20 MB budget, and a machine with about 1 GB that is fast | T1 | L | scenarios | its stories: MS-1 and MS-4 to MS-8, with ARCH-16 and ARCH-19; the owner's Q1, Q3, Q5 and Q7 for four of them | the owner's bar; features 12.27, 12.28; swarm-architect-2 2; RUN-4, RUN-5 and O31 are its first numbers |
-| MS-1 | The switch: `profile` in `wickd.json` (`small` or `roomy`), the one table of roomy values, and where each value in use came from | T1 | M | scenarios | Q1 | swarm-architect-2 2.2 and 2.9; under F-84; P-25; one line in `main.rs` |
-| MS-4 | The rows of the roomy table, switched on one by one: plans, connections, the journal, names, answers; then the small defaults that change | T1 | S | scenarios | MS-1; ARCH-17 for the answers row; Q7 for the backups row | swarm-architect-2 2.3 and 2.9; under F-84; P-26. The mends its other rows waited for are merged, in Testing (RQ-H4, RUN-3, RUN-1, S-1). The numbers are the study's until the owner curates them (Q2, Q4, Q6, Q8, Q9) |
-| MS-5 | The password check's cost as two named numbers; a hash made at one cost is checked at the other and replaced at the next correct login | T1 | M | scenarios | Q3; the security department's review | swarm-architect-2 2.6 and 2.9; under F-84; P-31; ARCH-19's third bound |
-| MS-6 | Long monitor history, where the owner chooses | T1 | M | scenarios | Q5; ARCH-2 | swarm-architect-2 2.9; under F-84 |
+| F-84 | Two memory scenarios: a small router within the 20 MB budget, and a machine with about 1 GB that is fast | T1 | L | scenarios | its stories: MS-1, MS-4 to MS-6 and MS-8 to MS-13, with ARCH-16 and ARCH-19; Q1 to Q9 decided (A208) | the owner's bar; features 12.27, 12.28; swarm-architect-2 2; RUN-4, RUN-5 and O31 are its first numbers |
+| MS-4 | The rows of the roomy table, switched on one by one: plans, connections, the journal, names, answers; then the small defaults that change | T1 | S | scenarios | MS-1; its rows are MS-9 to MS-13 now; ARCH-17 for the answers row (16 MiB by default since A208) | swarm-architect-2 2.3 and 2.9; under F-84; P-26. The mends its other rows waited for are merged, in Testing (RQ-H4, RUN-3, RUN-1, S-1). The numbers are the study's until the owner curates them (Q2, Q4, Q6, Q8, Q9) |
+| MS-5 | The password check's cost as two named numbers; a hash made at one cost is checked at the other and replaced at the next correct login | T1 | M | scenarios | MS-1; decided (A208, Q3: 7 MiB and five passes small, 19 MiB and two roomy); the security department's review | swarm-architect-2 2.6 and 2.9; under F-84; P-31; ARCH-19's third bound |
+| MS-6 | Long monitor history, where the owner chooses | T1 | M | scenarios | MS-1; ARCH-2; decided (A208, Q5: roomy also keeps 30 days on disk) | swarm-architect-2 2.9; under F-84 |
+| MS-9 | The journal by profile: 1 MiB and four put-aside files small, 16 MiB and eight roomy | T1 | S | scenarios | MS-1; RUN-1 (in Testing) | space study Q4, decided (A208); under F-84 |
+| MS-10 | Block lists by reference, capped by profile: 85,000 names small, 1,000,000 roomy | T1 | S | scenarios | MS-1; S-1 is merged | space study Q6, decided (A208); under F-84 |
+| MS-11 | Backups kept: 5 small, 50 roomy; a full list removes its oldest by a plan, never by itself | T1 | M | scenarios | MS-1 | space study Q7, decided (A208); under F-84; the plan names the backup it removes |
+| MS-12 | Plans and looks by profile: 8 plans and a look reused 2 s small, 64 and 10 s roomy | T1 | S | scenarios | MS-1; RQ-H4 (in Testing) | space study Q8, decided (A208); under F-84 |
+| MS-13 | Connections by profile: `most_connections` 64 small, 512 roomy, 8 for one address in both | T1 | S | scenarios | MS-1; RUN-3 is merged | space study Q9, decided (A208); under F-84 |
 | MS-8 | The installer writes the first profile and says why; the System page shows the machine's memory beside the profile in use | T1 | S | install | MS-1 (F-55 is merged) | swarm-architect-2 2.9; under F-84 |
 | ARCH-16 | A job's parameters are drawn, taken and checked by hand in 25 jobs; a way's are done by the concept | Low | M | the jobs' sweep | the window in which ARCH-1 and ARCH-4 hold the jobs' folders | ARCH; the architect's MS-2; P-30: it is also where the profile reaches a job's caps |
 | F-85 | The code rule: each concept related to the lifecycle, and "no spaghetti" measured in the gate | T3 | L | structure, then the sweeps | its stories: CR-1 and CR-2 are merged (in Testing), and ARCH-14 with them; ARCH-13, ARCH-15 and ARCH-18 are left; K-61 is proposed | the owner's bar; swarm-architect-2 3; the limits are the owner's to move (OW-25) |
@@ -779,6 +754,37 @@ the ticket is not on its list. "Lanes and order" says which lane comes when.
 | BB-13 | A request whose chunked body never ends is answered, and then its connection is kept for good: eight of them hang the pages for everyone (High); seen fixed by BB in the short look after round 5 | `5a93cf5` |
 | BB-14 | A client that never reads and reopens each time it is cut keeps other addresses out most of the time (Medium); seen fixed by BB in the short look after round 5 (its own case; whether an address that holds one connection can starve one that holds none needs three addresses: K-40's test has them) | `5a93cf5` |
 | BB-15 | Six refusals still come as plain text, an empty body or 200 (Low); seen fixed by BB in the short look after round 5 (in part: what is left is BB-21) | `5a93cf5` |
+
+The owner's decisions of 2026-12-01: every choice its option A. The question stays here so nobody asks it again.
+
+| id | Decided | Where |
+|---|---|---|
+| Q1 | One switch for the two memory scenarios, or many? option A | [architecture.md](../architecture.md) A208 |
+| Q2 | The memory budgets option A | [architecture.md](../architecture.md) A208 |
+| Q3 | What may one password check cost on a small router? option A | [architecture.md](../architecture.md) A208 |
+| Q4 | How big may the journal get? option A | [architecture.md](../architecture.md) A208 |
+| Q5 | Where does a month of monitor history live? option A | [architecture.md](../architecture.md) A208 |
+| Q6 | How big may block lists be? option A | [architecture.md](../architecture.md) A208 |
+| Q7 | How many backups are kept, and may a full list remove its oldest? option A | [architecture.md](../architecture.md) A208 |
+| Q8 | Plans and looks kept option A | [architecture.md](../architecture.md) A208 |
+| Q9 | Connections at once option A | [architecture.md](../architecture.md) A208 |
+| OW-27 | wickd's memory at today's caps adds up to 61.2 MiB; the study's small budget is 48 MB. Which gives? option A: `answers_held_most_mib` is 16 | [architecture.md](../architecture.md) A208 |
+| H1 | What does "the proton kind" mean here? option A | [architecture.md](../architecture.md) A207 |
+| H2 | How does a hosted thing run? option A | [architecture.md](../architecture.md) A207 |
+| H3 | Which add-ons come first? option A | [architecture.md](../architecture.md) A207 |
+| H4 | May anything outside the catalogue be hosted? option A | [architecture.md](../architecture.md) A207 |
+| H5 | Where does hosting's code live? option A | [architecture.md](../architecture.md) A207 |
+| H6 | How much memory is kept back for routing? option A | [architecture.md](../architecture.md) A207 |
+| H7 | What storage is required, and what is optional? option A | [architecture.md](../architecture.md) A207 |
+| H8 | Is stored data encrypted by default? option A | [architecture.md](../architecture.md) A207 |
+| H9 | What does the mesh see by default? option A | [architecture.md](../architecture.md) A207 |
+| H10 | How do people with their own tailnet, or with no mesh at all, reach a service? option A | [architecture.md](../architecture.md) A207 |
+| H11 | Which hardware classes get hosting at all? option A | [architecture.md](../architecture.md) A207 |
+| H12 | What may "known servers" do to a machine wick does not own? option A | [architecture.md](../architecture.md) A207 |
+| H13 | Outside services: the second reading option A | [architecture.md](../architecture.md) A207 |
+| H14 | Who turns on the Raspberry Pi's memory controller? option A | [architecture.md](../architecture.md) A207 |
+| H15 | Is the owner's password enough to turn hosting on? option A | [architecture.md](../architecture.md) A207 |
+| OW-26 | What the third designs ask beside the fifteen choices: the words (add-on, room, store, shelf, kept moment, second copy, known server); whether old kept moments are removed by a rule; whether a door from the internet may ever lead to a room; whether streaming may stand on the home network until the finder exists; the floor of the reserve, and the bounds of the board check its words and rules follow the third designs as drawn, with the fifteen choices | [architecture.md](../architecture.md) A207 |
 
 ## Won't do
 
@@ -1089,7 +1095,7 @@ RUN-15's.
 | What | Tickets | Waits for |
 |---|---|---|
 | the board | NET-21 then F-34; ARCH-24; NET-15, NET-24 and NET-20 shown; SEC-9 and SEC-11 end to end; RUN-4, RUN-5; MS-7's memory runs | the owner's OW-7 |
-| the owner | F-65 (OW-28); the memory budgets (OW-27, Q1, Q2); NET-22 (O19); BB-7 with BB-21's rest (411 for a chunked body); the recipes (OW-19); storage and hosting (H1 to H15) | an answer |
+| the owner | F-65 (OW-28); NET-22 (O19); BB-7 with BB-21's rest (411 for a chunked body); the recipes (OW-19). The memory budgets and storage and hosting are decided (A207, A208) | an answer |
 | a design | BB-L3 and BB-19 (the agents' schemas); W-3's age of a survey; K-61 (the architect's word) | the architect |
 | security's view | K-72 (an approval that binds a file by its shape); F-56 | the security department |
 
@@ -1343,7 +1349,7 @@ under F-92). Seven tickets came with them. Four are hosting's own and wait with 
 (what a way needs of the hardware) and ARCH-26 (install what a way needs). Three are faults in
 today's code and are Ready: ARCH-22, ARCH-23, ARCH-24.
 
-The owner's fifteen choices are H1 to H15 in the Owner list. H1 and H5 hold all of it; H2 and
+The owner's fifteen choices, H1 to H15, are decided (A207, every option A; under Done). Before that, H1 and H5 held all of it; H2 and
 H4 hold RM-7; H7 and H8 hold SR-3 and SR-6; H10 holds RC-4; H13 holds AD-11; H14 holds RM-3's
 words for a Pi. The architect's order once they are answered: ARCH-20 with AD-2, and ARCH-21
 with RM-1 and RM-2, one at a time; then four lanes by folder (rooms, store, add-ons, reach).
@@ -1391,10 +1397,10 @@ speed moved up to second, and the documentation gate is split. The code rule's o
 | The recordings the designs need | F-29, F-6, F-68, F-37, F-1; and the firewall while a pause runs | OW-21 |
 | wick and DD-WRT side by side | PC-5 | OW-1 |
 | A Raspberry Pi trial | F-57 | a Pi; O30 |
-| Storage and hosting | F-88 to F-92 and their 35 stories, with F-63 and F-64 | H1 to H15, on the page the owner has; OW-26 for five smaller questions |
+| Storage and hosting | F-88 to F-92 and their 35 stories, with F-63 and F-64 | decided: A207 (H1 to H15 and OW-26 as option A); the epics are Ready in H3's order |
 | The owner's own try of install's mends on Linux | SEC-12, SEC-13, SEC-14, SEC-9, SEC-11; K-76 | OW-7. The security builder's record has the commands ("What the owner must try on Linux"): a hostile `PATH`, a planted link, a changed unit, and the two hosting folders |
 | The first image | F-59, F-60, F-2 | O29, OW-2 |
-| The budgets and the caps | F-84: MS-1, MS-4, MS-5, MS-6 | Q1 to Q9 |
+| The budgets and the caps | F-84: MS-1, MS-4 to MS-6, MS-8 to MS-13 | decided: A208 (Q1 to Q9 as option A) |
 
 **Only the board can show.** Round 4's departments said what a Mac cannot tell; the builders
 added what they could not check. These go with the first run on the board:
@@ -1443,7 +1449,7 @@ known-open ones not to file again; and what is new since round 5 that nobody has
 | documents | 19 | 5 | 1 | 4 |
 | black box | 12 | 5 | 0 | 5 |
 | use | 21 | 8 | 4 | 7 |
-| the look | 16 | 6 | 17 | 4 |
+| the look | 16 | 6 | 17 | 5 |
 | code structure (the architect, if it looks) | 11 | | 1 | |
 
 "Still in Doing" is what the four running lanes hold for that department: round 6 runs on the
@@ -1505,7 +1511,7 @@ other High since round 4. No department has seen them yet: round 6 does.
 **Round 6 can start**: 136 tickets wait in Testing, and [round-6.md](round-6.md) has each
 department's list.
 
-**Storage and hosting** wait for the owner's fifteen choices (H1 to H15); nothing of it is
+**Storage and hosting** are decided (A207: H1 to H15 as option A); nothing of it is
 built.
 
 ### Scores by area
@@ -1526,7 +1532,7 @@ it, so no score has moved for it.
 |---|---|---|---|
 | Security | 9.3 (the short look) | none | Its three were SEC-18, SEC-16 and SEC-17's rest: all merged, so round 6 can close the list. Then only what the board must show (SEC-9, SEC-11, install on Linux) and the owner's OW-23 |
 | Black box | 9.0 (the short look) | none | BB-20, BB-22 and the gate's slow shapes are merged. BB-21's rest goes with BB-7, the owner's word on a chunked body; a malformed head stays the framework's by decision A174. Then BB-16 to BB-19: two merged, BB-19 waits for a design |
-| Stability and speed | 8.3 (round 5) | none | RUN-12 and RUN-13 are merged, and so is K-40. Left: RUN-4 and RUN-5 on the board, RQ-L7, the HTTPS check's size (ARCH-27), and the memory ledger's 61.2 MiB against 48 (OW-27) |
+| Stability and speed | 8.3 (round 5) | none | RUN-12 and RUN-13 are merged, and so is K-40. Left: RUN-4 and RUN-5 on the board, RQ-L7, the HTTPS check's size (ARCH-27). The ledger's 61.2 MiB falls to about 45 with the owner's 16 MiB (A208); the profile setting (MS-1, MS-9 to MS-13) makes it a measure |
 | Networking | 7.8 (round 5) | none | Of its seven Mediums five are merged (NET-18, 19, 20, 23, 24). NET-21 waits for the board, NET-22 for the owner (O19). Then NET-15 is merged and NET-16 needs a board with two radios |
 | Documents | 7.5 (round 5) | none | Its list (DOC-22 to DOC-26, K-39) is merged whole. Left are slips: K-94, K-102, and the lead's own lines (K-83) |
 | Use | 7.2 (round 5) | UI-3 | UI-3 waits for ARCH-6, the recipes and OW-19; ARCH-28 (an import that stops on a router in use) waits for ARCH-6 too. UI-21 to UI-25 and UI-17's rest are merged, and so are the Lows of its list |
@@ -1551,6 +1557,7 @@ agreed is a true finding. "Still open" is Owner, Backlog, Ready and Doing togeth
 | The joins lane merged; round 5, five of seven departments | `2fe3ce8`; round 5 tests `16ff8a0` | 50: SEC-9 to SEC-17, NET-18 to NET-30, DOC-22 to DOC-32, UI-21 to UI-30, BB-13 to BB-19 | 50 placed; none turned down | 102 seen fixed in round 5, so 105 Done; 65 in Testing; 9 more merged in part | 306 | 0 | 6 | 39 | 106 | 111 (T1 16, T2 51, T3 44) | 44 |
 | Round 5 whole; 26 lanes merged; the hosting record placed | `2cfa9e2`; round 5 tested `16ff8a0` | 79 in the round: the critic's 25 (UX-26 to UX-50) and stability's 4 (RUN-12 to RUN-15) came last. 7 High, 30 Medium, 42 Low | 79 placed; none turned down. Two were the planner's rows already (K-51, K-74). Beside them: fourteen more from the builders' records (K-76 to K-89), and the third designs' 7 tickets and 35 stories | 145 seen fixed in round 5, so 148 Done; 59 in Testing; 15 more merged in part | 368 | 0 | 4 | 47 | 114 | 144 (T1 16, T2 85, T3 43) | 59 |
 | Wave 4's end and wave 5 merged; two short looks | `21f0ca8`; the looks tested `ac55108` | 4 in the short looks: SEC-18, BB-20, BB-21, BB-22 (Low) | 4 placed; none turned down. Beside them: 19 from the builders' records and the architect's reading of its decisions (K-90 to K-108), the architect's ARCH-27 and ARCH-28, and two questions for the owner (OW-27, OW-28) | 14 seen fixed in the short looks, so 179 Done; 136 in Testing for round 6; 18 more merged in part; 1 decided against (UX-38) | 303 | 0 | 1 | 24 | 80 | 137 (T1 15, T2 84, T3 38) | 61 |
+| The owner decides both studies | `2672dda` | none: the planner's placing | | 26 questions decided (A207, A208), under Done | 282 | 0 | 1 | 24 | 80 | 142 (T1 20, T2 84, T3 38) | 35 |
 
 "Still open" rose in round 4 because the round filed 125 tickets, the architect's designs and
 the departments' gaps added seventeen feature tickets, and the owner's bar added three epics.
@@ -1565,7 +1572,7 @@ Without storage and hosting (60 rows that wait for the owner's choices) the coun
 what is open of the router itself. Of that, 23 tickets are in the four lanes that run, 15
 are merged in part with no lane for the rest, and 45 are questions for the owner.
 
-One High is open at `21f0ca8`: UI-3, which waits for ARCH-6, the recipes (F-7) and the owner's
+At `2672dda` it is 282: the owner's answers closed 26 questions, and five stories were filed for the space study's work. One High is open, in use (UI-3); no other department has an open High. One High is open at `21f0ca8`: UI-3, which waits for ARCH-6, the recipes (F-7) and the owner's
 OW-19.
 
 After five lanes merged, 14 Highs are open: UX-1 to UX-6 (ux), BB-1 with RUN-3 (steady), RUN-1, RUN-2
@@ -1578,16 +1585,16 @@ recipes (UI-3).
 
 | Column | Critical | High | Medium | Low | T1 | T2 | T3 | No level | All |
 |---|---|---|---|---|---|---|---|---|---|
-| Owner | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 61 | 61 |
+| Owner | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 35 | 35 |
 | Doing | 0 | 0 | 9 | 26 | 1 | 0 | 2 | 0 | 38 |
 | Testing | 0 | 6 | 35 | 81 | 2 | 4 | 8 | 0 | 136 |
-| Ready | 0 | 0 | 4 | 25 | 0 | 2 | 2 | 0 | 33 |
-| Backlog | 0 | 1 | 11 | 29 | 14 | 82 | 34 | 0 | 171 |
-| Done | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 179 | 179 |
+| Ready | 0 | 0 | 4 | 25 | 1 | 7 | 2 | 0 | 39 |
+| Backlog | 0 | 1 | 11 | 29 | 18 | 77 | 34 | 0 | 170 |
+| Done | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 205 | 205 |
 | Won't do | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 4 | 4 |
-| **Open** (Owner, Backlog, Ready, Doing) | 0 | 1 | 24 | 80 | 15 | 84 | 38 | 61 | 303 |
+| **Open** (Owner, Backlog, Ready, Doing) | 0 | 1 | 24 | 80 | 20 | 84 | 38 | 35 | 282 |
 
-As counted at `21f0ca8`. Doing holds the four running lanes' tickets and what is merged in part.
+As counted at `2672dda`, with the owner's decisions placed (A207, A208): 26 questions left the Owner column for Done, five epics and MS-1 went to Ready, and five stories were filed (MS-9 to MS-13). At `21f0ca8`: Owner 61, Ready 33, Backlog 171, Done 179, open 303. Doing holds the four running lanes' tickets and what is merged in part.
 At `2cfa9e2` Testing held 59 and Done 165; at `16ff8a0`, 154 and 20.
 
 ### Open tickets by where they came from
@@ -1596,17 +1603,15 @@ At `2cfa9e2` Testing held 59 and Done 165; at `16ff8a0`, 154 and 20.
 |---|---|---|---|---|---|---|---|---|---|
 | `F` | 0 | 0 | 0 | 0 | 8 | 44 | 26 | 0 | 78 |
 | `K` | 0 | 0 | 1 | 40 | 0 | 2 | 2 | 0 | 45 |
-| `OW` | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 26 | 26 |
+| `OW` | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 24 | 24 |
 | `ARCH` | 0 | 0 | 12 | 11 | 0 | 0 | 0 | 0 | 23 |
 | `architecture's open rows (O)` | 0 | 0 | 1 | 2 | 0 | 2 | 4 | 11 | 20 |
-| `the hosting study's choices (H)` | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 15 | 15 |
 | `AD` | 0 | 0 | 0 | 0 | 0 | 12 | 0 | 0 | 12 |
 | `UX` | 0 | 0 | 1 | 11 | 0 | 0 | 0 | 0 | 12 |
+| `MS` | 0 | 0 | 0 | 0 | 11 | 0 | 0 | 0 | 11 |
 | `RS` | 0 | 0 | 3 | 6 | 0 | 0 | 0 | 0 | 9 |
 | `SR` | 0 | 0 | 0 | 0 | 0 | 9 | 0 | 0 | 9 |
-| `the space study's choices (Q)` | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 9 | 9 |
 | `RM` | 0 | 0 | 0 | 0 | 0 | 8 | 0 | 0 | 8 |
-| `MS` | 0 | 0 | 0 | 0 | 6 | 0 | 0 | 0 | 6 |
 | `RC` | 0 | 0 | 0 | 0 | 0 | 6 | 0 | 0 | 6 |
 | `NET` | 0 | 0 | 4 | 0 | 0 | 0 | 0 | 0 | 4 |
 | `ST` | 0 | 0 | 0 | 0 | 0 | 0 | 4 | 0 | 4 |

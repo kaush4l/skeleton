@@ -109,8 +109,9 @@ written: [research/hosting.md](research/hosting.md), with its two research parts
 the design a builder follows ([swarm-architect-3](judging/swarm-architect-3.md)). By its
 estimates routing alone takes 30 to 120 MB. What is hosted lives in walled rooms whose walls the
 root helper checks, the store is always a file system of its own, and nobody reaches a room
-until the owner says who. Fifteen choices (H1 to H15) wait for the owner, and nothing of it is
-built before those answers.
+until the owner says who. The owner took every advised choice on 2026-12-01 (A207, H1 to H15
+option A), and every space question's option A with it (A208, Q1 to Q9; `answers_held_most_mib`
+16). Nothing of either is built yet; the board's epics are Ready in H3's order.
 
 **Then**, in this order:
 
@@ -118,23 +119,28 @@ built before those answers.
    jobs' folders. ARCH-4 changes the tests of every way, so it runs alone there.
 2. **The jobs' sweep** after it: the order and names the code rule asks of every job
    (ARCH-18's rest), a job's parameters drawn by the concept (ARCH-16), "parsed at most once"
-   (ARCH-17's rest), and the jobs' own words the look asks for.
-3. **Pages, part 2, to its end**: the kinds of the view tree (K-23 with ARCH-8), the skins'
+   (ARCH-17's rest), the jobs' own words the look asks for, and K-47's third part
+   (`registry::find_way`, one line, with the lead's word on the shared file).
+3. **The gatekeeper lists' pin** (A200, K-108): the downloaded lists fetched from an address
+   checked and pinned, as every other fetch is; the small security lane, with K-103.
+4. **ARCH-27**: the HTTPS check gets a size cap and reports the time to the first byte
+   (health, third round).
+5. **Pages, part 2, to its end**: the kinds of the view tree (K-23 with ARCH-8), the skins'
    on and off pair (K-13), and last ARCH-10, which splits `html.rs` and ends one of the
    server's two last circles.
-4. **K-47's third part**: `registry::find_way` builds all 29 jobs to find one way. It is one
-   changed line (`packages/router/src/registry.rs:219-221`: ask `one(job)` where it calls
-   `built()`) with a test that every way of every job is found the same. The file is shared,
-   so it needs the lead's word; the jobs' sweep can carry it.
-5. **The small security lane** after ARCH-4: the gatekeeper's downloaded lists fetched from
-   an address checked and pinned, as decision A200 says of every fetch (K-108).
-6. **ARCH-6** (one way to fill another job's form) when the pages builder leaves `pages.rs`,
-   with ARCH-28 on its shape (an import that moves the home network), and **ARCH-2** (the
-   monitor becomes a module) after ARCH-4.
+6. **The profile setting** (A208): `profile` small or roomy (MS-1), then each cap's two
+   defaults: Argon2id by profile (MS-5), the journal after RUN-1 (MS-9), block lists by
+   reference (MS-10), backups 5/50 with the oldest removed by a plan (MS-11), plans and looks
+   after RQ-H4 (MS-12), connections 64/512 (MS-13); the installer writes the first (MS-8).
+7. **Hosting's first add-on** (A207): the Personal VPN (F-90), then the store (F-89), the room
+   that streaming and the backup server need (F-88), reach (F-92) and known servers (F-91).
+
+ARCH-6 (one way to fill another job's form, with ARCH-28 on its shape) and ARCH-2 (the monitor
+as a module) follow when the pages builder leaves `pages.rs` and ARCH-4 is merged.
 
 **Then wave 2**, lanes side by side: networks, the anywhere network, relays, the monitor, and
-the two memory profiles (F-84), whose numbers the owner chooses from the space study
-([research/space.md](research/space.md)); the state view's page (F-83) is merged already.
+the two memory profiles (F-84), whose numbers the owner chose: the space study's option A
+([research/space.md](research/space.md), A208); the state view's page (F-83) is merged already.
 
 ## Wave B: merges (sequential, lead)
 
@@ -194,10 +200,10 @@ most files:
 | Real-time pages | Wave C (live); today the live speed graph refreshes itself | `/graphs` |
 | Sub networks, Tailscale as a job of its own, relays, monitoring and observability | designed by the architect; the board's wave 2 (four lanes), after ARCH-1, ARCH-4 and ARCH-2 | [swarm-architect](judging/swarm-architect.md), [board/README.md](board/README.md) |
 | The state view for engineers (every table wickd keeps, and what it means) | the page is built (F-83; ST-1, ST-2, ST-4, ST-5, ST-6, in Testing): `/state` and `/state/<table>` list 31 tables (9 in memory, 8 on disk, 14 on the machine); `GET /api/state` and the ties are next (ST-7, ST-9); it is in no menu yet (K-106); the agent tool waits for the owner (OW-23) | [swarm-architect-2](judging/swarm-architect-2.md), `core/src/state.rs`, `server/src/state.rs` |
-| Memory: small and roomy (about 1 GB) profiles | designed: one `profile` setting that sets 23 caps (F-84); the numbers are the owner's, from the space study. A ledger now adds up wickd's memory at its caps, table by table: 61.2 MiB today, over the study's 48 MB for a small router (MS-7; the owner's OW-27) | [research/space.md](research/space.md), [b4-steady](judging/b4-steady.md) |
+| Memory: small and roomy (about 1 GB) profiles | decided (A208: the space study's option A, every question): one `profile` setting that sets 23 caps (F-84; MS-1 is Ready, MS-9 to MS-13 filed); `answers_held_most_mib` is 16. A ledger now adds up wickd's memory at its caps, table by table: 61.2 MiB today, over the study's 48 MB for a small router (MS-7; the owner's OW-27) | [research/space.md](research/space.md), [b4-steady](judging/b4-steady.md) |
 | Flash-ready binary and service | built: one static arm64 binary, systemd units, and the one-step install (`wickd install` shows the plan, `--apply` takes the steps, a second run upgrades; F-55, A170). A held first guard stays held across a reboot, with one command each way; `wickd uninstall` takes wick off again; a unit the owner masked is left alone (K-76, F-87, SEC-18). Not yet run on Linux or the board; a `.deb` and per-device images follow | `server/systemd/`, `server/src/install.rs` |
 | Every line to the standard | the code rule is a gate test: nine measured numbers whose limits only move down, with a list of known exceptions that each have a ticket and that only shrinks (the count is `KNOWN` in `server/src/structure.rs`: 51 rows where there were 71; F-85, A161 to A163). The server's circle of modules fell from 26 to 5, lines written twice from 500 to 356, and the rule now counts every way a program is started (SEC-16); the standards pass is the board's wave 3 | `server/src/structure.rs`, [b2-structure](judging/b2-structure.md), research reports |
-| Storage, and the owner's own servers and services hosted on the router, reached over their own mesh | designed (A164): add-ons in walled rooms, a store of its own, reach only by the owner's word. Fifteen choices wait for the owner, and nothing is built before the answers | [research/hosting.md](research/hosting.md), [swarm-architect-3](judging/swarm-architect-3.md) |
+| Storage, and the owner's own servers and services hosted on the router, reached over their own mesh | designed (A164): add-ons in walled rooms, a store of its own, reach only by the owner's word. Decided by the owner (A207, every option A); the epics are Ready, the Personal VPN first; nothing is built yet | [research/hosting.md](research/hosting.md), [swarm-architect-3](judging/swarm-architect-3.md) |
 | C libraries where they measurably help (A144) | none linked; the wait loop in `linux.rs` is fixed in plain Rust first | [dd-wrt.md](comparison/dd-wrt.md) |
 
 ## Parity snapshot

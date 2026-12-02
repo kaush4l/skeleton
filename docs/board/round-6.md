@@ -1,6 +1,6 @@
 # Round 6: what each department checks
 
-Written by the planner at `dev/firmware` `21f0ca8`, from the board ([README.md](README.md)). One
+Written by the planner at `dev/firmware` `21f0ca8`, brought to `2672dda` (the owner's decisions A207 and A208, and `answers_held_most_mib` 16), from the board ([README.md](README.md)). One
 list a department: the tickets in Testing to check again, each with where its own steps are;
 the known-open ones not to file again; and what is new since round 5 that nobody has tried.
 
@@ -61,7 +61,7 @@ None.
 
 ### New since round 5, tried by no department (6)
 
-- RUN-12's two cuts: an answer nobody takes is cut after 2 s while the server is nearly full, and past 32 MiB of untaken answers a new request gets 503 (`answer_send_crowded_seconds`, `answers_held_most_mib`). Counted in tests only: the memory run is yours.
+- RUN-12's two cuts: an answer nobody takes is cut after 2 s while the server is nearly full, and past 16 MiB of untaken answers (the owner's default since `2672dda`, A208; it was 32) a new request gets 503 (`answer_send_crowded_seconds`, `answers_held_most_mib`). Counted in tests only: the memory run is yours.
 - The soak in the gate (K-40, step 3b of `scripts/check.sh`): one minute, three slow shapes of client from two addresses.
 - The HTTPS health check (F-53): what an armed check costs each round, since it reads the whole page (K-93).
 - `connections_kept_free`, `answers_kept_most_kib`, `survey_kept_minutes`: three parameters nobody has loaded.
@@ -399,12 +399,13 @@ UX-38 was decided against by the lead (the state first, the form one tap away): 
 | K-36 | Column heads that say the thing twice ("expert term / term", "driver / driver") | Low | the look, second round, part 2 | the test named in `docs/judging/b5-look.md` |
 | K-106 | The State page is in no menu: it is reached by its address only; on a phone its wide tables … | Low | the look, second round, part 2 | the test named in `docs/judging/b5-look.md` |
 
-### New since round 5, tried by no department (4)
+### New since round 5, tried by no department (5)
 
 - Everything the look's part 1 changed, on a real phone and in Safari itself: only WebKit's headless build was seen (UX-28).
 - Devices as a list of records (UX-27); the Keep banner in view (UX-26).
 - The new cards: the first guard held (K-86), a device row's five actions, the Best channel card, the HTTPS check's row.
 - The state page (ST-6): tables that must not break words or push the page sideways on a phone (K-106).
+- Status's four tiles, the rest folded (UX-35): 3.8 phone screens where it was 16.6, 2.5 at 1280 where it was 10.2.
 
 ## Code structure (the architect, if it looks)
 
