@@ -883,9 +883,7 @@ impl Lifecycle {
         let before = concept.fields();
         let after = fields_after(&planned.job, planned.proposal.settings()).unwrap_or_else(|| before.clone());
         let mut changed = changed_fields(&before, &after);
-        // A plan that is not ready has no settings of its own: a kept secret
-        // would read as going to none. Only a ready plan says a secret
-        // changes (the bits lane's need).
+        // A refused plan has no settings: a kept secret must not read as going to none.
         if planned.proposal.is_ready() {
             changed.extend(secrets_changed(&concept.settings(), planned.proposal.settings(), &after));
         }
