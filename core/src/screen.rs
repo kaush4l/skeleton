@@ -879,27 +879,35 @@ pub fn lifecycle_screen(places: &[Place], now: Option<(Stage, String)>, paramete
         Node::title("How a change happens"),
         Node::body("Every job follows the same six stages. Each card says what happens and which code does it, so you can follow a change through the whole program."),
     ];
-    for (number, stage) in Stage::ALL.iter().enumerate() {
-        let mut card = vec![Node::heading(format!("{}. {}", number + 1, stage.name()))];
+    // The stages as a timeline (K-21): each one a step with its name, what
+    // happens and the plan now at it; the code that does it is one shut
+    // line, as is every parameter. Its anchor (`stage-…`) is what the
+    // stylesheet draws the timeline by.
+    for stage in Stage::ALL {
+        let mut card = vec![Node::anchor(&format!("stage-{}", stage.name().to_lowercase().replace(' ', "-"))), Node::heading(stage.name())];
         if let Some((current, plan)) = &now {
-            if current == stage {
+            if *current == stage {
                 card.push(Node::badge(format!("plan {plan} is here now"), Status::Warning));
             }
         }
         card.push(Node::body(stage.says()));
         let rows: Vec<Vec<Node<Action>>> = places
             .iter()
-            .filter(|p| p.stage == *stage)
+            .filter(|p| p.stage == stage)
             .map(|p| vec![Node::body(p.who.clone()), Node::code(p.code.clone()), Node::muted(p.file.clone())])
             .collect();
         if !rows.is_empty() {
             let columns = vec![ColumnName::new("who", "part"), ColumnName::new("what runs", "function"), ColumnName::new("where", "file")];
-            card.push(Node::Table { columns, rows });
+            let noun = if rows.len() == 1 { "place" } else { "places" };
+            card.push(Node::Fold {
+                summary: format!("The code that does it: {} {noun}", rows.len()),
+                children: vec![Node::Table { columns, rows }],
+            });
         }
         children.push(Node::card(card));
     }
     if !parameters.is_empty() {
-        let rows = parameters
+        let rows: Vec<Vec<Node<Action>>> = parameters
             .iter()
             .map(|(p, value)| vec![Node::body(p.label), Node::code(p.key), Node::body(format!("{value} {}", p.unit)), Node::muted(p.help)])
             .collect();
@@ -912,7 +920,10 @@ pub fn lifecycle_screen(places: &[Place], now: Option<(Stage, String)>, paramete
         children.push(Node::card(vec![
             Node::heading("Server parameters"),
             Node::muted("Set in wickd.json under \"tuning\" on the router; agents cannot change them."),
-            Node::Table { columns, rows },
+            Node::Fold {
+                summary: format!("All {} parameters and the value in use", rows.len()),
+                children: vec![Node::Table { columns, rows }],
+            },
         ]));
     }
     Node::column(children)
@@ -1556,6 +1567,22 @@ mod tests {
         assert!(screen.anchors().contains(&STATE_ANCHOR));
         let none = parts(&job_screen(&ABOUT, &ways, facts, fields, &Answers::new(), Vec::new()));
         assert!(!none.iter().any(|p| p.contains("Its state")), "no rows, no fold");
+    }
+
+    #[test]
+    fn the_lifecycle_is_a_timeline_of_six_steps_with_their_code_folded() {
+        // K-21: each stage a step known by its anchor, its name without a
+        // number (the stylesheet counts), its code one shut line.
+        let place = Place { stage: Stage::Check, who: "the job".into(), code: "Job::check".into(), file: "core/src/job.rs".into() };
+        let screen = lifecycle_screen(&[place], Some((Stage::Check, "p-1".into())), &[]);
+        let anchors = screen.anchors();
+        for id in ["stage-look", "stage-choose", "stage-check", "stage-plan", "stage-apply", "stage-keep-or-undo"] {
+            assert!(anchors.contains(&id), "{id}: {anchors:?}");
+        }
+        let shown = screen.labels().join("\n");
+        assert!(shown.contains("Check\nplan p-1 is here now"), "{shown}");
+        assert!(shown.contains("The code that does it: 1 place") && !shown.contains("1. Look"), "{shown}");
+        assert!(inside_a_fold(&screen, &|n| matches!(n, Node::Table { .. }), false), "the code is folded");
     }
 
     #[test]

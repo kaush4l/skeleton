@@ -947,6 +947,38 @@ main .column:not(.card *) > .row { padding-inline: calc(var(--card-pad) + 1px) }
 .card > .row:first-child:has(> h2) { row-gap: 2px }
 .card .card h2, .card h3 { font-size: var(--heading); line-height: var(--heading-leading); letter-spacing: var(--heading-tracking) }
 
+/* How a change happens, as a timeline (K-21): each stage a step, a
+   numbered dot beside its name, a line down to the next step. The stage
+   cards are known by their anchors (screen::lifecycle_screen). */
+.column:has(> .card > span[id^="section-stage-"]) { counter-reset: stage }
+.card:has(> span[id^="section-stage-"]) { counter-increment: stage; padding-left: calc(var(--card-pad) + 46px) }
+.card:has(> span[id^="section-stage-"]) > h2::before {
+  content: counter(stage);
+  position: absolute;
+  left: var(--card-pad);
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  background: var(--primary);
+  color: var(--on-accent);
+  font-size: var(--small);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.card:has(> span[id^="section-stage-"]):has(+ .card > span[id^="section-stage-"])::after {
+  content: "";
+  position: absolute;
+  left: calc(var(--card-pad) + 15px);
+  top: calc(var(--card-pad) + 40px);
+  bottom: calc(-1 * var(--gap-md) - var(--card-pad) + 4px);
+  width: 2px;
+  border-radius: 999px;
+  background: rgb(var(--accent-rgb) / .35);
+  pointer-events: none;
+}
+
 /* Folding parts of a card ("All 12 options"). */
 details.fold { border-top: 1px solid var(--hairline); margin-top: 2px }
 details.fold > summary { min-height: 44px }
