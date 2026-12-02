@@ -14,7 +14,14 @@
 //!    `<home address>:53`; dnsmasq answers with the name the device gave
 //!    when it asked for an address). A probe wickd sends itself: no root,
 //!    no program. At most [`MOST_NAMES_ASKED`] questions a look, each
-//!    waiting at most [`NAME_WAIT_MS`].
+//!    waiting at most [`NAME_WAIT_MS`]. Each answer, a name or none (no
+//!    name known, no answer in time), is kept for [`NAME_KEPT_FOR`]: the
+//!    page looks every 2 s, and the name of an address does not change
+//!    that fast. An address is asked again once its answer is older, or
+//!    when another hardware address answers for it. At most
+//!    [`MOST_NAMES_KEPT`] are kept, the oldest dropped first. The time is
+//!    the machine's own (`/proc/uptime`, read on every look); when it
+//!    cannot be read nothing is kept and every look asks.
 //!
 //! The station list also gives what each device got and sent since it
 //! joined, and when it was last heard ([`super::traffic`]).
@@ -32,12 +39,15 @@
 //! network cannot cut anyone off. There is nothing to undo.
 
 use std::collections::BTreeMap;
+use std::net::Ipv4Addr;
+use std::sync::Mutex;
+use std::time::Duration;
 
 use wick_core::{Allow, Answer, Answers, Change, Look, Need, Plan, Probe, ProbeKind, Problem, Step, Thing, Way, WayAbout};
 
 use super::{Device, Devices, Seen, Settings};
 use crate::net::{is_private_mac, mac_text, parse_mac};
-use crate::programs::{dnsmasq, ip, iw, wickd};
+use crate::programs::{dnsmasq, ip, iw, proc, wickd};
 
 pub const WAY: WayAbout = WayAbout {
     job: "devices",
@@ -51,6 +61,7 @@ pub const WAY: WayAbout = WayAbout {
         iw::READ_STATIONS,
         dnsmasq::READ_LEASES,
         dnsmasq::READ_OWN_LEASES,
+        proc::READ_UPTIME,
         Allow::Probe(ProbeKind::Name),
     ],
     changes: &[Change::low(
@@ -64,7 +75,68 @@ pub const WAY: WayAbout = WayAbout {
     source: file!(),
 };
 
-pub struct Neighbours;
+/// The way. It keeps the home name server's recent answers (see the file
+/// header): the only thing it holds between looks.
+pub struct Neighbours {
+    names: Mutex<KeptNames>,
+}
+
+impl Neighbours {
+    pub fn new() -> Neighbours {
+        Neighbours { names: Mutex::new(KeptNames::default()) }
+    }
+
+    fn kept(&self) -> std::sync::MutexGuard<'_, KeptNames> {
+        self.names.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+impl Default for Neighbours {
+    fn default() -> Self {
+        Neighbours::new()
+    }
+}
+
+/// How long the machine has been up, from `/proc/uptime`: the time the
+/// kept names are measured by.
+fn uptime(answers: &Answers) -> Option<Duration> {
+    answers.text(&proc::uptime()).and_then(proc::parse_uptime).map(Duration::from_secs)
+}
+
+/// How long one answer of the home name server is kept before the address
+/// is asked again.
+pub const NAME_KEPT_FOR: Duration = Duration::from_secs(60);
+
+/// The most answers kept; past it the oldest is dropped.
+pub const MOST_NAMES_KEPT: usize = 256;
+
+/// One kept answer: for which hardware address, the name (or none), when.
+struct KeptName {
+    mac: String,
+    name: Option<String>,
+    at: Duration,
+}
+
+/// The home name server's recent answers, by IPv4 address.
+#[derive(Default)]
+struct KeptNames(BTreeMap<Ipv4Addr, KeptName>);
+
+impl KeptNames {
+    /// The kept answer for this address and hardware address, if it is
+    /// young enough: `Some(None)` is a kept "no name".
+    fn fresh(&self, address: Ipv4Addr, mac: &str, now: Duration) -> Option<Option<&str>> {
+        let kept = self.0.get(&address).filter(|k| k.mac == mac && now.saturating_sub(k.at) < NAME_KEPT_FOR)?;
+        Some(kept.name.as_deref())
+    }
+
+    fn keep(&mut self, address: Ipv4Addr, mac: &str, name: Option<String>, now: Duration) {
+        self.0.insert(address, KeptName { mac: mac.to_string(), name, at: now });
+        while self.0.len() > MOST_NAMES_KEPT {
+            let Some(oldest) = self.0.iter().min_by_key(|(_, k)| k.at).map(|(a, _)| *a) else { break };
+            self.0.remove(&oldest);
+        }
+    }
+}
 
 /// The most names one look asks the home name server for. Each is one
 /// small question on the home network; a server that does not answer costs
@@ -88,10 +160,10 @@ fn name_look(server: std::net::Ipv4Addr, address: std::net::Ipv4Addr) -> Look {
     })
 }
 
-/// The names to ask for: each unnamed device's IPv4 address on a home
-/// network, with that network's own address, when no lease file could be
-/// read.
-fn names_to_ask(seen: &Seen) -> Vec<(String, Look)> {
+/// Each unnamed device on a home network that could be asked for: its
+/// hardware address, IPv4 address and the question, when no lease file
+/// could be read.
+fn name_questions(seen: &Seen) -> Vec<(String, Ipv4Addr, Look)> {
     if seen.leases_unreadable.is_none() {
         return Vec::new();
     }
@@ -103,9 +175,19 @@ fn names_to_ask(seen: &Seen) -> Vec<(String, Look)> {
         .iter()
         .filter(|d| d.name.is_none())
         .filter_map(|d| {
-            let address = d.addresses.iter().find_map(|a| a.parse::<std::net::Ipv4Addr>().ok())?;
-            Some((d.mac.clone(), name_look(server_of(d)?, address)))
+            let address = d.addresses.iter().find_map(|a| a.parse::<Ipv4Addr>().ok())?;
+            Some((d.mac.clone(), address, name_look(server_of(d)?, address)))
         })
+        .collect()
+}
+
+/// The names to ask for now: those with no answer kept, at most
+/// [`MOST_NAMES_ASKED`].
+fn names_to_ask(seen: &Seen, kept: &KeptNames, now: Option<Duration>) -> Vec<Look> {
+    name_questions(seen)
+        .into_iter()
+        .filter(|(mac, address, _)| now.and_then(|now| kept.fresh(*address, mac, now)).is_none())
+        .map(|(_, _, look)| look)
         .take(MOST_NAMES_ASKED)
         .collect()
 }
@@ -152,24 +234,26 @@ fn home(answers: &Answers) -> (Vec<String>, Vec<String>) {
 
 impl Way<Devices> for Neighbours {
     type Own = ();
-    type Facts = ();
+    /// The machine's uptime, when it could be read.
+    type Facts = Option<Duration>;
 
     fn about(&self) -> WayAbout {
         WAY
     }
 
-    fn looks(&self, _settings: &Settings, _own: &(), seen: &Seen, _facts: &()) -> Vec<Look> {
+    fn looks(&self, _settings: &Settings, _own: &(), seen: &Seen, now: &Option<Duration>) -> Vec<Look> {
         // First round: these three. Second round, once the first found the
         // access points and home networks: their station lists and leases.
-        let mut looks = vec![ip::neighbours(), ip::addresses(), iw::devices()];
+        let mut looks = vec![ip::neighbours(), ip::addresses(), iw::devices(), proc::uptime()];
         looks.extend(seen.access_points.iter().map(|ap| iw::stations(ap)));
         looks.extend(seen.homes.iter().flat_map(|home| [dnsmasq::leases(home), dnsmasq::own_leases(home)]));
         // Third round, only when no lease file could be read: the names.
-        looks.extend(names_to_ask(seen).into_iter().map(|(_, look)| look));
+        // Not those answered in the last minute.
+        looks.extend(names_to_ask(seen, &self.kept(), *now));
         looks
     }
 
-    fn see(&self, _settings: &Settings, _own: &(), answers: &Answers) -> (Seen, ()) {
+    fn see(&self, _settings: &Settings, _own: &(), answers: &Answers) -> (Seen, Option<Duration>) {
         let (homes, access_points) = home(answers);
         let mut seen = Seen::default();
         let mut by_mac: BTreeMap<String, Device> = BTreeMap::new();
@@ -238,33 +322,47 @@ impl Way<Devices> for Neighbours {
         seen.devices = by_mac.into_values().collect();
         seen.name_servers = name_servers(answers, &homes);
         seen.homes.clone_from(&homes);
-        for (mac, look) in names_to_ask(&seen) {
-            let Some(Answer::Text(text)) = answers.get(&look) else { continue };
-            let mut words = text.split_whitespace();
-            let (Some("NOERROR"), Some(name)) = (words.next(), words.next()) else { continue };
+        let now = uptime(answers);
+        let mut kept = self.kept();
+        for (mac, address, look) in name_questions(&seen) {
+            // A new answer is kept (a name or none), then the kept one used;
+            // with no time to measure by, only a new answer counts.
+            let new = answers.get(&look).map(name_in);
+            let name = match now {
+                Some(now) => {
+                    if let Some(new) = new {
+                        kept.keep(address, &mac, new, now);
+                    }
+                    kept.fresh(address, &mac, now).flatten().map(str::to_string)
+                }
+                None => new.flatten(),
+            };
+            let Some(name) = name else { continue };
+            let name = super::safe_name(&name);
             if let Some(device) = seen.devices.iter_mut().find(|d| d.mac == mac) {
-                device.name = Some(super::safe_name(name));
+                device.name = Some(name);
                 seen.names_from_name_server += 1;
             }
         }
+        drop(kept);
         seen.source = "the neighbour table, the station lists and the lease files".into();
         seen.broadcasts = broadcasts(answers, &homes);
         seen.homes = homes;
         seen.access_points = access_points;
-        (seen, ())
+        (seen, now)
     }
 
-    fn in_use(&self, _seen: &Seen, _facts: &()) -> bool {
+    fn in_use(&self, _seen: &Seen, _facts: &Option<Duration>) -> bool {
         true
     }
 
-    fn check(&self, _old: &Settings, _new: &Settings, _own: &(), _seen: &Seen, _facts: &()) -> Vec<Problem> {
+    fn check(&self, _old: &Settings, _new: &Settings, _own: &(), _seen: &Seen, _facts: &Option<Duration>) -> Vec<Problem> {
         // The job checks there is a home network to wake a device on; there
         // is nothing more this way cannot do.
         Vec::new()
     }
 
-    fn plan(&self, _old: &Settings, new: &Settings, _own: &(), seen: &Seen, _facts: &()) -> Plan {
+    fn plan(&self, _old: &Settings, new: &Settings, _own: &(), seen: &Seen, _facts: &Option<Duration>) -> Plan {
         // Parameters change nothing on the machine; a wake request sends
         // one packet per device and home network.
         let steps = new
@@ -279,6 +377,17 @@ impl Way<Devices> for Neighbours {
             })
             .collect();
         Plan::new(steps)
+    }
+}
+
+/// The name in the name server's answer (`NOERROR <name> ...`); none for
+/// any other answer or a failed question.
+fn name_in(answer: &Answer) -> Option<String> {
+    let Answer::Text(text) = answer else { return None };
+    let mut words = text.split_whitespace();
+    match (words.next(), words.next()) {
+        (Some("NOERROR"), Some(name)) => Some(name.to_string()),
+        _ => None,
     }
 }
 
@@ -344,6 +453,119 @@ mod tests {
         let text = concept.page().labels().join("\n");
         assert!(text.contains("pixel-9"), "{text}");
         assert!(text.contains("home name server"), "{text}");
+    }
+
+    /// The job on a board whose uptime the test moves on, and a count of
+    /// the name questions each look asks.
+    struct Timed {
+        concept: Concept,
+        board: Board,
+        uptime: u64,
+    }
+
+    impl Timed {
+        fn on(board: Board) -> Timed {
+            let mut timed = Timed { concept: super::super::concept(), board, uptime: 1000 };
+            let board = &timed.board;
+            let uptime = format!("{}.00 0.00\n", timed.uptime);
+            let ask = &mut |way: &WayAbout, look: &Look| {
+                if *look == proc::uptime() {
+                    Answer::Text(uptime.clone())
+                } else {
+                    board.look(way, look)
+                }
+            };
+            timed.concept.probe(&|thing| board.has(thing));
+            timed.concept.adopt(ask);
+            timed.concept.look(ask);
+            timed
+        }
+
+        /// One more look, as the /live page makes every 2 s; how many
+        /// name questions it asked.
+        fn look(&mut self) -> usize {
+            let mut asked = 0;
+            let (board, uptime) = (&self.board, format!("{}.00 0.00\n", self.uptime));
+            self.concept.look(&mut |way, look| {
+                if matches!(look, Look::Probe(wick_core::Probe::Name { .. })) {
+                    asked += 1;
+                }
+                if *look == proc::uptime() {
+                    return Answer::Text(uptime.clone());
+                }
+                board.look(way, look)
+            });
+            asked
+        }
+
+        fn wait(&mut self, seconds: u64) {
+            self.uptime += seconds;
+        }
+
+        fn text(&self) -> String {
+            self.concept.page().labels().join("\n")
+        }
+    }
+
+    #[test]
+    fn a_name_is_asked_once_a_minute_not_on_every_look() {
+        // Synthetic: dnsmasq knows the phone.
+        let mut timed =
+            Timed::on(without_the_helper().answer_with(name_of_the_phone(), wick_core::Answer::Text("NOERROR pixel-9 1".into())));
+        assert_eq!(timed.look(), 0, "adopting already asked; the next look within the minute asks nothing");
+        timed.wait(2);
+        assert_eq!(timed.look(), 0);
+        assert!(timed.text().contains("pixel-9"), "the kept name is still shown");
+        timed.wait(58);
+        assert!(timed.look() >= 1, "after a minute the phone is asked again");
+        assert!(timed.text().contains("pixel-9"));
+    }
+
+    #[test]
+    fn no_name_and_no_answer_are_kept_too() {
+        for answer in [wick_core::Answer::Text("NXDOMAIN 1".into()), wick_core::Answer::Failed("no answer in 300 ms".into())] {
+            let mut timed = Timed::on(without_the_helper().answer_with(name_of_the_phone(), answer));
+            timed.wait(30);
+            assert_eq!(timed.look(), 0, "a kept no-name is not asked again within the minute");
+            assert!(!timed.text().contains("pixel-9"));
+            timed.wait(30);
+            assert!(timed.look() >= 1);
+        }
+    }
+
+    #[test]
+    fn without_the_machines_time_every_look_asks() {
+        let board = without_the_helper()
+            .answer_with(name_of_the_phone(), wick_core::Answer::Text("NOERROR pixel-9 1".into()))
+            .answer_with(proc::uptime(), wick_core::Answer::Failed("not readable".into()));
+        let mut concept = board.adopted(super::super::concept());
+        let mut asked = 0;
+        concept.look(&mut |way, look| {
+            asked += usize::from(matches!(look, Look::Probe(wick_core::Probe::Name { .. })));
+            board.look(way, look)
+        });
+        assert!(asked >= 1);
+        assert!(concept.page().labels().join("\n").contains("pixel-9"));
+    }
+
+    #[test]
+    fn another_hardware_address_on_the_same_address_is_asked_at_once() {
+        let mut kept = KeptNames::default();
+        let address = Ipv4Addr::new(10, 77, 0, 203);
+        kept.keep(address, "02:00:00:00:00:0d", Some("pixel-9".into()), Duration::ZERO);
+        assert_eq!(kept.fresh(address, "02:00:00:00:00:0d", Duration::from_secs(59)), Some(Some("pixel-9")));
+        assert_eq!(kept.fresh(address, "02:00:00:00:00:0e", Duration::from_secs(1)), None);
+        assert_eq!(kept.fresh(address, "02:00:00:00:00:0d", Duration::from_secs(60)), None);
+    }
+
+    #[test]
+    fn at_most_256_names_are_kept_the_oldest_dropped_first() {
+        let mut kept = KeptNames::default();
+        for i in 0..=MOST_NAMES_KEPT as u32 {
+            kept.keep(Ipv4Addr::from(0x0a00_0000 + i), "m", None, Duration::from_secs(u64::from(i)));
+        }
+        assert_eq!(kept.0.len(), MOST_NAMES_KEPT);
+        assert!(!kept.0.contains_key(&Ipv4Addr::from(0x0a00_0000)), "the oldest went");
     }
 
     #[test]

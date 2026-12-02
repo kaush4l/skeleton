@@ -147,6 +147,7 @@ learners can look it up.
 | **other home network** | additional LAN bridge and subnet (NetworkManager shared mode) | A second (third...) street at home: its own bridge `br-<name>`, addresses and address pool; the guest network is one. |
 | **VLAN port** | 802.1Q VLAN interface as a bridge port | Frames tagged with one number on one cable port, joined to a home network, so one cable to a managed switch carries several networks apart. |
 | **DHCP option** | DHCP option (RFC 2132) | Something the address pool tells a device with its address: the gateway, name servers, time servers, a boot server. |
+| **kept name** | reverse-DNS (PTR) answer cache, 60 s TTL, 256 entries | The name the home name server gave an address (or that it had none), kept a minute by the devices job so the live page does not ask again every 2 s; asked again sooner when another hardware address answers for that address. |
 | **no-pool drop-in** | `dhcp-ignore=tag:<bridge>` in NetworkManager's dnsmasq folder | Tells NetworkManager's dnsmasq not to lend addresses on one bridge, because the pool's own dnsmasq does. |
 | **guest Wi-Fi** | second BSS (multiple BSSID), guest SSID | A second network name on the same radio, in the guest bridge, on the air only behind the guest wall. |
 | **survey** | site survey, AP scan (`scan ap-force`) | The access point listens to the networks around, only when asked. |
