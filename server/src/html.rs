@@ -2100,7 +2100,7 @@ mod tests {
         frame.banners =
             vec![Node::card(vec![Node::body("development mode")]), wick_core::screen::keep_banner(89, 90, "Gatekeeper", "gatekeeper")];
         let out = page("Wireless network", &frame, &Node::column(vec![Node::title("Wireless network")]));
-        assert!(out.contains("<main id=\"main\"><aside class=\"banners keep\" aria-label=\"Waiting for Keep\"><section class=\"card\"><div class=\"row gap-sm\"><p>Keep the change to Gatekeeper? 89 s left</p>"), "{out}");
+        assert!(out.contains("<main id=\"main\"><aside class=\"banners keep\" aria-label=\"Waiting for Keep\" data-of=\"90\"><section class=\"card\"><div class=\"row gap-sm\"><p>Keep the change to Gatekeeper? 89 s left</p>"), "{out}");
         assert!(out.contains("</h1><aside class=\"banners\" aria-label=\"Waiting for you\"><section class=\"card\"><p>development mode</p></section></aside>"), "{out}");
         let line = rules_for("aside.keep");
         assert!(
@@ -2128,7 +2128,9 @@ mod tests {
         let bar = rules_for("aside.keep > .card::after");
         assert!(bar.contains("scale: var(--keep-left,1) 1") && bar.contains("opacity: 0"), "{bar}");
         assert!(rules_for("aside.keep[data-running] > .card::after").contains("opacity: .9"));
-        assert!(minify(STYLE).contains("@media (prefers-reduced-motion: reduce){aside.keep>.card::after{display: none}}"));
+        let css = minify(STYLE);
+        let still = &css[css.find("@media (prefers-reduced-motion: reduce)").unwrap_or(0)..];
+        assert!(still.contains("aside.keep>.card::after{display: none}"), "no moving bar");
     }
 
     /// UI-30 (WCAG 2.2.1): the countdown is quiet, but once, near its end,
@@ -2144,7 +2146,7 @@ mod tests {
         let region = format!(
             "<p class=\"spoken\" id=\"keep-warning\" aria-live=\"polite\" data-at=\"{KEEP_WARNING_SECONDS}\" data-say=\"{KEEP_WARNING_SECONDS} seconds left to keep the change. Press Keep, or it is undone.\"></p>"
         );
-        assert!(out.contains(&format!("<aside class=\"banners keep\" aria-label=\"Waiting for Keep\">{region}")), "{out}");
+        assert!(out.contains(&format!("<aside class=\"banners keep\" aria-label=\"Waiting for Keep\" data-of=\"90\">{region}")), "{out}");
         frame.countdown = false;
         assert!(!page("Status", &frame, &Node::column(vec![Node::title("Status")])).contains("keep-warning"), "no countdown, no warning");
         for part in ["getElementById('keep-warning')", "w.dataset.say", "history.replaceState(null, '', '#main')"] {

@@ -1531,7 +1531,6 @@ aside.keep > .card::after {
 }
 aside.keep[data-running] > .card::after { opacity: .9; transition: scale 1s linear, background-color var(--hover-ms) var(--ease-out) }
 aside.keep[data-late] > .card::after { background: var(--warning) }
-@media (prefers-reduced-motion: reduce) { aside.keep > .card::after { display: none } }
 
 /* A row of three or more links (a page's "On this page") is one quiet line
    of chips that scrolls sideways; a fade at its right end says there is
@@ -1947,6 +1946,8 @@ main h1 { view-transition-name: wick-title }
   *, *::before, *::after { transition-duration: 0.01ms !important; scroll-behavior: auto !important }
   /* `*` does not reach these: a fold and a list change in place too. */
   details::details-content, ::picker(select) { transition: none !important }
+  /* No moving bar for the keep window: its figures still count. */
+  aside.keep > .card::after { display: none }
   :is(button, .button, a, summary, label):active { transform: none !important }
   ::view-transition-group(*) { animation: none !important }
   ::view-transition-old(root) { animation: wick-leave 120ms linear both }
