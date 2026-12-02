@@ -110,7 +110,7 @@ fn read_counters(wick: &Wick) -> Result<Reading, String> {
 /// how often it reloads itself, in seconds; `None` when paused.
 pub fn page(speeds: &[(String, Vec<(f64, f64)>)], note: Option<&str>, pace: Option<i64>, theme: Option<&str>) -> String {
     let refresh = pace.map(|s| format!("<meta http-equiv=\"refresh\" content=\"{s}\">")).unwrap_or_default();
-    let mut out = crate::html::bare_page_start("Live speed", theme, &refresh);
+    let mut out = crate::html::bare_page_start("Live speed", theme, &refresh, true);
     // The title on the air, as on every other page; the cards under it.
     out.push_str("<div class=\"frame simple\"><main id=\"main\"><div class=\"column\"><h1>Live speed of each connection</h1></div><section class=\"card\">");
     match pace {

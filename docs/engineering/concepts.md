@@ -185,6 +185,7 @@ Every value here is passed in by the caller and returned by value or by borrow.
 | status page's shape | four tiles under the title, what waits and how the network has been open, every other card a shut fold (UX-35) | `status::status_tiles`, `status::status_tree` | `server/src/pages/status.rs` |
 | HTML renderer | draws a `Node` tree as HTML, every value escaped | `html::node`, `html::draw`, `html::escape` | `server/src/html.rs` |
 | rows editor | a list drawn as rows: an input per word (a choice for a column of fixed words), a remove box per row, blank rows to add; marks the cells a problem names (UI-16) | `rows::draw`, `rows::cells_named` | `server/src/html/rows.rs` |
+| stylesheet | the stylesheet wickd serves: the theme tokens, the skins' plain base kept to skinned pages, wick's own look kept to the rest (`.wick`), minified, built once at start | `stylesheet`, `scoped`, `minify` | `server/src/html/stylesheet.rs` |
 | text renderer | draws a `Node` tree as text for agents, values cleaned | `text::render`, `text::clean` | `server/src/text.rs` |
 | JSON API | read-only: the jobs and one job | `/api/jobs`, `/api/jobs/{id}` | `server/src/api.rs` |
 | MCP | the agent's endpoint: seven tools through the same lifecycle (GLOSSARY, **MCP**) | `mcp::endpoint`, `mcp::call`, `mcp::tools`; protocol revision 2026-07-28 (and 2025-11-25) | `server/src/mcp.rs` |

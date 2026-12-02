@@ -194,8 +194,9 @@ pub const BADGE_TINT: f64 = 0.14;
 
 /// How solid a sheet over the dimmed page is (the surface at this alpha):
 /// thick enough that its words read whatever is under it, black or white,
-/// while a little of the page shows through, blurred.
-pub const SHEET_ALPHA: f64 = 0.86;
+/// and that the page's own words under it do not read through it: a sheet
+/// is not blurred (UX-36), so at .86 they did, sharp (UX-49's picture).
+pub const SHEET_ALPHA: f64 = 0.94;
 
 /// Size tokens in logical pixels (CSS `px`).
 #[derive(Debug, PartialEq)]
