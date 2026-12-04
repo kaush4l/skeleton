@@ -23,8 +23,6 @@ blake2 = { workspace = true }
 subtle = { workspace = true }
 # TLS for the pages and MCP (tls.rs; why these, in the workspace manifest).
 rustls = { workspace = true }
-rustls-graviola = { workspace = true }
-graviola = { workspace = true }
 rcgen = { workspace = true }
 pem = { workspace = true }
 actix-tls = { workspace = true }
@@ -37,6 +35,17 @@ tokio = { workspace = true }
 libc = { workspace = true }
 # Gzip for the stylesheet and script (steady.rs), pure Rust deflate.
 miniz_oxide = { workspace = true }
+
+# The cryptography under rustls, per processor (tls.rs): graviola where it
+# has code (arm64, x86-64), RustCrypto's pure Rust elsewhere (MIPS).
+[target.'cfg(any(target_arch = "x86_64", target_arch = "aarch64"))'.dependencies]
+rustls-graviola = { workspace = true }
+graviola = { workspace = true }
+
+[target.'cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))'.dependencies]
+rustls-rustcrypto = { workspace = true }
+p256 = { workspace = true }
+sha2 = { workspace = true }
 
 [features]
 # The shipped router image is the base: the family Dashboard and the

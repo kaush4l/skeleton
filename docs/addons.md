@@ -68,28 +68,30 @@ Measured on this branch, aarch64-unknown-linux-musl, the gate's flags
 
 | Build | Stripped binary | xz -9e (as in a squashfs image) |
 |---|---:|---:|
-| `--features full` (every add-on) | 8,946,984 | 3,418,668 |
-| base (`--no-default-features --features base`) | 8,331,800 | 3,204,144 |
-| base saves | 615,184 (6.9 %) | 214,524 |
+| `--features full` (every add-on) | 8,950,640 | 3,415,140 |
+| base (`--no-default-features --features base`) | 7,704,912 | 3,058,032 |
+| base saves | 1,245,728 (13.9 %) | 357,108 |
 
-The add-ons are mostly code the base shares, so leaving them out saves
-less than their pages suggest: the Learn manual's own text (the glossary,
-the course, the guide pages), the state view, the MCP tools, the DD-WRT
-reader and the skins' stylesheets.
+TLS is in every build (the owner: encryption is on by default, whatever
+it costs). Of the saving, about 615 KB is the UI add-ons (the Learn
+manual's text, the state view, the MCP tools, the DD-WRT reader, the
+skins' stylesheets) and about 630 KB the jobs' guide chapters, which go
+with `learn`.
 
-### What the base is made of (aarch64, from the symbol table)
+### What the base was made of (aarch64, from the symbol table)
 
-An unstripped base build, `nm --size-sort` summed by crate (named symbols
-only: 5.05 MB of the 8.4 MB; the rest is unwind tables and unnamed
-read-only data such as strings).
+Measured on the first add-on commit (base then 8.3 MB, chapters still
+in). An unstripped base build, `nm --size-sort` summed by crate (named
+symbols only: 5.05 MB of the 8.4 MB; the rest is unwind tables and
+unnamed read-only data such as strings).
 
 | Part | Bytes | Notes |
 |---|---:|---|
 | `.text` (all code) | 4,603,688 | |
-| `.rodata` (constants, strings, tables) | 1,920,042 | about 600 KB of it is the jobs' guide chapters (`docs/manual/*.md`, shown on each job's page) |
+| `.rodata` (constants, strings, tables) | 1,920,042 | about 600 KB of it was the jobs' guide chapters, now in `learn` |
 | unwind tables (`.eh_frame`, its header, `.gcc_except_table`) | 1,600,328 | there because `panic = "unwind"` (L-06) |
 | `.data.rel.ro` | 242,888 | |
-| wick-router (the jobs) | 1,573,972 | of it `concept` 795,240: `Concept<J>` is generic, so its code is copied once per job |
+| wick-router (the jobs) | 1,573,972 | of it `concept` 795,240 (see cut 4) |
 | std, core, alloc, hashbrown | 833,669 | |
 | graviola (TLS cryptography) | 640,688 | includes about 200 KB of precomputed curve tables |
 | wickd (the server) | 381,359 | |
@@ -101,41 +103,33 @@ read-only data such as strings).
 | backtrace printing (gimli, addr2line, rustc-demangle, libunwind) | 79,000 | |
 | regex-lite, qrcode, miniz_oxide, blake2, argon2 | 74,000 | |
 
-### Cuts that would reach about 3 MB (proposed, not made)
+### Cuts toward 3 MB, and what was decided (2026-12-03)
 
-Ordered by bytes saved per unit of risk. The target routers (Xiaomi 4A
-Gigabit, MT7621, or 4A 100M / 3C / 4C, MT7628; 16 MB flash, 8 to 9 MB
-free after OpenWrt) keep the binary in an xz squashfs, so flash holds
-the xz size (about 3.2 MB now); but the running program is the
-uncompressed size in the page cache, and MIPS32 code is usually larger
-than aarch64's.
+1. **TLS as an add-on: no** (the owner). Encryption stays in every
+   build. A later runtime setting for a trusted network may skip it for
+   speed; the code always stays in.
+2. **`panic = "abort"` with a supervisor: the owner's decision.** About
+   1.5 MB of unwind tables plus the 79 KB backtrace printer. L-06 forbids
+   it today (`lifecycle.rs` refuses to compile): a panic in apply, keep or
+   undo is caught and the change undone; with procd restarting wickd, the
+   pending-apply record would undo it on the next start instead.
+3. **Guide chapters out of the base: made.** wick-router's `guides`
+   feature, on only with `learn`; without it a job's page has no Learn
+   card (no link to a chapter that is not there).
+4. **`Concept<J>` behind `dyn Job`: looked at, not made.** The 795 KB under
+   `wick_router::concept` is mostly each job's own code inlined into the
+   generic wrappers that call it: `Holding<J>::propose` (176 KB over 29
+   jobs) holds each job's `take` and `check`, `Holding<J>::page` (103 KB)
+   each job's page, `load` (69 KB) each job's settings parser, and
+   `Kept<J, W>::look` (126 KB over 70 ways) each way's look. That code
+   exists once per job however it is called. The glue that really repeats
+   per job is a few KB each (about 60 to 150 KB in all), and erasing
+   `J::Settings` and `J::Seen` to reach it would rewrite the job model
+   (every job and way).
+5. **A smaller HTTP server behind the same seam: not now.**
 
-1. **TLS as an add-on** (about 1.0 MB: graviola, rustls, rustls-graviola,
-   rcgen, tokio-rustls). The base serves plain HTTP on the LAN; remote
-   access goes through Tailscale, which encrypts. graviola does not build
-   for MIPS at all (below), so a MIPS image needs this or another provider.
-2. **Panic = abort with a supervisor** (about 1.5 MB of unwind tables,
-   plus the 79 KB backtrace printer). L-06 forbids it today
-   (`lifecycle.rs` refuses to compile): a panic in apply, keep or undo is
-   caught and the change undone. With procd respawning wickd, the
-   pending-apply record, which already covers a real crash, would undo it
-   on the next start instead. An owner decision.
-3. **Guide chapters out of the base** (about 600 KB). The jobs' chapters
-   become Learn's (the job page keeps its form and a link), or are read
-   from a compressed file on flash.
-4. **`Concept<J>` behind `dyn Job`** (an estimated 400 to 500 KB of the
-   795 KB). One copy of the lifecycle's code for every job instead of one
-   per job.
-5. **A smaller HTTP server behind the same seam** (actix-web, actix-http,
-   actix-server, encoding_rs and the handlers' generic glue: an estimated
-   400 to 600 KB). The add-on seam already gives each UI one
-   route-registration function; a small HTTP/1.1 server on tokio that
-   takes the same list would replace actix.
-
-1 + 2 + 3 bring the base to about 5.3 MB; with 4 and 5 about 4.3 MB on
-aarch64. Reaching 3 MB uncompressed also needs std built for size
-(`-Zbuild-std` with `optimize_for_size`, nightly), or the jobs' code
-itself shrinking.
+So the base stays near 7.7 MB on aarch64 (3.06 MB xz, which is what the
+flash holds) unless the owner takes cut 2 (about 6.1 MB).
 
 ## A `router` profile
 
@@ -163,31 +157,59 @@ added yet.
 
 ## MIPS (MT7621 / MT7628 routers)
 
-Checked on this Mac (nothing installed):
+Tried on this Mac on 2026-12-03 (the owner approved fetching std's crates
+and a pure-Rust TLS provider; nothing else was installed).
 
-- `rustup target list --installed`: aarch64-apple-darwin,
-  aarch64-apple-ios(-sim), aarch64-unknown-linux-musl, wasm32 targets. **No
-  MIPS target is installed.**
-- `rustc --print target-list` knows `mipsel-unknown-linux-musl`,
-  `mips-unknown-linux-musl` and `mipsel-unknown-linux-uclibc`; all are
-  **tier 3**: no prebuilt standard library, so `rustup target add` cannot
-  give one. A nightly toolchain and its `rust-src` component are already
-  installed here; building would still need `cargo +nightly build
-  -Zbuild-std=std,panic_unwind --target mipsel-unknown-linux-musl`, which
-  fetches the standard library's own crates (a download), plus a linker
-  for the target (rust-lld can link it; a musl C library for mipsel is
-  needed for `+crt-static`, from an OpenWrt SDK or musl-cross).
-  `cargo check --target` was therefore not run.
-- MIPS32 has no 64-bit atomics. actix and rustls do not use `AtomicU64`
-  (grep of their sources in the local cargo registry); tokio has its own
-  fallback for targets without them. Our own code was not checked on the
-  target.
-- **graviola does not build for MIPS.** Its `low` module has assembly
-  for x86_64 and aarch64 only; the generic fallback covers SHA-2, GHASH,
-  Poly1305 and constant-time helpers, not AES or the bignum/curve
-  routines, so the crate does not compile elsewhere. A MIPS image needs
-  TLS left out (cut 1) or another rustls provider: `ring` 0.17 builds for
-  mipsel (it has a portable fallback, but needs a C cross compiler, which
-  A12 avoids today), or a pure-Rust RustCrypto provider (no C, slower).
-- `x25519-dalek`, `argon2`, `blake2`, `miniz_oxide`, `serde`, `qrcode`
-  are portable Rust and have no architecture gate.
+**TLS on MIPS.** graviola has assembly for x86-64 and arm64 only (its
+generic code covers SHA-2, GHASH and Poly1305, not AES or the curves).
+The cryptography under rustls is now chosen per processor in
+`server/Cargo.toml`: graviola on x86-64 and arm64,
+`rustls-rustcrypto` (RustCrypto's pure-Rust provider, `0.1.0-pre.0`) on
+everything else, with `p256` and `sha2` making and signing the
+self-signed certificate's key (`server/src/tls/graviola.rs`,
+`server/src/tls/rustcrypto.rs`). rustls itself, and so TLS's behaviour,
+is the same on both. The provider is a pre-release; it also brings RSA,
+Ed25519 and P-384 code.
+
+**Toolchain.** `mipsel-unknown-linux-musl` is tier 3 (no prebuilt std).
+The installed nightly has cargo and rust-src but no rustc, so the build
+used the gate's own compiler with its unstable flags allowed:
+
+```sh
+RUSTC_BOOTSTRAP=1 cargo +1.100.0 build -Zbuild-std=std,panic_unwind \
+  --target mipsel-unknown-linux-musl --release --locked \
+  --no-default-features --features base -p wickd \
+  --config 'target.mipsel-unknown-linux-musl.linker = "rust-lld"' \
+  --config "target.mipsel-unknown-linux-musl.rustflags = ['-C', 'target-feature=+crt-static']"
+```
+
+**What compiles.** `cargo check` of the base for mipsel passes: every
+dependency (actix, tokio, rustls, rustls-rustcrypto, serde, the jobs)
+builds for MIPS32. Our own code needed two changes: `steady.rs`'s
+counters use a locked `u64` where the processor has no 64-bit atomics
+(`target_has_atomic = "64"`), and the gzip trailer's length is taken
+modulo 2^32 without a shift that overflows a 32-bit `usize`.
+
+**What blocks linking.** rust-lld links MIPS, but there is no musl C
+library for mipsel on this machine. The link stops at:
+
+- `crt1.o`, `crti.o`, `crtn.o` and `libc.a`: musl for mipsel;
+- `crtbegin.o`, `crtend.o`: from libgcc for mipsel;
+- `libunwind.a`: the unwinder for mipsel (LLVM's libunwind, or libgcc's
+  `libgcc_eh.a`).
+
+Any one of an OpenWrt SDK for `ramips` (mipsel_24kc_musl), a
+musl-cross-make `mipsel-linux-musl` toolchain or a prebuilt musl sysroot
+for mipsel provides them (pointed to with `-C link-arg=-L<dir>`). None is
+installed, by instruction.
+
+**Size, before linking.** The whole program as one object
+(`cargo rustc ... -- --emit=obj`, release profile: opt-level z, fat LTO,
+one codegen unit): 23.0 MB of ELF with relocations and one section per
+function; its sections hold 8.20 MB of code, 1.00 MB of read-only data,
+0.52 MB of `.gcc_except_table`, 0.48 MB of `.eh_frame` and 0.14 MB of
+data. Linking with `--gc-sections` drops what nothing calls and stripping
+drops the symbols, so the binary will be smaller; how much is not known
+until it links. The unlinked code is about 1.8 times the aarch64 base's
+linked code: partly unlinked dead code, partly MIPS32 being less dense,
+partly the RustCrypto provider (RSA, Ed25519 and P-384 included).

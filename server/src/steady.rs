@@ -83,7 +83,9 @@ use std::future::Future;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::pin::Pin;
 use std::rc::{Rc, Weak};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+#[cfg(target_has_atomic = "64")]
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Once, OnceLock};
 use std::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -130,6 +132,32 @@ pub enum Kind {
     Files,
     /// Logging in and out (a password hash is slow on purpose).
     Login,
+}
+
+/// A 64-bit counter where the processor has no 64-bit atomics (MIPS32,
+/// the MT7621 and MT7628 routers): the same two calls as `AtomicU64`,
+/// behind a lock. A count is never lost; it is only a little slower.
+#[cfg(not(target_has_atomic = "64"))]
+#[derive(Default)]
+struct AtomicU64(Mutex<u64>);
+
+#[cfg(not(target_has_atomic = "64"))]
+impl AtomicU64 {
+    const fn new(value: u64) -> AtomicU64 {
+        AtomicU64(Mutex::new(value))
+    }
+
+    /// Adds `more` and gives the count before, as `AtomicU64::fetch_add`.
+    fn fetch_add(&self, more: u64, _: Ordering) -> u64 {
+        let mut count = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let before = *count;
+        *count = before.wrapping_add(more);
+        before
+    }
+
+    fn load(&self, _: Ordering) -> u64 {
+        *self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
 }
 
 /// Every kind, in the order the card lists them.
@@ -1144,7 +1172,7 @@ pub fn gzip(data: &[u8]) -> Vec<u8> {
     out.extend_from_slice(&[0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 2, 255]);
     out.extend_from_slice(&deflated);
     out.extend_from_slice(&crc32(data).to_le_bytes());
-    out.extend_from_slice(&u32::try_from(data.len() % (1 << 32)).unwrap_or(0).to_le_bytes());
+    out.extend_from_slice(&u32::try_from(u64::try_from(data.len()).unwrap_or(0) % (1 << 32)).unwrap_or(0).to_le_bytes());
     out
 }
 
