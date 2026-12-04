@@ -525,7 +525,7 @@ fn device_rows(page: &Node<Action>) -> Vec<Row> {
             let given = cell(row, name).filter(|n| n != NO_NAME);
             let signal = cell(row, signal);
             Row {
-                name: given.unwrap_or_else(|| format!("Unnamed ({})", short_mac(&cell(row, mac).unwrap_or_default()))),
+                name: friendly_name(given, cell(row, mac).as_deref(), cell(row, address).as_deref()),
                 address: cell(row, address).map(|a| a.split(", ").next().unwrap_or_default().to_string()),
                 down,
                 up,
@@ -636,11 +636,33 @@ fn per_mille(part: u64, whole: u64) -> String {
     format!("{}.{} %", tenths / 10, tenths % 10)
 }
 
-/// The last two bytes of a hardware address, enough to tell two unnamed
-/// devices apart: "00:0d".
+/// The last two bytes of a hardware address, enough to tell two devices
+/// with no name apart: "000d".
 fn short_mac(mac: &str) -> String {
     let mac = mac.split(", ").next().unwrap_or_default();
-    mac.rsplitn(3, ':').take(2).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join(":")
+    mac.rsplitn(3, ':').take(2).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("")
+}
+
+/// Host names a device may send that name nothing a person would know.
+const EMPTY_NAMES: [&str; 3] = ["*", "localhost", "unknown"];
+
+/// The name a person reads for a device, best first: the name it gave
+/// with its address lease (DHCP host name), else "Device ·000d" from the
+/// end of its hardware address, else "Device at 10.77.0.9". wickd keeps no
+/// other name source (no mDNS listener, no vendor table), so none is asked.
+fn friendly_name(given: Option<String>, mac: Option<&str>, address: Option<&str>) -> String {
+    let given = given.map(|n| n.trim().to_string()).filter(|n| !n.is_empty() && !EMPTY_NAMES.contains(&n.to_ascii_lowercase().as_str()));
+    if let Some(name) = given {
+        return name;
+    }
+    let end = mac.map(short_mac).filter(|e| !e.is_empty());
+    if let Some(end) = end {
+        return format!("Device ·{end}");
+    }
+    match address.and_then(|a| a.split(", ").next()).filter(|a| !a.is_empty()) {
+        Some(at) => format!("Device at {at}"),
+        None => "Device".to_string(),
+    }
 }
 
 /// "10:41:03 UTC", from this machine's clock.
@@ -822,6 +844,52 @@ pub struct Card {
     /// heat, signal); `None` is a full bar when on and none when off.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub level: Option<u8>,
+    /// What the card shows when it is opened: its detail, line by line
+    /// ([`details`]). The devices card opens the device list instead.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub more: Vec<Detail>,
+}
+
+/// One line of an opened card: what it is, and its value in words. Sent
+/// as a pair (`["Ping", "23 ms"]`) to keep the update small.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Detail(pub String, pub String);
+
+/// One detail line; a value not known is left out, not drawn as a dash.
+fn detail(label: &str, value: Option<&str>) -> Option<Detail> {
+    value.filter(|v| !v.is_empty()).map(|v| Detail(label.to_string(), v.to_string()))
+}
+
+/// What a card shows opened, from the whole update: only what its one
+/// line has no room for. Pure, like [`cards`].
+pub fn details(tile: Tile, live: &Live) -> Vec<Detail> {
+    let (i, b, r) = (&live.internet, &live.shield, &live.router);
+    let lines = match tile {
+        Tile::WayIn => vec![detail("The uplink says", i.says.as_deref()), detail("Through", i.uplink.as_deref())],
+        Tile::Speed => vec![detail("Down now", i.down.as_deref()), detail("Up now", i.up.as_deref())],
+        Tile::Ping => vec![detail("Answer time", i.latency.as_deref())],
+        Tile::Signal => vec![detail("Signal", i.signal.as_deref())],
+        Tile::Devices | Tile::Waiting => Vec::new(),
+        Tile::Wifi => return devices_on(live, false),
+        Tile::Wired => return devices_on(live, true),
+        Tile::AdBlock => vec![detail("Names on the list", b.blocked.as_deref())],
+        Tile::BlockedToday => vec![detail("Turned away today", b.turned_away.as_deref())],
+        Tile::TopBlocked => return b.top.iter().map(|(name, times)| Detail(name.clone(), format!("{times} times"))).collect(),
+        Tile::Health => vec![detail("Up", b.checks_up.as_deref()), detail("Down", b.checks_down.as_deref())],
+        Tile::Load => vec![detail("Last minute", r.busy.as_deref()), detail("Memory in use", r.memory.as_deref())],
+        Tile::Temperature => vec![detail("Hottest sensor", r.temperature.as_deref())],
+        Tile::Mode => vec![detail("Mode", Some(&live.mode)), detail("On for", r.up.as_deref().map(|u| u.split(" (").next().unwrap_or(u)))],
+    };
+    lines.into_iter().flatten().collect()
+}
+
+/// The devices on the router's Wi-Fi (or on a cable), each with its speed.
+fn devices_on(live: &Live, cable: bool) -> Vec<Detail> {
+    let speed = |row: &Row| match (&row.down, &row.up) {
+        (Some(down), Some(up)) => format!("↓ {down} ↑ {up}"),
+        _ => row.signal.clone().unwrap_or_else(|| "here".to_string()),
+    };
+    live.devices.iter().filter(|row| row.cable == cable).map(|row| Detail(row.name.clone(), speed(row))).collect()
 }
 
 /// The first number in `text` ("48.3 °C" is 48.3, "-46 dBm" is -46).
@@ -845,7 +913,7 @@ fn devices_words(n: usize) -> String {
 
 /// One card, from its parts.
 fn card(tile: Tile, lit: Lit, line: String, level: Option<u8>) -> Card {
-    Card { tile, lit, line, level }
+    Card { tile, lit, line, level, more: Vec::new() }
 }
 
 /// Every card of one update, from what it read, section by section. Pure:
@@ -859,6 +927,9 @@ pub fn cards(live: &Live) -> Vec<Card> {
         _ => card(Tile::Waiting, Lit::Warn, live.waiting.line.clone(), None),
     });
     out.extend(router_cards(&live.router, &live.mode));
+    for card in &mut out {
+        card.more = details(card.tile, live);
+    }
     out
 }
 
@@ -1000,13 +1071,9 @@ pub fn page(live: &Live, theme: Option<&str>, role: Option<crate::roles::Role>) 
             id = group.id()
         );
         for card in live.cards.iter().filter(|c| c.tile.group() == group) {
-            draw_card(card, role, &mut out);
+            draw_card(card, live, role, &mut out);
         }
-        out.push_str("</div>");
-        if group == Group::HomeNetwork {
-            draw_devices(live, &mut out);
-        }
-        out.push_str("</section>");
+        out.push_str("</div></section>");
     }
     let _ = write!(
         out,
@@ -1017,34 +1084,57 @@ pub fn page(live: &Live, theme: Option<&str>, role: Option<crate::roles::Role>) 
     out
 }
 
-/// One card: its icon tile, title, state line, its one button if it has
-/// one this role may follow, and its level bar.
-fn draw_card(card: &Card, role: Option<crate::roles::Role>, out: &mut String) {
+/// One card: a button (its icon tile, title and state line) that opens
+/// the card in place, its one link if it has one this role may follow, its
+/// level bar, and what it shows opened. The server draws the opened part
+/// visible, so the page without the script still shows it; the script
+/// folds every card and opens one at a time.
+fn draw_card(card: &Card, live: &Live, role: Option<crate::roles::Role>, out: &mut String) {
     let tile = card.tile;
     let name = serde_json::to_value(tile).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default();
     let lit = serde_json::to_value(card.lit).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default();
     let level = card.level.map(|l| l.to_string()).unwrap_or_default();
     let _ = write!(
         out,
-        "<article class=\"tile\" data-tile=\"{name}\" data-lit=\"{lit}\" data-level=\"{level}\" aria-labelledby=\"tile-{name}\"><span class=\"tile-icon\">{}</span><div class=\"tile-text\"><h3 class=\"tile-title\" id=\"tile-{name}\">{}</h3><p class=\"tile-line\">{}</p></div>",
+        "<article class=\"tile\" data-tile=\"{name}\" data-lit=\"{lit}\" data-level=\"{level}\" aria-labelledby=\"tile-{name}\"><button type=\"button\" class=\"tile-face\" aria-expanded=\"true\" aria-controls=\"more-{name}\"><span class=\"tile-icon\">{}</span><span class=\"tile-text\"><span class=\"tile-title\" id=\"tile-{name}\">{}</span><span class=\"tile-line\">{}</span></span></button>",
         tile.icon().svg(),
         tile.title(),
         escape(&card.line)
     );
     let allowed = |path: &str| role.is_some_and(|r| crate::roles::may(r, &actix_web::http::Method::GET, path));
-    if let Some((href, label)) = tile.opens().filter(|(href, _)| allowed(href)) {
+    let opens = tile.opens().filter(|(href, _)| allowed(href));
+    if let Some((href, label)) = opens {
         let _ = write!(out, "<a class=\"tile-act\" href=\"{href}\" aria-label=\"{label}\" title=\"{label}\">{}</a>", Icon::Chevron.svg());
     }
-    out.push_str("<span class=\"tile-level\" aria-hidden=\"true\"></span></article>");
+    out.push_str("<span class=\"tile-level\" aria-hidden=\"true\"></span>");
+    let _ = write!(out, "<div class=\"tile-more\" id=\"more-{name}\">");
+    if tile == Tile::Devices {
+        draw_devices(live, out);
+    } else {
+        draw_details(&card.more, out);
+    }
+    if let Some((href, label)) = opens {
+        let _ = write!(out, "<p class=\"dash-links\"><a href=\"{href}\">Open {label}</a></p>");
+    }
+    out.push_str("</div></article>");
 }
 
-/// Who is online, busiest first, folded under the home network's cards.
+/// An opened card's lines, as a list of terms and values.
+fn draw_details(more: &[Detail], out: &mut String) {
+    if more.is_empty() {
+        out.push_str("<dl class=\"tile-dl\"><dt>Nothing more</dt><dd>known yet</dd></dl>");
+        return;
+    }
+    out.push_str("<dl class=\"tile-dl\">");
+    for line in more {
+        let _ = write!(out, "<dt>{}</dt><dd>{}</dd>", escape(&line.0), escape(&line.1));
+    }
+    out.push_str("</dl>");
+}
+
+/// Who is online, busiest first: what the devices card shows opened.
 fn draw_devices(live: &Live, out: &mut String) {
-    let _ = write!(
-        out,
-        "<details class=\"dash-who\"><summary>Who is online <span class=\"live-count\" data-live=\"house.count\">{}</span></summary><ol class=\"live-rows\" id=\"live-rows\">",
-        live.house.count
-    );
+    out.push_str("<ol class=\"live-rows\" id=\"live-rows\">");
     for row in &live.devices {
         draw_row(row, out);
     }
@@ -1053,7 +1143,10 @@ fn draw_devices(live: &Live, out: &mut String) {
         out.push_str("<p class=\"live-empty\" id=\"live-empty\">No device is at home now.</p>");
     }
     let more = if live.more > 0 { format!("{} more, quieter, on the Devices page.", live.more) } else { String::new() };
-    let _ = write!(out, "<p class=\"dash-links\"><span data-live=\"more\">{more}</span> <a href=\"/graphs\">Live speed of each connection</a></p></details>");
+    let _ = write!(
+        out,
+        "<p class=\"dash-links\"><span data-live=\"more\">{more}</span> <a href=\"/graphs\">Live speed of each connection</a></p>"
+    );
 }
 
 /// A row's speed when no station list counts the device.
@@ -1315,9 +1408,18 @@ mod tests {
     }
 
     #[test]
-    fn an_unnamed_device_is_told_apart_by_the_end_of_its_address() {
-        assert_eq!(short_mac("02:00:00:00:00:0d"), "00:0d");
-        assert_eq!(short_mac("02:00:00:00:00:0d, private"), "00:0d");
+    fn a_device_with_no_name_is_told_apart_by_the_end_of_its_address() {
+        assert_eq!(short_mac("02:00:00:00:00:0d"), "000d");
+        assert_eq!(short_mac("02:00:00:00:00:0d, private"), "000d");
+        // Synthetic addresses and names only.
+        assert_eq!(friendly_name(Some("pixel-9".into()), Some("02:00:00:00:00:0d"), None), "pixel-9");
+        assert_eq!(friendly_name(Some("*".into()), Some("02:00:00:00:00:0d"), None), "Device ·000d");
+        assert_eq!(friendly_name(None, Some("02:00:00:00:00:0d, private"), None), "Device ·000d");
+        assert_eq!(friendly_name(None, None, Some("10.77.0.9")), "Device at 10.77.0.9");
+        assert_eq!(friendly_name(None, None, None), "Device");
+        for name in [friendly_name(None, None, None), friendly_name(Some("localhost".into()), None, None)] {
+            assert!(!name.to_lowercase().contains("unnamed"), "{name}");
+        }
     }
 
     const HOST: &str = "127.0.0.1:8088";
@@ -1371,6 +1473,8 @@ mod tests {
         let took = started.elapsed();
         let json = serde_json::to_string(&live).unwrap_or_default();
         eprintln!("live: {} bytes of JSON, {} of page, {took:?} to read and draw", json.len(), html.len());
-        assert!(json.len() < 2_048, "{json}");
+        // 2,048 before cards opened in place (2026-12-04); each card's
+        // detail lines added about 200 bytes on the recorded board.
+        assert!(json.len() < 2_560, "{json}");
     }
 }
