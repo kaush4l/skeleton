@@ -60,7 +60,7 @@ pub const ABOUT: wick_core::About = wick_core::About {
     expert: "admin login, listen addresses, HTTPS, re-authentication, SSH server and keys, MCP tokens",
     summary: "Only the owner may change the router: a strong password, and a page that answers only at home.",
     parameters: &[MOST_LISTENERS],
-    guide: include_str!("../../../../../docs/manual/admin-access.md"),
+    guide: if cfg!(feature = "guides") { include_str!("../../../../../docs/manual/admin-access.md") } else { "" },
     source: file!(),
     wickd: wick_core::FromWickd { card: Some(wick_core::WickdCard::Logins), ..wick_core::FromWickd::NOTHING },
 };

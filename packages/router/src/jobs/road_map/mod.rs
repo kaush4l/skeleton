@@ -40,7 +40,7 @@ pub const ABOUT: wick_core::About = wick_core::About {
     expert: "Routing tables and static routes (ip route; RFC 1812 forwarding)",
     summary: "For each destination, which way out a packet goes.",
     parameters: &[MOST_ROADS, ROWS_SHOWN],
-    guide: include_str!("../../../../../docs/manual/road-map.md"),
+    guide: if cfg!(feature = "guides") { include_str!("../../../../../docs/manual/road-map.md") } else { "" },
     source: file!(),
     wickd: wick_core::FromWickd {
         at_restart: wick_core::AtRestart::PlannedAgain { why: "roads added with ip route live in the kernel", watched: false },

@@ -71,7 +71,7 @@ pub const ABOUT: wick_core::About = wick_core::About {
     expert: "IPv6: unique local prefix (RFC 4193), router advertisements and SLAAC (RFC 4861, 4862), DHCPv6 server, prefix delegation (RFC 9915), RFC 7084 home-router rules",
     summary: "The newer, longer addresses, handed out to each home network and guarded like the old ones.",
     parameters: &[ANNOUNCE_EVERY, ADDRESS_LIFETIME],
-    guide: include_str!("../../../../../docs/manual/ipv6.md"),
+    guide: if cfg!(feature = "guides") { include_str!("../../../../../docs/manual/ipv6.md") } else { "" },
     source: file!(),
     wickd: wick_core::FromWickd::NOTHING,
 };

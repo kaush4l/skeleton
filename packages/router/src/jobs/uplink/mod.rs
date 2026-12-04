@@ -85,7 +85,7 @@ pub const ABOUT: wick_core::About = wick_core::About {
     expert: "WAN: DHCP client or fixed address, PPPoE (RFC 2516), provider VLAN (802.1Q), MAC clone, MTU, public Wi-Fi, USB tethering; IPv6 SLAAC/DHCPv6 client; captive-portal check (RFC 8952, 8910, 8908)",
     summary: "The router's own road to the internet: a cable (with a login, or a phone on USB), or public Wi-Fi.",
     parameters: &[CHECK_SECONDS, JOIN_SECONDS],
-    guide: include_str!("../../../../../docs/manual/uplink.md"),
+    guide: if cfg!(feature = "guides") { include_str!("../../../../../docs/manual/uplink.md") } else { "" },
     source: file!(),
     wickd: wick_core::FromWickd::NOTHING,
 };

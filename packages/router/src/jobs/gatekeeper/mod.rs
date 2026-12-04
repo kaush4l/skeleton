@@ -130,7 +130,7 @@ pub const ABOUT: wick_core::About = wick_core::About {
         LIST_KIB,
         LIST_SECONDS,
     ],
-    guide: include_str!("../../../../../docs/manual/gatekeeper.md"),
+    guide: if cfg!(feature = "guides") { include_str!("../../../../../docs/manual/gatekeeper.md") } else { "" },
     source: file!(),
     wickd: wick_core::FromWickd {
         at_restart: wick_core::AtRestart::Guard {

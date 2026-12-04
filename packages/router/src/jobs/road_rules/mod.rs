@@ -59,7 +59,7 @@ pub const ABOUT: wick_core::About = wick_core::About {
     expert: "Policy routing: ip rule priorities, selectors (from, to, iif, fwmark) and tables (RPDB)",
     summary: "Pick a different road map by who is sending or what kind of traffic it is.",
     parameters: &[FIRST_NUMBER, LAST_NUMBER, MOST_RULES],
-    guide: include_str!("../../../../../docs/manual/road-rules.md"),
+    guide: if cfg!(feature = "guides") { include_str!("../../../../../docs/manual/road-rules.md") } else { "" },
     source: file!(),
     wickd: wick_core::FromWickd {
         at_restart: wick_core::AtRestart::PlannedAgain { why: "ip rules live in the kernel", watched: false },

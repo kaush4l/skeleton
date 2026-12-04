@@ -70,7 +70,7 @@ pub const ABOUT: wick_core::About = wick_core::About {
     expert: "DHCP server (DHCPv4, RFC 2131): range, leases, static leases",
     summary: "Hands each device a free address when it joins, for a while.",
     parameters: &[SHORTEST_LEASE, LONGEST_LEASE, MOST_FIXED, MOST_OPTIONS],
-    guide: include_str!("../../../../../docs/manual/address-pool.md"),
+    guide: if cfg!(feature = "guides") { include_str!("../../../../../docs/manual/address-pool.md") } else { "" },
     source: file!(),
     wickd: wick_core::FromWickd::NOTHING,
 };

@@ -35,6 +35,20 @@
 //! (docs/standard.md D-07), and the token's scope and autonomy come from
 //! `wickd.json`, which no tool can change.
 
+/// The MCP add-on: the endpoint for agents (`POST /mcp`). The token and
+/// `/api/` stay in the base.
+#[cfg(feature = "mcp")]
+pub const ADDON: crate::addons::AddOn = crate::addons::AddOn {
+    name: "mcp",
+    view: None,
+    routes: |config| {
+        config
+            .route("/mcp", actix_web::web::post().to(endpoint))
+            .route("/mcp", actix_web::web::get().to(not_allowed))
+            .route("/mcp", actix_web::web::delete().to(not_allowed));
+    },
+};
+
 use std::collections::BTreeMap;
 use std::net::IpAddr;
 
@@ -1042,6 +1056,7 @@ mod tests {
     /// Black-box L7: "hello", 42 or null as the body was told "batches
     /// are not supported", and an id of 10^30 that it must be a whole
     /// number.
+    #[cfg(feature = "mcp")]
     #[test]
     fn a_body_that_is_not_one_object_is_told_what_it_is() {
         let (wick, folder) = crate::handler_tests::wick("reasons");

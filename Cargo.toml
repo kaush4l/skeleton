@@ -21,7 +21,7 @@ rust-version = "1.100.0"
 # rustc builds itself: no C toolchain).
 [workspace.dependencies]
 wick-core = { path = "core" }
-wick-router = { path = "packages/router" }
+wick-router = { path = "packages/router", default-features = false }
 
 # The C library's constants (O_NOFOLLOW, O_NONBLOCK) for the root helper's
 # file opens (server/src/helper_files.rs, round-3 judging WB3-06): their
@@ -72,6 +72,14 @@ qrcode = { version = "=0.15.0", default-features = false, features = ["svg"] }
 rustls = { version = "=0.23.46", default-features = false, features = ["std", "tls12"] }
 rustls-graviola = { version = "=0.4.0", default-features = false }
 graviola = { version = "=0.4.5", default-features = false }
+# The same rustls on a processor graviola has no code for (MIPS routers:
+# MT7621, MT7628): RustCrypto's pure-Rust provider, no C compiler. Chosen
+# per target in server/Cargo.toml, so TLS behaves the same everywhere;
+# p256 makes and signs the self-signed certificate's key there, sha2 its
+# fingerprint (graviola does both on arm64 and x86-64).
+rustls-rustcrypto = { version = "=0.1.0-pre.0", default-features = false, features = ["std", "tls12"] }
+p256 = { version = "=0.14.0", default-features = false, features = ["ecdsa", "pkcs8", "std"] }
+sha2 = { version = "=0.11.3", default-features = false }
 rcgen = { version = "=0.14.10", default-features = false, features = ["pem"] }
 pem = { version = "4", default-features = false, features = ["std"] }
 actix-tls = { version = "=3.6.1", default-features = false, features = ["accept", "rustls-0_23"] }

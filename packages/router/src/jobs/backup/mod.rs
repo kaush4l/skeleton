@@ -99,7 +99,7 @@ pub const ABOUT: wick_core::About = wick_core::About {
     expert: "configuration backup and restore (sealed with OpenPGP, or plain without secrets)",
     summary: "Keep a copy of the settings, and put it back.",
     parameters: &[MOST_BACKUPS, LARGEST_BACKUP, SHORTEST_PASSPHRASE],
-    guide: include_str!("../../../../../docs/manual/backup.md"),
+    guide: if cfg!(feature = "guides") { include_str!("../../../../../docs/manual/backup.md") } else { "" },
     source: file!(),
     wickd: wick_core::FromWickd { card: Some(wick_core::WickdCard::BackupFiles), ..wick_core::FromWickd::NOTHING },
 };

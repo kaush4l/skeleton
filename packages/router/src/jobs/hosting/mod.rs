@@ -51,7 +51,7 @@ pub const ABOUT: wick_core::About = wick_core::About {
     expert: "local service names (home.arpa A/AAAA records), dynamic DNS over HTTPS (DuckDNS, deSEC), reach from outside compared",
     summary: "Give a service at home a name and a way to reach it.",
     parameters: &[MOST_SERVICES, UPDATE_SECONDS, WAIT_AFTER_TROUBLE],
-    guide: include_str!("../../../../../docs/manual/hosting.md"),
+    guide: if cfg!(feature = "guides") { include_str!("../../../../../docs/manual/hosting.md") } else { "" },
     source: file!(),
     wickd: wick_core::FromWickd::NOTHING,
 };

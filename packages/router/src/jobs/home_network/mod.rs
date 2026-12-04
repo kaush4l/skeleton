@@ -84,7 +84,7 @@ pub const ABOUT: wick_core::About = wick_core::About {
     expert: "LAN: Linux bridges with the router's address, private IPv4 subnets (RFC 1918), spanning tree, 802.1Q VLANs",
     summary: "The private networks behind the router; every home device is on one of them.",
     parameters: &[WIDEST_HOME, MOST_NETWORKS, MOST_VLANS],
-    guide: include_str!("../../../../../docs/manual/home-network.md"),
+    guide: if cfg!(feature = "guides") { include_str!("../../../../../docs/manual/home-network.md") } else { "" },
     source: file!(),
     wickd: wick_core::FromWickd::NOTHING,
 };

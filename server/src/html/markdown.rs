@@ -357,6 +357,7 @@ mod tests {
         items.into_iter().map(|words| words.join(" ")).collect()
     }
 
+    #[cfg(feature = "learn")]
     /// Every chapter the app shows: no list item is cut, every item is one
     /// `<li>` holding all its words.
     #[test]

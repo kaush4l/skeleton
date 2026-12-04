@@ -99,7 +99,7 @@ pub const ABOUT: wick_core::About = wick_core::About {
         drops::WICKD_MEMORY_MOST,
         drops::HISTORY_MEMORY_MOST,
     ],
-    guide: include_str!("../../../../../docs/manual/health-checks.md"),
+    guide: if cfg!(feature = "guides") { include_str!("../../../../../docs/manual/health-checks.md") } else { "" },
     source: file!(),
     wickd: wick_core::FromWickd::NOTHING,
 };

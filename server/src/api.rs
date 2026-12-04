@@ -29,7 +29,11 @@ use crate::wick::Wick;
 
 pub fn routes(config: &mut web::ServiceConfig) {
     config.route("/api/jobs", web::get().to(list)).route("/api/jobs/{id}", web::get().to(one));
-    // The state view: its page (`state.rs`, ST-6) and its API here (ST-7).
+}
+
+/// The state view, part of the Developer add-on: its page (`state.rs`,
+/// ST-6) and its API here (ST-7).
+pub fn state_routes(config: &mut web::ServiceConfig) {
     config.configure(crate::state::routes);
     config.route("/api/state", web::get().to(state_list)).route("/api/state/{table}", web::get().to(state_one));
 }
@@ -204,6 +208,7 @@ mod tests {
     /// ST-7: through the API the list asks the machine nothing and a machine
     /// table at most its question (the devices on the Wi-Fi: one an access
     /// point, and the radios'); with no session and no token, no answer.
+    #[cfg(feature = "developer")]
     #[test]
     fn the_state_api_asks_what_the_page_asks_and_nothing_without_a_login() {
         use std::sync::atomic::Ordering;
@@ -246,6 +251,7 @@ mod tests {
     /// ST-7: a secret is in no answer; a device's address is in the
     /// owner's answer and not in a token's (a personal table's count only,
     /// a secret column not named); neither is in the journal.
+    #[cfg(feature = "developer")]
     #[test]
     fn the_state_api_gives_a_token_less_than_the_owner_and_nobody_a_secret() {
         use crate::state::page::tests::{counted_wick, PERSONAL, SECRET};

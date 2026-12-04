@@ -63,7 +63,7 @@ pub const ABOUT: wick_core::About = wick_core::About {
     expert: "timed changes: systemd calendar timers or wickd's own clock (cron, wifischedule, periodic reboot)",
     summary: "Do something at set times (Wi-Fi hidden at night, a restart on Sunday at 4), as a change you approved once.",
     parameters: &[MOST_ENTRIES, MOST_SETTINGS],
-    guide: include_str!("../../../../../docs/manual/schedules.md"),
+    guide: if cfg!(feature = "guides") { include_str!("../../../../../docs/manual/schedules.md") } else { "" },
     source: file!(),
     wickd: wick_core::FromWickd {
         card: Some(wick_core::WickdCard::TimetableApprovals),

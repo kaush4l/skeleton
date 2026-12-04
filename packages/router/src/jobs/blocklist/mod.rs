@@ -96,7 +96,7 @@ pub const ABOUT: wick_core::About = wick_core::About {
     expert: "DNS sinkhole (dnsmasq hosts files answering 0.0.0.0 and ::), fetched lists, allowlist, per-device exemptions",
     summary: "Names on a list get \"no such place\", so ads, trackers and dangerous sites don't load.",
     parameters: &[LARGEST_DOWNLOAD, MOST_LIST_TEXT, FETCH_TIME, MOST_NAMES, MOST_OWN_NAMES, MOST_OWN_LISTS, QUERY_LINES],
-    guide: include_str!("../../../../../docs/manual/blocklist.md"),
+    guide: if cfg!(feature = "guides") { include_str!("../../../../../docs/manual/blocklist.md") } else { "" },
     source: file!(),
     // The exemptions are a firewall table, which the kernel forgets at a
     // restart: wickd loads it again from its kept file before the network

@@ -68,7 +68,7 @@ pub const ABOUT: wick_core::About = wick_core::About {
     expert: "Per-device internet access by MAC address, with time windows (nftables meta day / meta hour)",
     summary: "Which devices may use the internet, and when.",
     parameters: &[MOST_RULES, SITE_SECONDS],
-    guide: include_str!("../../../../../docs/manual/access-rules.md"),
+    guide: if cfg!(feature = "guides") { include_str!("../../../../../docs/manual/access-rules.md") } else { "" },
     source: file!(),
     wickd: wick_core::FromWickd {
         at_restart: wick_core::AtRestart::FirewallTable { table_file: nftables::TABLE.file },

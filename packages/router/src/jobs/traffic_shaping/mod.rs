@@ -73,7 +73,7 @@ pub const ABOUT: wick_core::About = wick_core::About {
     expert: "SQM: CAKE or HTB + fq_codel on the uplink, ingress through IFB (RFC 8289, RFC 8290)",
     summary: "Keeps the line from clogging so calls and games stay smooth while big downloads run.",
     parameters: &[OVERHEAD, SLOWEST],
-    guide: include_str!("../../../../../docs/manual/traffic-shaping.md"),
+    guide: if cfg!(feature = "guides") { include_str!("../../../../../docs/manual/traffic-shaping.md") } else { "" },
     source: file!(),
     wickd: wick_core::FromWickd {
         at_restart: wick_core::AtRestart::PlannedAgain {

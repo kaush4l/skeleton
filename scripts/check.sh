@@ -4,12 +4,15 @@
 #   0. the compiler         rustc must be RUST_VERSION (rust-toolchain.toml says why)
 #   0b. no local paths      no tracked file holds a path under someone's home folder
 #   1. formatting           cargo fmt --all --check
-#   2. lints                cargo clippy --workspace --all-targets -- -D warnings
-#   3. tests                cargo test --workspace --locked
+#   2. lints                cargo clippy --workspace --all-targets -- -D warnings, for the
+#                           base router image and for --features full (docs/addons.md)
+#   3. tests                cargo test --workspace --locked --features wickd/full, then
+#                           wickd's own tests again with the base alone
 #   3b. the soak            one minute of mixed clients against wickd: nothing breaks,
 #                           memory settles (K-40)
-#   4. the board binary     cargo build --release --locked -p wickd --target aarch64-unknown-linux-musl
-#                           (and its size, against the budget below; no home folder named in it)
+#   4. the board binary     cargo build --release --locked -p wickd --target aarch64-unknown-linux-musl,
+#                           the base (its size against the budget below) and full (its size
+#                           said); no home folder named in either
 #   5. supply chain         cargo deny check (advisories, licences, bans, sources)
 #                           cargo audit (RustSec advisories)
 #
@@ -90,11 +93,22 @@ fi
 say "1. formatting"
 cargo fmt --all --check
 
-say "2. lints"
-cargo clippy --workspace --all-targets -- -D warnings
+# The base router image and the build with every add-on (docs/addons.md):
+# both are linted, tested and built, so neither rots.
+BASE_FEATURES="--no-default-features --features wickd/base"
+FULL_FEATURES="--features wickd/full"
 
-say "3. tests"
-cargo test --workspace --locked
+say "2. lints (base, then full)"
+# shellcheck disable=SC2086
+cargo clippy --workspace --all-targets $BASE_FEATURES -- -D warnings
+# shellcheck disable=SC2086
+cargo clippy --workspace --all-targets $FULL_FEATURES -- -D warnings
+
+say "3. tests (full, then wickd with the base alone)"
+# shellcheck disable=SC2086
+cargo test --workspace --locked $FULL_FEATURES
+# shellcheck disable=SC2086
+cargo test --locked -p wickd $BASE_FEATURES
 
 say "3b. the soak (K-40)"
 # One minute of mixed clients against wickd itself: no answer may break and
@@ -105,7 +119,7 @@ say "3b. the soak (K-40)"
 if [ "${WICK_SOAK_SECONDS:-60}" = "0" ]; then
     echo "NOT CHECKED: the soak is switched off (WICK_SOAK_SECONDS=0)."
 else
-    WICK_SOAK_SECONDS="${WICK_SOAK_SECONDS:-60}" cargo test --release --locked -p wickd soak_mixed -- --ignored --nocapture
+    WICK_SOAK_SECONDS="${WICK_SOAK_SECONDS:-60}" cargo test --release --locked -p wickd --features full soak_mixed -- --ignored --nocapture
 fi
 
 say "4. the board binary ($BOARD_TARGET)"
@@ -125,10 +139,30 @@ fi
 # the cargo and rustup homes first get short names, then anything else
 # under $HOME becomes ~.
 remap="'--remap-path-prefix=$HOME=~', '--remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo', '--remap-path-prefix=${RUSTUP_HOME:-$HOME/.rustup}=/rustup'"
-cargo build --release --locked -p wickd --target "$BOARD_TARGET" --config "target.$BOARD_TARGET.rustflags = [$remap]"
+# The full build first, its size said; then the base, the shipped image,
+# which the budget and the checks below are for (it is built last, so
+# target/$BOARD_TARGET/release/wickd is the base).
+cargo build --release --locked -p wickd --features full --target "$BOARD_TARGET" --config "target.$BOARD_TARGET.rustflags = [$remap]"
 binary="target/$BOARD_TARGET/release/wickd"
+full_size=$(wc -c < "$binary" | tr -d ' ')
+echo "$binary (full, every add-on): $full_size bytes"
+check_homes() {
+    homes=$(strings -a "$1" | grep -cE '/Users/|/home/' || true)
+    echo "strings naming a home folder: $homes"
+    if [ "$homes" -gt 0 ]; then
+        echo "The board binary names a home folder (SEC-17): the build's --remap-path-prefix missed one."
+        strings -a "$1" | grep -E '/Users/|/home/' | sed -E 's#(/Users|/home)/[^/]+#\1/<someone>#' | sort -u | head -5
+        exit 1
+    fi
+    if strings "$1" 2>/dev/null | grep -q "example-passphrase"; then
+        echo "The board binary holds the simulated machine's fixtures; it must not (WB2-16)."
+        exit 1
+    fi
+}
+check_homes "$binary"
+cargo build --release --locked -p wickd --no-default-features --features base --target "$BOARD_TARGET" --config "target.$BOARD_TARGET.rustflags = [$remap]"
 size=$(wc -c < "$binary" | tr -d ' ')
-echo "$binary: $size bytes (budget $BOARD_BINARY_MOST, aim $BOARD_BINARY_AIM)"
+echo "$binary (base, the router image): $size bytes (budget $BOARD_BINARY_MOST, aim $BOARD_BINARY_AIM)"
 if [ "$size" -gt "$BOARD_BINARY_MOST" ]; then
     echo "The board binary is larger than its budget."
     exit 1
@@ -136,17 +170,7 @@ fi
 if [ "$size" -gt "$BOARD_BINARY_AIM" ]; then
     echo "NOTE: the board binary is above its aim of $BOARD_BINARY_AIM bytes. It passes; what is left of the budget is for what is already planned."
 fi
-homes=$(strings -a "$binary" | grep -cE '/Users/|/home/' || true)
-echo "strings naming a home folder: $homes"
-if [ "$homes" -gt 0 ]; then
-    echo "The board binary names a home folder (SEC-17): the build's --remap-path-prefix missed one."
-    strings -a "$binary" | grep -E '/Users/|/home/' | sed -E 's#(/Users|/home)/[^/]+#\1/<someone>#' | sort -u | head -5
-    exit 1
-fi
-if strings "$binary" 2>/dev/null | grep -q "example-passphrase"; then
-    echo "The board binary holds the simulated machine's fixtures; it must not (WB2-16)."
-    exit 1
-fi
+check_homes "$binary"
 
 say "5. supply chain"
 missing=0

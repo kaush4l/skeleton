@@ -30,12 +30,22 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use graviola::hashing::{Hash, Sha256};
-use graviola::signing::ecdsa::{SigningKey, P256};
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use serde::Deserialize;
 use wick_router::files::{read_own, write_private};
+
+// The cryptography under rustls, chosen per processor (server/Cargo.toml):
+// graviola where it has code (arm64, x86-64), RustCrypto's pure Rust
+// elsewhere (the MIPS routers). Each gives the same four things: the
+// rustls provider, a P-256 key that signs, SHA-256, and whether this
+// processor can run it. rustls, and so TLS itself, is the same on both.
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+#[path = "tls/graviola.rs"]
+mod crypto;
+#[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+#[path = "tls/rustcrypto.rs"]
+mod crypto;
 
 /// When TLS is on (`"tls"` in wickd.json).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
@@ -75,7 +85,7 @@ const LONGEST_PEM: u64 = 64 * 1024;
 /// certificate when given, else the one wickd made (made now the first
 /// time). Refuses, with why, on a processor the cryptography cannot use.
 pub fn served(state: &Path, given: Option<(&Path, &Path)>, listen: &[SocketAddr], names: &[String]) -> Result<Served, String> {
-    if let Some(problem) = processor_problem() {
+    if let Some(problem) = crypto::processor_problem() {
         return Err(format!(
             "TLS cannot run here: {problem} Set \"tls\": \"off\" in wickd.json to serve plain HTTP on the home network instead (passwords then cross it in clear), or listen on loopback only."
         ));
@@ -93,7 +103,7 @@ pub fn served(state: &Path, given: Option<(&Path, &Path)>, listen: &[SocketAddr]
         }
     };
     let fingerprint = chain.first().map(|c| fingerprint(c.as_ref())).unwrap_or_default();
-    let provider = Arc::new(rustls_graviola::default_provider());
+    let provider = Arc::new(crypto::provider());
     let config = rustls::ServerConfig::builder_with_provider(provider)
         .with_protocol_versions(&[&rustls::version::TLS13, &rustls::version::TLS12])
         .map_err(|e| format!("TLS could not be set up: {e}."))?
@@ -136,10 +146,9 @@ fn own_certificate(
 /// A new P-256 key and a self-signed certificate for these addresses and
 /// names: the certificate as PEM, the key as PKCS#8 DER.
 fn make_self_signed(listen: &[SocketAddr], names: &[String]) -> Result<(String, Vec<u8>), String> {
-    let key = SigningKey::<P256>::generate().map_err(|e| format!("Could not make a TLS key: {e:?}."))?;
-    let mut buffer = [0u8; PKCS8_MOST];
-    let pkcs8 = key.to_pkcs8_der(&mut buffer).map_err(|e| format!("Could not write the TLS key: {e:?}."))?.to_vec();
-    let public = key.private_key.public_key_uncompressed().to_vec();
+    let key = crypto::KeyPair::generate()?;
+    let pkcs8 = key.pkcs8.clone();
+    let public = key.public.clone();
     let signer = Signer { key, public };
     let mut subjects: Vec<String> = listen.iter().map(|a| a.ip().to_string()).collect();
     subjects.extend(names.iter().cloned());
@@ -176,9 +185,6 @@ fn today() -> (i32, u8, u8) {
     }
 }
 
-/// Room for a P-256 key in PKCS#8 DER (it takes about 140 bytes).
-const PKCS8_MOST: usize = 256;
-
 /// Random bytes in a certificate's serial number (RFC 5280: at most 20).
 const SERIAL_BYTES: usize = 16;
 
@@ -186,7 +192,7 @@ const SERIAL_BYTES: usize = 16;
 /// graviola signs (ECDSA P-256 with SHA-256), rcgen writes the
 /// certificate around the signature.
 struct Signer {
-    key: SigningKey<P256>,
+    key: crypto::KeyPair,
     /// The public key, uncompressed (X9.62).
     public: Vec<u8>,
 }
@@ -201,60 +207,15 @@ impl rcgen::PublicKeyData for Signer {
     }
 }
 
-/// The most an ECDSA P-256 signature takes in DER (72 bytes).
-const SIGNATURE_MOST: usize = 128;
-
 impl rcgen::SigningKey for Signer {
     fn sign(&self, message: &[u8]) -> Result<Vec<u8>, rcgen::Error> {
-        let mut signature = [0u8; SIGNATURE_MOST];
-        self.key.sign_asn1::<Sha256>(&[message], &mut signature).map(<[u8]>::to_vec).map_err(|_| rcgen::Error::RemoteKeyError)
+        self.key.sign(message).map_err(|_| rcgen::Error::RemoteKeyError)
     }
 }
 
 /// SHA-256 of a certificate, as `AB:CD:...` (what browsers show).
 pub fn fingerprint(der: &[u8]) -> String {
-    Sha256::hash(der).as_ref().iter().map(|b| format!("{b:02X}")).collect::<Vec<_>>().join(":")
-}
-
-/// Why graviola cannot run on this processor, if it cannot. It needs the
-/// AES, carry-less multiply and SHA-2 instructions (arm64: most since
-/// about 2016, not a Raspberry Pi 4; x86-64: most since about 2014); a
-/// missing one would stop wickd at the first TLS connection, so it is
-/// found at start.
-#[cfg(target_arch = "aarch64")]
-fn processor_problem() -> Option<String> {
-    let have = [
-        ("neon", std::arch::is_aarch64_feature_detected!("neon")),
-        ("aes", std::arch::is_aarch64_feature_detected!("aes")),
-        ("pmull", std::arch::is_aarch64_feature_detected!("pmull")),
-        ("sha2", std::arch::is_aarch64_feature_detected!("sha2")),
-    ];
-    missing(&have)
-}
-
-#[cfg(target_arch = "x86_64")]
-fn processor_problem() -> Option<String> {
-    let have = [
-        ("aes", std::arch::is_x86_feature_detected!("aes")),
-        ("pclmulqdq", std::arch::is_x86_feature_detected!("pclmulqdq")),
-        ("ssse3", std::arch::is_x86_feature_detected!("ssse3")),
-        ("avx", std::arch::is_x86_feature_detected!("avx")),
-        ("avx2", std::arch::is_x86_feature_detected!("avx2")),
-        ("adx", std::arch::is_x86_feature_detected!("adx")),
-        ("bmi2", std::arch::is_x86_feature_detected!("bmi2")),
-    ];
-    missing(&have)
-}
-
-#[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
-fn processor_problem() -> Option<String> {
-    Some("its cryptography runs on arm64 and x86-64 processors only.".into())
-}
-
-#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
-fn missing(have: &[(&str, bool)]) -> Option<String> {
-    let missing: Vec<&str> = have.iter().filter(|(_, present)| !present).map(|(name, _)| *name).collect();
-    (!missing.is_empty()).then(|| format!("this processor lacks the {} instructions its cryptography needs.", missing.join(", ")))
+    crypto::sha256(der).iter().map(|b| format!("{b:02X}")).collect::<Vec<_>>().join(":")
 }
 
 /// Where the owner's certificate and key are, when both are given.

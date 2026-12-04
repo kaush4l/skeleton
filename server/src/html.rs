@@ -55,9 +55,9 @@ use frame::shape_class;
 pub use frame::*;
 pub use markdown::markdown;
 
-pub use stylesheet::stylesheet;
 #[cfg(test)]
 use stylesheet::{closing, minify, scope_selector, scoped, top_level, BASE, SKINNED, STYLE, UNSKINNED};
+pub use stylesheet::{dash_stylesheet, stylesheet};
 
 pub use crate::escape::escape;
 
@@ -925,6 +925,10 @@ mod tests {
         assert!(!css.contains("url(") && !css.contains("@import") && !css.contains("@font-face"), "no picture, font or sheet is fetched");
         assert!(css.len() < 96 * 1024, "{} bytes (about 12 KB compressed; the scoping prefix repeats)", css.len());
         assert_eq!(css.matches('{').count(), css.matches('}').count(), "every rule is closed");
+        // The Dashboard's look is its own file, loaded on /live only.
+        let dash = dash_stylesheet();
+        assert!(!css.contains("--d-ink") && dash.contains("--d-ink"), "the dash rules are only in /dash.css");
+        assert!(!dash.contains("/*") && dash.starts_with(".wick"), "minified and scoped like the look");
     }
 
     #[test]
@@ -944,6 +948,7 @@ mod tests {
         assert_eq!(minify("/* note */\na  b {\n  color: red;\n}\n\n.c > d, e { x: 1 }"), "a b{color: red;}.c>d,e{x: 1}");
     }
 
+    #[cfg(feature = "skins")]
     #[test]
     fn a_page_names_its_layout_for_a_skin_to_hang_on() {
         let layouts = wick_router::layout::built_in(&wick_router::registry::all_ids()).unwrap_or_default();
@@ -1469,6 +1474,7 @@ mod tests {
 
     /// UX-15: on a phone every tab is a sign over a word, 56 px, and a
     /// page no tool owns lights the Menu tab: one tab is always current.
+    #[cfg(all(feature = "learn", feature = "household", feature = "developer"))]
     #[test]
     fn every_tab_has_a_sign_and_one_tab_is_current() {
         let layouts = wick_router::layout::built_in(&wick_router::registry::all_ids()).unwrap_or_default();
@@ -2070,6 +2076,7 @@ mod tests {
 
     /// The views are the one top nav: four tabs, all on a phone's bar;
     /// the state's own tables' pages light Developer, the view they are in.
+    #[cfg(feature = "developer")]
     #[test]
     fn the_state_lights_the_developer_view() {
         let layouts = wick_router::layout::built_in(&wick_router::registry::all_ids()).unwrap_or_default();
@@ -2147,6 +2154,7 @@ mod tests {
     /// UX-46, K-17: an owner's page drawn without the frame (live speed, a
     /// backup to bring back, the import) has the bar's brand and tools; the
     /// login and a refusal do not.
+    #[cfg(all(feature = "learn", feature = "developer"))]
     #[test]
     fn a_frameless_owners_page_has_the_bar() {
         let owners = bare_page_start("Live speed", None, "", Some(crate::roles::Role::Admin));

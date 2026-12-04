@@ -70,7 +70,7 @@ pub const ABOUT: wick_core::About = wick_core::About {
     expert: "Bandwidth accounting: interface counters, per-device nftables set counters",
     summary: "How much each device or link sent and received.",
     parameters: &[MOST_DEVICES, IPV6_FORGOTTEN_AFTER, HISTORY_MONTHS, MOST_CONNECTIONS],
-    guide: include_str!("../../../../../docs/manual/usage.md"),
+    guide: if cfg!(feature = "guides") { include_str!("../../../../../docs/manual/usage.md") } else { "" },
     source: file!(),
     wickd: wick_core::FromWickd {
         at_restart: wick_core::AtRestart::FirewallTable { table_file: nft_counters::TABLE.file },

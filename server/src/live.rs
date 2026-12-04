@@ -121,7 +121,8 @@ pub fn routes(config: &mut web::ServiceConfig) {
         .app_data(web::Data::new(Mutex::new(Memory::default())))
         .route("/live", web::get().to(show))
         .route("/api/live", web::get().to(json))
-        .route("/live.js", web::get().to(script));
+        .route("/live.js", web::get().to(script))
+        .route("/dash.css", web::get().to(dash_style));
 }
 
 /// What the live page keeps between two updates, to make the uplink's
@@ -293,6 +294,11 @@ async fn json(req: HttpRequest, wick: web::Data<Wick>, memory: web::Data<Mutex<M
         Ok(live) => HttpResponse::Ok().json(live),
         Err(_) => HttpResponse::InternalServerError().json(serde_json::json!({ "error": "wickd could not finish the reading." })),
     }
+}
+
+/// `GET /dash.css`: the Dashboard's own stylesheet.
+async fn dash_style() -> HttpResponse {
+    HttpResponse::Ok().content_type("text/css; charset=utf-8").body(crate::html::dash_stylesheet())
 }
 
 async fn script() -> HttpResponse {
@@ -837,13 +843,29 @@ fn devices_words(n: usize) -> String {
     }
 }
 
-/// Every card of one update, from what it read. Pure: the same update
-/// gives the same cards (a test reads them).
+/// One card, from its parts.
+fn card(tile: Tile, lit: Lit, line: String, level: Option<u8>) -> Card {
+    Card { tile, lit, line, level }
+}
+
+/// Every card of one update, from what it read, section by section. Pure:
+/// the same update gives the same cards (a test reads them).
 pub fn cards(live: &Live) -> Vec<Card> {
-    let card = |tile: Tile, lit: Lit, line: String, level: Option<u8>| Card { tile, lit, line, level };
-    let i = &live.internet;
+    let mut out = internet_cards(&live.internet);
+    out.extend(house_cards(&live.house));
+    out.extend(shield_cards(&live.shield));
+    out.push(match live.waiting.count {
+        0 => card(Tile::Waiting, Lit::Off, "Nothing waits for you".into(), None),
+        _ => card(Tile::Waiting, Lit::Warn, live.waiting.line.clone(), None),
+    });
+    out.extend(router_cards(&live.router, &live.mode));
+    out
+}
+
+/// The way in: up or down, speed, ping and (on Wi-Fi) the signal.
+fn internet_cards(i: &Internet) -> Vec<Card> {
     let mut out = vec![match i.good {
-        Some(true) => card(Tile::WayIn, Lit::On, format!("Up · {}", i.uplink.as_deref().unwrap_or("uplink")), None),
+        Some(true) => card(Tile::WayIn, Lit::On, format!("Up · {}", i.uplink.as_deref().unwrap_or("the way in")), None),
         Some(false) => card(Tile::WayIn, Lit::Fault, format!("Down · {}", i.says.as_deref().unwrap_or("no answer")), None),
         None => card(Tile::WayIn, Lit::Off, "Not checked yet".into(), None),
     }];
@@ -865,8 +887,12 @@ pub fn cards(live: &Live) -> Vec<Card> {
             _ => card(Tile::Signal, Lit::Fault, format!("Weak · {s}"), level),
         });
     }
+    out
+}
 
-    let h = &live.house;
+/// The home network: devices online, on Wi-Fi and on a cable.
+fn house_cards(h: &House) -> Vec<Card> {
+    let mut out = Vec::new();
     let house_speed = h.down.as_deref().map(|d| format!(" · ↓ {d}")).unwrap_or_default();
     out.push(match h.count {
         0 => card(Tile::Devices, Lit::Off, "No device online".into(), None),
@@ -880,8 +906,12 @@ pub fn cards(live: &Live) -> Vec<Card> {
         0 => card(Tile::Wired, Lit::Off, "No device on a cable".into(), None),
         n => card(Tile::Wired, Lit::On, format!("{} on a cable", devices_words(n)), None),
     });
+    out
+}
 
-    let b = &live.shield;
+/// Ad block and the health checks.
+fn shield_cards(b: &Shield) -> Vec<Card> {
+    let mut out = Vec::new();
     out.push(match b.blocked.as_deref().filter(|n| lead_number(n).is_some_and(|n| n > 0.0)) {
         Some(n) => card(Tile::AdBlock, Lit::On, format!("Blocking · {n} names"), None),
         None => card(Tile::AdBlock, Lit::Off, "Off".into(), None),
@@ -901,11 +931,12 @@ pub fn cards(live: &Live) -> Vec<Card> {
         (Some(up), _) => card(Tile::Health, Lit::On, format!("All {up} up"), None),
         _ => card(Tile::Health, Lit::Off, "No check armed".into(), None),
     });
-    out.push(match live.waiting.count {
-        0 => card(Tile::Waiting, Lit::Off, "Nothing waits for you".into(), None),
-        _ => card(Tile::Waiting, Lit::Warn, live.waiting.line.clone(), None),
-    });
-    let r = &live.router;
+    out
+}
+
+/// The router itself: load, temperature and the mode.
+fn router_cards(r: &Router, mode: &str) -> Vec<Card> {
+    let mut out = Vec::new();
     let memory = r.memory.as_deref().map(|m| format!(" · memory {m}")).unwrap_or_default();
     out.push(match r.busy.as_deref().and_then(|b| lead_number(b).map(|n| (b, n))) {
         Some((b, n)) => {
@@ -934,7 +965,7 @@ pub fn cards(live: &Live) -> Vec<Card> {
         None => card(Tile::Temperature, Lit::Off, "No sensor read".into(), None),
     });
     let on_for = r.up.as_deref().map(|u| format!(" · on for {}", u.split(" (").next().unwrap_or(u))).unwrap_or_default();
-    out.push(match live.mode.as_str() {
+    out.push(match mode {
         "apply" => card(Tile::Mode, Lit::On, format!("Apply mode{on_for}"), None),
         _ => card(Tile::Mode, Lit::Off, format!("Observe mode{on_for}"), None),
     });
@@ -947,7 +978,11 @@ pub fn cards(live: &Live) -> Vec<Card> {
 /// device rows are rebuilt from the list. Without the script it is a
 /// snapshot and says so.
 pub fn page(live: &Live, theme: Option<&str>, role: Option<crate::roles::Role>) -> String {
-    let script = format!("<script src=\"{}\" defer></script>", crate::assets::asset_url("/live.js"));
+    let script = format!(
+        "<link rel=\"stylesheet\" href=\"{}\"><script src=\"{}\" defer></script>",
+        crate::assets::asset_url("/dash.css"),
+        crate::assets::asset_url("/live.js")
+    );
     let mut out = crate::html::bare_page_start("Dashboard", theme, &script, None);
     out.push_str("<a class=\"skip\" href=\"#main\">Skip to the page</a><div class=\"dash\">");
     crate::html::side_nav(role, crate::roles::View::Dashboard, &mut out);
@@ -1307,7 +1342,7 @@ mod tests {
             let policy = page.headers().get("content-security-policy").and_then(|v| v.to_str().ok()).unwrap_or_default().to_string();
             assert!(policy.contains("connect-src 'self'") && policy.contains("script-src 'self'"), "{policy}");
             let page = String::from_utf8(read_body(page).await.to_vec()).unwrap_or_default();
-            assert!(page.contains("pixel-9") && page.contains("/live.js"), "{page}");
+            assert!(page.contains("pixel-9") && page.contains("/live.js") && page.contains("/dash.css?v="), "{page}");
             let answer = call_service(&app, get("/api/live").insert_header(("cookie", cookie.as_str())).to_request()).await;
             assert_eq!(answer.status(), StatusCode::OK);
             let body = String::from_utf8(read_body(answer).await.to_vec()).unwrap_or_default();

@@ -54,7 +54,7 @@ pub const ABOUT: wick_core::About = wick_core::About {
     expert: "Port forwarding (DNAT), DMZ host, NAT loopback (RFC 4787 REQ-9), IPv6 pinholes (RFC 6092)",
     summary: "A knock on one of the router's doors from outside is passed to one home device.",
     parameters: &[MOST_DOORS],
-    guide: include_str!("../../../../../docs/manual/door-forwarding.md"),
+    guide: if cfg!(feature = "guides") { include_str!("../../../../../docs/manual/door-forwarding.md") } else { "" },
     source: file!(),
     wickd: wick_core::FromWickd {
         at_restart: wick_core::AtRestart::FirewallTable { table_file: nftables::TABLE.file },

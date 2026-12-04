@@ -27,6 +27,15 @@ pub fn stylesheet() -> String {
     )
 }
 
+/// The Dashboard's own look (`/dash.css`, on `/live` only), scoped and
+/// minified like wick's look, so it weighs nothing on the other pages.
+pub fn dash_stylesheet() -> String {
+    scoped(&minify(DASH), UNSKINNED)
+}
+
+/// The Dashboard's look, written to be read: `server/src/dash.css`.
+pub(super) const DASH: &str = include_str!("../dash.css");
+
 /// wick's own look, written to be read: `server/src/style.css`.
 pub(super) const STYLE: &str = include_str!("../style.css");
 

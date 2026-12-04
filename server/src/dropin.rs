@@ -63,6 +63,10 @@ pub const PATH: &str = crate::gate::IMPORT_PATH;
 /// thousand or more.
 const MOST_NAMES_SHOWN: usize = 400;
 
+/// The DD-WRT import add-on.
+#[cfg(feature = "ddwrt-import")]
+pub const ADDON: crate::addons::AddOn = crate::addons::AddOn { name: "ddwrt-import", view: None, routes };
+
 pub fn routes(config: &mut web::ServiceConfig) {
     // The upload's own body limit (K-27): a whole DD-WRT settings file and
     // its form. The guard lets only a logged-in owner's post be this large.

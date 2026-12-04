@@ -55,7 +55,7 @@ pub const ABOUT: wick_core::About = wick_core::About {
     expert: "hostname, time zone and NTP, status, system log, remote syslog, reboot",
     summary: "The router's own housekeeping: its name, the time, how it is feeling, what happened.",
     parameters: &[LOG_LINES, CHANGE_LINES],
-    guide: include_str!("../../../../../docs/manual/system.md"),
+    guide: if cfg!(feature = "guides") { include_str!("../../../../../docs/manual/system.md") } else { "" },
     source: file!(),
     wickd: wick_core::FromWickd { card: Some(wick_core::WickdCard::JournalChain), ..wick_core::FromWickd::NOTHING },
 };

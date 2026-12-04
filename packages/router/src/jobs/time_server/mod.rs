@@ -43,7 +43,7 @@ pub const ABOUT: wick_core::About = wick_core::About {
     expert: "NTP server for the home network (chrony; RFC 5905)",
     summary: "Home devices set their clocks from the router, and nobody's question leaves the house.",
     parameters: &[],
-    guide: include_str!("../../../../../docs/manual/time-server.md"),
+    guide: if cfg!(feature = "guides") { include_str!("../../../../../docs/manual/time-server.md") } else { "" },
     source: file!(),
     wickd: wick_core::FromWickd::NOTHING,
 };

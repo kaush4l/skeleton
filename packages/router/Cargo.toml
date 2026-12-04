@@ -23,5 +23,13 @@ qrcode = { workspace = true }
 # unsafe code. Already in the build through tokio and mio.
 libc = { workspace = true }
 
+[features]
+# Each job's guide chapter (docs/manual/<job>.md, About::guide), built in.
+# On by default; wickd turns it on only with its Learn add-on, so the small
+# router image leaves the chapters (about 600 KB) out and a job's page has
+# no link to a chapter that is not there.
+default = ["guides"]
+guides = []
+
 [lints]
 workspace = true

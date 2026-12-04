@@ -62,7 +62,7 @@ pub const ABOUT: wick_core::About = wick_core::About {
     expert: "OS package updates (apt, unattended-upgrades), what each way needs, wickd's version",
     summary: "Which programs have fixes waiting, and installing them when you say so.",
     parameters: &[MOST_PER_UPGRADE, MOST_SHOWN],
-    guide: include_str!("../../../../../docs/manual/software.md"),
+    guide: if cfg!(feature = "guides") { include_str!("../../../../../docs/manual/software.md") } else { "" },
     source: file!(),
     wickd: wick_core::FromWickd::NOTHING,
 };

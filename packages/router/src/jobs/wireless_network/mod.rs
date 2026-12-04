@@ -79,7 +79,7 @@ pub const ABOUT: wick_core::About = wick_core::About {
     // (`hostapd::PARAMETERS`): NetworkManager's hotspot cannot set them.
     // The channel planner's weights are the job's: every way plans alike.
     parameters: channel_plan::PARAMETERS,
-    guide: include_str!("../../../../../docs/manual/wireless-network.md"),
+    guide: if cfg!(feature = "guides") { include_str!("../../../../../docs/manual/wireless-network.md") } else { "" },
     source: file!(),
     wickd: wick_core::FromWickd {
         at_restart: wick_core::AtRestart::PlannedAgain {

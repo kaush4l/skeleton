@@ -374,6 +374,7 @@ pub(crate) mod tests {
         assert!(html.contains("[Open Address leases]") || html.contains("href=\"/state/leases\">Open Address leases</a>"), "{html}");
     }
 
+    #[cfg(feature = "developer")]
     #[test]
     fn the_list_asks_nothing_and_a_machine_table_at_most_its_question() {
         let (wick, asked, folder) = counted_wick("state-page-count");
@@ -409,6 +410,7 @@ pub(crate) mod tests {
 
     /// ST-6: a secret value is in no page; a personal one is on the
     /// owner's page; neither is written into the journal.
+    #[cfg(feature = "developer")]
     #[test]
     fn a_secret_is_in_no_page_and_a_personal_value_only_on_the_owners() {
         let (wick, _, folder) = counted_wick("state-page-marker");
@@ -431,6 +433,7 @@ pub(crate) mod tests {
     /// ST-9: /lifecycle says under each stage which tables it writes and
     /// reads, each a link to its page, and asks the machine nothing more
     /// for it.
+    #[cfg(all(feature = "developer", feature = "learn"))]
     #[test]
     fn the_lifecycle_page_names_each_stages_tables() {
         let (wick, asked, folder) = counted_wick("state-lifecycle");

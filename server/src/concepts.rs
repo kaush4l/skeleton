@@ -310,6 +310,7 @@ mod tests {
     /// The page in every layout's frame: one h1 (the page's name), every id
     /// once, links to every job's page, chapter and code, and nothing that
     /// needs a script (the folds are `<details>`).
+    #[cfg(feature = "learn")]
     #[test]
     fn the_page_is_accessible_in_every_layout() {
         use wick_router::machine::Machine;
