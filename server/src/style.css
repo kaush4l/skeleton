@@ -493,12 +493,9 @@ nav.tools .menu-tab { background: none; font: inherit; font-weight: 500; letter-
 /* On a page no tool owns (a job's page), the Menu tab is the one lit. */
 nav.tools .menu-tab[aria-current] { background: var(--lens); box-shadow: var(--lens-shadow); font-weight: 600; color: var(--accent) }
 /* The tabs' signs, drawn with gradients on a 24 px square: bars for
-   Status, an open book for the Guide, a bulb for Concepts, three steps
-   on a line for how a change happens, four tiles for the Menu. */
+   Status, an open book for the Guide, four tiles for the Menu. */
 nav.tools .sign-status { --sign: linear-gradient(#000 0 0) 3px 13px / 4.5px 8px no-repeat, linear-gradient(#000 0 0) 9.75px 8px / 4.5px 13px no-repeat, linear-gradient(#000 0 0) 16.5px 3px / 4.5px 18px no-repeat }
 nav.tools .sign-guide { --sign: linear-gradient(#000 0 0) 3.75px 6.75px / 7.5px 10.5px no-repeat exclude, linear-gradient(#000 0 0) 12.75px 6.75px / 7.5px 10.5px no-repeat exclude, linear-gradient(#000 0 0) 2px 5px / 20px 14px no-repeat }
-nav.tools .sign-concepts { --sign: radial-gradient(circle at 12px 9.5px, #000 0 6.5px, transparent 7px) 0 0 / 24px 24px no-repeat, linear-gradient(#000 0 0) 9px 16.5px / 6px 2.5px no-repeat, linear-gradient(#000 0 0) 10px 20px / 4px 1.75px no-repeat }
-nav.tools .sign-lifecycle { --sign: radial-gradient(circle at 4.5px 12px, #000 0 3px, transparent 3.5px) 0 0 / 24px 24px no-repeat, radial-gradient(circle at 12px 12px, #000 0 3px, transparent 3.5px) 0 0 / 24px 24px no-repeat, radial-gradient(circle at 19.5px 12px, #000 0 3px, transparent 3.5px) 0 0 / 24px 24px no-repeat, linear-gradient(#000 0 0) 4.5px 11.25px / 15px 1.5px no-repeat }
 /* A tool a phone's tab bar has no room for is in the menu below 1024 px
    (html.rs, TABS_ON_A_PHONE), and in the bar from there. */
 nav.tools a.more { display: none }
@@ -2183,108 +2180,56 @@ nav.tools .sign-home { --sign: conic-gradient(from 135deg at 12px 3px, #000 90de
 
 /* The dash tokens. Light: rose paper. Each ink reads at 4.5:1 or more on
    the card it sits on. */
+/* Each colour token is light-dark(light, dark): the theme's color-scheme
+   picks one, so the dark values are written once. */
 :root {
-  --dash-ground: radial-gradient(80vmax 60vmax at 0% 0%, #f6dfe6, transparent 70%), linear-gradient(160deg, #fbf3f1 0%, #f2e4ea 60%, #ead9e4 100%);
-  --dash-ground-color: #f4e8ec;
-  --dash-panel: rgb(255 255 255 / .55);
-  --dash-panel-edge: rgb(90 30 60 / .12);
-  --dash-ink: #2a1220;
-  --dash-muted: #6a4555;
-  --dash-label: #7a4a5e;
-  --dash-rule: rgb(90 30 60 / .16);
-  --dash-off: rgb(255 255 255 / .42);
-  --dash-off-tile: rgb(90 30 60 / .09);
-  --dash-off-icon: #6a4555;
-  --dash-on: #ffffff;
-  --dash-on-ink: #2a1220;
-  --dash-on-muted: #5e3a4b;
-  --dash-accent: #a8325a;
-  --dash-accent-ink: #ffffff;
-  --dash-warn: #fff3df;
-  --dash-warn-tile: #b05f00;
-  --dash-warn-ink: #3a2300;
-  --dash-fault: #ffe9e7;
-  --dash-fault-tile: #b42318;
-  --dash-fault-ink: #4a0f0a;
-  --dash-act: rgb(90 30 60 / .08);
-  --dash-act-hover: rgb(90 30 60 / .16);
-  --dash-pill: rgb(255 255 255 / .9);
-  --dash-pill-ink: #a8325a;
-  --dash-focus: #a8325a;
-  --dash-shadow: 0 1px 2px rgb(60 15 35 / .06), 0 10px 28px rgb(60 15 35 / .10);
-  --dash-blur: blur(18px) saturate(140%);
-  --dash-radius: 22px;
-  --dash-tile-radius: 14px;
+  --d-ground: radial-gradient(70vmax 55vmax at 0% 0%, light-dark(#f6dfe6, #5a1d3c), transparent 70%), radial-gradient(60vmax 50vmax at 100% 100%, light-dark(#ead9e4, #3d1030), transparent 70%), linear-gradient(160deg, light-dark(#fbf3f1, #2a0e1e), light-dark(#f2e4ea, #1c0a15) 60%, light-dark(#ead9e4, #130710));
+  --d-ground-color: light-dark(#f4e8ec, #1c0a15);
+  --d-panel: light-dark(rgb(255 255 255 / .55), rgb(255 230 240 / .06));
+  --d-panel-edge: light-dark(rgb(90 30 60 / .12), rgb(255 220 235 / .12));
+  --d-ink: light-dark(#2a1220, #fbeef3);
+  --d-muted: light-dark(#6a4555, #d6b6c4);
+  --d-label: light-dark(#7a4a5e, #e0bccb);
+  --d-rule: light-dark(rgb(90 30 60 / .16), rgb(255 220 235 / .16));
+  --d-off: light-dark(rgb(255 255 255 / .42), rgb(255 230 240 / .07));
+  --d-off-tile: light-dark(rgb(90 30 60 / .09), rgb(255 230 240 / .10));
+  --d-on: light-dark(#ffffff, #fdf0f4);
+  --d-on-ink: #2a1220;
+  --d-on-muted: #5e3a4b;
+  --d-accent: #a8325a;
+  --d-accent-ink: #ffffff;
+  --d-warn: light-dark(#fff3df, #ffe7c2);
+  --d-warn-tile: light-dark(#b05f00, #9a5200);
+  --d-warn-ink: #3a2300;
+  --d-fault: light-dark(#ffe9e7, #ffd9d5);
+  --d-fault-tile: #b42318;
+  --d-fault-ink: #4a0f0a;
+  --d-act: light-dark(rgb(90 30 60 / .08), rgb(42 18 32 / .08));
+  --d-act-hover: light-dark(rgb(90 30 60 / .16), rgb(42 18 32 / .16));
+  --d-pill: light-dark(rgb(255 255 255 / .9), rgb(255 235 242 / .14));
+  --d-pill-ink: light-dark(#a8325a, #ffffff);
+  --d-focus: light-dark(#a8325a, #f3a6c0);
+  --d-shadow: 0 1px 2px light-dark(rgb(60 15 35 / .06), rgb(0 0 0 / .3)), 0 10px 28px light-dark(rgb(60 15 35 / .1), rgb(0 0 0 / .35));
+  --d-blur: blur(18px) saturate(140%);
+  --d-radius: 22px;
+  --d-tile-radius: 14px;
 }
-/* Dark: deep plum and maroon; a lit card turns light, like a lamp on. */
-:root[data-theme=dark] {
-  --dash-ground: radial-gradient(70vmax 55vmax at 0% 0%, #5a1d3c, transparent 70%), radial-gradient(60vmax 50vmax at 100% 100%, #3d1030, transparent 70%), linear-gradient(160deg, #2a0e1e 0%, #1c0a15 60%, #130710 100%);
-  --dash-ground-color: #1c0a15;
-  --dash-panel: rgb(255 230 240 / .06);
-  --dash-panel-edge: rgb(255 220 235 / .12);
-  --dash-ink: #fbeef3;
-  --dash-muted: #d6b6c4;
-  --dash-label: #e0bccb;
-  --dash-rule: rgb(255 220 235 / .16);
-  --dash-off: rgb(255 230 240 / .07);
-  --dash-off-tile: rgb(255 230 240 / .10);
-  --dash-off-icon: #d6b6c4;
-  --dash-on: #fdf0f4;
-  --dash-on-ink: #2a1220;
-  --dash-on-muted: #5e3a4b;
-  --dash-accent: #a8325a;
-  --dash-accent-ink: #ffffff;
-  --dash-warn: #ffe7c2;
-  --dash-warn-tile: #9a5200;
-  --dash-warn-ink: #3a2300;
-  --dash-fault: #ffd9d5;
-  --dash-fault-tile: #b42318;
-  --dash-fault-ink: #4a0f0a;
-  --dash-act: rgb(42 18 32 / .08);
-  --dash-act-hover: rgb(42 18 32 / .16);
-  --dash-pill: rgb(255 235 242 / .14);
-  --dash-pill-ink: #ffffff;
-  --dash-focus: #f3a6c0;
-  --dash-shadow: 0 1px 2px rgb(0 0 0 / .3), 0 12px 32px rgb(0 0 0 / .35);
-}
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme=light]) {
-    --dash-ground: radial-gradient(70vmax 55vmax at 0% 0%, #5a1d3c, transparent 70%), radial-gradient(60vmax 50vmax at 100% 100%, #3d1030, transparent 70%), linear-gradient(160deg, #2a0e1e 0%, #1c0a15 60%, #130710 100%);
-    --dash-ground-color: #1c0a15;
-    --dash-panel: rgb(255 230 240 / .06);
-    --dash-panel-edge: rgb(255 220 235 / .12);
-    --dash-ink: #fbeef3;
-    --dash-muted: #d6b6c4;
-    --dash-label: #e0bccb;
-    --dash-rule: rgb(255 220 235 / .16);
-    --dash-off: rgb(255 230 240 / .07);
-    --dash-off-tile: rgb(255 230 240 / .10);
-    --dash-off-icon: #d6b6c4;
-    --dash-on: #fdf0f4;
-    --dash-warn: #ffe7c2;
-    --dash-warn-tile: #9a5200;
-    --dash-fault: #ffd9d5;
-    --dash-act: rgb(42 18 32 / .08);
-    --dash-act-hover: rgb(42 18 32 / .16);
-    --dash-pill: rgb(255 235 242 / .14);
-    --dash-pill-ink: #ffffff;
-    --dash-focus: #f3a6c0;
-    --dash-shadow: 0 1px 2px rgb(0 0 0 / .3), 0 12px 32px rgb(0 0 0 / .35);
-  }
-}
+/* Dark: deep plum and maroon; a lit card turns light, like a lamp on.
+   The ground and shadow carry light-dark() in their colours too, so no
+   dark block repeats them. */
 
 /* The ground: the page's own air gives way to the warm gradient. */
-body:has(.dash) { padding-bottom: 0; background: var(--dash-ground-color) }
-body:has(.dash)::before { background: var(--dash-ground), var(--dash-ground-color) }
+body:has(.dash) { padding-bottom: 0; background: var(--d-ground-color) }
+body:has(.dash)::before { background: var(--d-ground), var(--d-ground-color) }
 body:has(.dash)::after { display: none }
-.dash { display: grid; grid-template-columns: minmax(0, 1fr); min-height: 100dvh; color: var(--dash-ink) }
-.dash :focus-visible { outline: 2px solid var(--dash-focus); outline-offset: 2px }
+.dash { display: grid; grid-template-columns: minmax(0, 1fr); min-height: 100dvh; color: var(--d-ink) }
+.dash :focus-visible { outline: 2px solid var(--d-focus); outline-offset: 2px }
 
 /* The side nav: a glass rail of pills; on a phone, a tab bar at the bottom. */
 .dash-nav {
   position: fixed; inset: auto 10px calc(10px + env(safe-area-inset-bottom)) 10px; z-index: 5;
-  background: var(--dash-panel); border: 1px solid var(--dash-panel-edge); border-radius: var(--dash-radius);
-  -webkit-backdrop-filter: var(--dash-blur); backdrop-filter: var(--dash-blur); box-shadow: var(--dash-shadow);
+  background: var(--d-panel); border: 1px solid var(--d-panel-edge); border-radius: var(--d-radius);
+  -webkit-backdrop-filter: var(--d-blur); backdrop-filter: var(--d-blur); box-shadow: var(--d-shadow);
   padding: 6px;
 }
 .dash-nav ul { list-style: none; margin: 0; padding: 0; display: flex; gap: 4px }
@@ -2292,17 +2237,17 @@ body:has(.dash)::after { display: none }
 .dash-brand { display: none }
 .dash-nav .pill {
   display: flex; flex-direction: column; align-items: center; gap: 2px; min-height: 48px; padding: 6px 4px;
-  border-radius: 16px; color: var(--dash-muted); text-decoration: none; font-size: .6875rem; font-weight: 600;
+  border-radius: var(--d-tile-radius); color: var(--d-muted); text-decoration: none; font-size: .6875rem; font-weight: 600;
 }
 .dash-nav .pill > span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
-.dash-nav .pill:hover { color: var(--dash-ink); background: var(--dash-act) }
-.dash-nav .pill[aria-current] { background: var(--dash-pill); color: var(--dash-pill-ink); box-shadow: var(--dash-shadow) }
+.dash-nav .pill:hover { color: var(--d-ink); background: var(--d-act) }
+.dash-nav .pill[aria-current] { background: var(--d-pill); color: var(--d-pill-ink); box-shadow: var(--d-shadow) }
 .dash-nav .icon { width: 22px; height: 22px; flex: none }
 
 @media (min-width: 48rem) {
   .dash { grid-template-columns: 15rem minmax(0, 1fr); gap: 24px; padding: 20px }
   .dash-nav { position: sticky; inset: 20px auto auto; align-self: start; padding: 14px 10px }
-  .dash-brand { display: flex; align-items: center; gap: 10px; padding: 4px 12px 16px; color: var(--dash-ink); font-weight: 700; text-decoration: none }
+  .dash-brand { display: flex; align-items: center; gap: 10px; padding: 4px 12px 16px; color: var(--d-ink); font-weight: 700; text-decoration: none }
   .dash-nav ul { flex-direction: column }
   .dash-nav .pill { flex-direction: row; gap: 12px; min-height: 44px; padding: 10px 14px; border-radius: 999px; font-size: 1rem; font-weight: 500 }
   .dash-nav .pill[aria-current] { font-weight: 600 }
@@ -2311,92 +2256,85 @@ body:has(.dash)::after { display: none }
 /* The page: a header, then the groups. */
 main.dash-main { width: 100%; max-width: 72rem; padding: 18px 14px calc(110px + env(safe-area-inset-bottom)); gap: 26px }
 @media (min-width: 48rem) { main.dash-main { padding: 6px 0 40px } }
-.dash-head h1 { color: var(--dash-ink) }
-.dash-head .live-note { margin: 4px 0 0; color: var(--dash-muted); font-size: var(--small) }
+.dash-head h1 { color: var(--d-ink) }
+.dash-head .live-note { margin: 4px 0 0; color: var(--d-muted); font-size: var(--small) }
 /* While the script updates the page, a dot says it is live. */
-main.live[data-on] .live-note::before { content: ""; display: inline-block; width: .6em; height: .6em; margin-inline-end: .45em; border-radius: 50%; background: var(--dash-accent); vertical-align: .05em }
+main.live[data-on] .live-note::before { content: ""; display: inline-block; width: .6em; height: .6em; margin-inline-end: .45em; border-radius: 50%; background: var(--d-accent); vertical-align: .05em }
 
 .dash-group { display: grid; gap: 12px }
 .dash-label {
-  display: flex; align-items: center; gap: 12px; margin: 0; color: var(--dash-label);
+  display: flex; align-items: center; gap: 12px; margin: 0; color: var(--d-label);
   font-size: .75rem; font-weight: 700; letter-spacing: .14em; text-transform: uppercase;
 }
-.dash-label::after { content: ""; flex: 1; height: 1px; background: var(--dash-rule) }
+.dash-label::after { content: ""; flex: 1; height: 1px; background: var(--d-rule) }
 .dash-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(15.5rem, 1fr)); gap: 12px }
 
-/* A card. Its height is fixed by its parts, so a new line never moves it. */
+/* A card. Its height is fixed by its parts, so a new line never moves it.
+   Its state (data-lit) only sets the --t- tokens; the rules read them. */
 .tile {
+  --t-bg: var(--d-off); --t-ink: var(--d-ink); --t-line: var(--d-muted);
+  --t-icon: var(--d-off-tile); --t-icon-ink: var(--d-muted); --t-bar: var(--d-accent);
   position: relative; display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 14px;
-  min-height: 84px; padding: 14px 14px 18px; border-radius: var(--dash-radius); overflow: hidden;
-  background: var(--dash-off); border: 1px solid var(--dash-panel-edge); color: var(--dash-ink);
-  -webkit-backdrop-filter: var(--dash-blur); backdrop-filter: var(--dash-blur); box-shadow: var(--dash-shadow);
+  min-height: 84px; padding: 14px 14px 18px; border-radius: var(--d-radius); overflow: hidden;
+  background: var(--t-bg); border: 1px solid var(--d-panel-edge); color: var(--t-ink);
+  -webkit-backdrop-filter: var(--d-blur); backdrop-filter: var(--d-blur); box-shadow: var(--d-shadow);
 }
 .tile-icon {
-  display: grid; place-items: center; width: 46px; height: 46px; border-radius: var(--dash-tile-radius);
-  background: var(--dash-off-tile); color: var(--dash-off-icon);
+  display: grid; place-items: center; width: 46px; height: 46px; border-radius: var(--d-tile-radius);
+  background: var(--t-icon); color: var(--t-icon-ink);
 }
 .tile-icon .icon { width: 24px; height: 24px }
 .tile-text { min-width: 0 }
 .tile-title { margin: 0; font-size: 1rem; font-weight: 700; line-height: 1.25; color: inherit }
 .tile-line {
-  margin: 2px 0 0; color: var(--dash-muted); font-size: var(--small); line-height: 1.35;
+  margin: 2px 0 0; color: var(--t-line); font-size: var(--small); line-height: 1.35;
   font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 .tile-act {
   display: grid; place-items: center; width: 40px; height: 40px; border-radius: 50%;
-  background: var(--dash-act); color: inherit;
+  background: var(--d-act); color: inherit;
 }
-.tile-act:hover { background: var(--dash-act-hover) }
+.tile-act:hover { background: var(--d-act-hover) }
 .tile-act .icon { width: 20px; height: 20px }
-/* The level bar under the card: full when on, its share where a level
-   means something, hidden when off. */
-.tile-level { position: absolute; inset: auto 16px 8px 76px; height: 4px; border-radius: 2px; background: var(--dash-rule); opacity: 0 }
-.tile-level::after { content: ""; display: block; height: 100%; width: 100%; border-radius: inherit; background: var(--dash-accent) }
-.tile[data-lit=on] .tile-level, .tile[data-lit=warn] .tile-level, .tile[data-lit=fault] .tile-level { opacity: 1 }
-.tile[data-level="0"] .tile-level::after { width: 4% }
-.tile[data-level="1"] .tile-level::after { width: 10% }
-.tile[data-level="2"] .tile-level::after { width: 20% }
-.tile[data-level="3"] .tile-level::after { width: 30% }
-.tile[data-level="4"] .tile-level::after { width: 40% }
-.tile[data-level="5"] .tile-level::after { width: 50% }
-.tile[data-level="6"] .tile-level::after { width: 60% }
-.tile[data-level="7"] .tile-level::after { width: 70% }
-.tile[data-level="8"] .tile-level::after { width: 80% }
-.tile[data-level="9"] .tile-level::after { width: 90% }
+/* The level bar under the card: full when on, its share (--lv, tenths)
+   where a level means something, hidden when off. */
+.tile-level { position: absolute; inset: auto 16px 8px 76px; height: 4px; border-radius: 999px; background: var(--d-rule); opacity: 0 }
+.tile-level::after { content: ""; display: block; height: 100%; width: calc(var(--lv, 10) * 10%); border-radius: inherit; background: var(--t-bar) }
+.tile[data-level="0"] { --lv: .4 }
+.tile[data-level="1"] { --lv: 1 }
+.tile[data-level="2"] { --lv: 2 }
+.tile[data-level="3"] { --lv: 3 }
+.tile[data-level="4"] { --lv: 4 }
+.tile[data-level="5"] { --lv: 5 }
+.tile[data-level="6"] { --lv: 6 }
+.tile[data-level="7"] { --lv: 7 }
+.tile[data-level="8"] { --lv: 8 }
+.tile[data-level="9"] { --lv: 9 }
 
-/* On: a light card, the accent tile. */
-.tile[data-lit=on] { background: var(--dash-on); color: var(--dash-on-ink) }
-.tile[data-lit=on] .tile-line { color: var(--dash-on-muted) }
-.tile[data-lit=on] .tile-icon { background: var(--dash-accent); color: var(--dash-accent-ink) }
-/* Warn: amber; fault: red. The word says which as well. */
-.tile[data-lit=warn] { background: var(--dash-warn); color: var(--dash-warn-ink) }
-.tile[data-lit=warn] .tile-line { color: var(--dash-warn-ink) }
-.tile[data-lit=warn] .tile-icon { background: var(--dash-warn-tile); color: var(--dash-accent-ink) }
-.tile[data-lit=warn] .tile-level::after { background: var(--dash-warn-tile) }
-.tile[data-lit=fault] { background: var(--dash-fault); color: var(--dash-fault-ink) }
-.tile[data-lit=fault] .tile-line { color: var(--dash-fault-ink) }
-.tile[data-lit=fault] .tile-icon { background: var(--dash-fault-tile); color: var(--dash-accent-ink) }
-.tile[data-lit=fault] .tile-level::after { background: var(--dash-fault-tile) }
-.tile:is([data-lit=on], [data-lit=warn], [data-lit=fault]) .tile-act { background: var(--dash-act) }
+/* On: a light card, the accent tile. Warn and fault: their own colours. */
+.tile[data-lit=on] { --t-bg: var(--d-on); --t-ink: var(--d-on-ink); --t-line: var(--d-on-muted); --t-icon: var(--d-accent); --t-icon-ink: var(--d-accent-ink) }
+.tile[data-lit=warn] { --t-bg: var(--d-warn); --t-ink: var(--d-warn-ink); --t-line: var(--d-warn-ink); --t-icon: var(--d-warn-tile); --t-icon-ink: var(--d-accent-ink); --t-bar: var(--d-warn-tile) }
+.tile[data-lit=fault] { --t-bg: var(--d-fault); --t-ink: var(--d-fault-ink); --t-line: var(--d-fault-ink); --t-icon: var(--d-fault-tile); --t-icon-ink: var(--d-accent-ink); --t-bar: var(--d-fault-tile) }
+.tile:not([data-lit=off]) .tile-level { opacity: 1 }
 /* A lit card is light in both themes: its focus ring is the deep accent. */
-.tile:is([data-lit=on], [data-lit=warn], [data-lit=fault]) :focus-visible { outline-color: var(--dash-accent) }
+.tile:not([data-lit=off]) :focus-visible { outline-color: var(--d-accent) }
 
 @media (prefers-reduced-motion: no-preference) {
   .tile, .tile-icon, .tile-level, .tile-level::after, .tile-act, .dash-nav .pill { transition: background-color .25s ease, color .25s ease, width .4s ease, opacity .25s ease }
 }
 
 /* Who is online: folded under the home network's cards. */
-.dash-who { background: var(--dash-panel); border: 1px solid var(--dash-panel-edge); border-radius: var(--dash-radius); padding: 4px 16px }
-.dash-who > summary { min-height: 44px; display: flex; align-items: center; gap: .5em; cursor: pointer; font-weight: 600; color: var(--dash-ink) }
-.dash-who .live-count { color: var(--dash-muted); font-variant-numeric: tabular-nums }
+.dash-who { background: var(--d-panel); border: 1px solid var(--d-panel-edge); border-radius: var(--d-radius); padding: 4px 16px }
+.dash-who > summary { min-height: 44px; display: flex; align-items: center; gap: .5em; cursor: pointer; font-weight: 600; color: var(--d-ink) }
+.dash-who .live-count { color: var(--d-muted); font-variant-numeric: tabular-nums }
 main.live ol.live-rows { list-style: none; margin: 0; padding: 0 }
-main.live ol.live-rows li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 14px; align-items: baseline; padding: 10px 0; border-top: 1px solid var(--dash-rule) }
-main.live .live-name { color: var(--dash-ink); font-weight: 600; overflow-wrap: anywhere }
-main.live .live-speed { color: var(--dash-ink); font-variant-numeric: tabular-nums; text-align: end }
-main.live .live-meta { grid-column: 1 / -1; color: var(--dash-muted); font-size: var(--small) }
-main.live .live-empty, .dash-links { margin: 8px 0 12px; color: var(--dash-muted); font-size: var(--small) }
-.dash a:not(.pill, .tile-act, .dash-brand) { color: inherit; text-decoration-color: var(--dash-rule); text-underline-offset: 3px }
-.dash-foot { color: var(--dash-muted); font-size: var(--small) }
+main.live ol.live-rows li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 14px; align-items: baseline; padding: 10px 0; border-top: 1px solid var(--d-rule) }
+main.live .live-name { color: var(--d-ink); font-weight: 600; overflow-wrap: anywhere }
+main.live .live-speed { color: var(--d-ink); font-variant-numeric: tabular-nums; text-align: end }
+main.live .live-meta { grid-column: 1 / -1; color: var(--d-muted); font-size: var(--small) }
+main.live .live-empty, .dash-links { margin: 8px 0 12px; color: var(--d-muted); font-size: var(--small) }
+.dash a:not(.pill, .tile-act, .dash-brand) { color: inherit; text-decoration-color: var(--d-rule); text-underline-offset: 3px }
+.dash-foot { color: var(--d-muted); font-size: var(--small) }
 @media (max-width: 30rem) {
   main.live ol.live-rows li { grid-template-columns: minmax(0, 1fr) }
   main.live .live-speed { text-align: start }
