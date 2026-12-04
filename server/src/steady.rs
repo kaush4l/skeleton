@@ -141,7 +141,7 @@ impl Kind {
         match path {
             "/mcp" => Kind::Mcp,
             "/login" | "/logout" => Kind::Login,
-            "/style.css" | "/keep.js" => Kind::Files,
+            "/style.css" | "/dash.css" | "/keep.js" => Kind::Files,
             _ if path.starts_with("/skins/") => Kind::Files,
             _ if path.starts_with("/api/") => Kind::Api,
             _ => Kind::Pages,
@@ -1064,6 +1064,7 @@ pub fn files_version() -> String {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     crate::html::stylesheet().hash(&mut hasher);
+    crate::html::dash_stylesheet().hash(&mut hasher);
     crate::html::KEEP_SCRIPT.hash(&mut hasher);
     // Only a build with the skins add-on serves them; without it their
     // stylesheets are not in the binary at all.
