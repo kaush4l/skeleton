@@ -45,6 +45,7 @@ use crate::config::Mode;
 use crate::look::Skin;
 
 mod frame;
+pub mod icons;
 mod markdown;
 mod rows;
 mod stylesheet;

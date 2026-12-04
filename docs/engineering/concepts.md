@@ -186,7 +186,8 @@ Every value here is passed in by the caller and returned by value or by borrow.
 | status page's shape | four tiles under the title, what waits and how the network has been open, every other card a shut fold (UX-35) | `status::status_tiles`, `status::status_tree` | `server/src/pages/status.rs` |
 | HTML renderer | draws a `Node` tree as HTML, every value escaped | `html::node`, `html::draw` | `server/src/html.rs` |
 | escaping | every value written into a page goes through it; below both the renderer and the skins (ARCH-13) | `escape::escape` | `server/src/escape.rs` |
-| page frame | the head, skip link, top bar and its tools, the layout's menu, the banners, the keep countdown's script (ARCH-10) | `frame::page`, `frame::bare_page_start` | `server/src/html/frame.rs` |
+| page frame | the head, skip link, top bar and its tools, the layout's menu, the banners, the keep countdown's script, the Dashboard's side nav of pills (ARCH-10) | `frame::page`, `frame::bare_page_start`, `frame::side_nav` | `server/src/html/frame.rs` |
+| Dashboard icons | the Dashboard's one hand-drawn line icon set: 24 px grid, round caps, the text's own colour, inline SVG hidden from screen readers | `icons::Icon`, `Icon::svg` | `server/src/html/icons.rs` |
 | guide Markdown | a small Markdown subset drawn safely for the guide and the chapters (ARCH-10) | `markdown::markdown` | `server/src/html/markdown.rs` |
 | rows editor | a list drawn as rows: an input per word (a choice for a column of fixed words), a remove box per row, blank rows to add; marks the cells a problem names (UI-16) | `rows::draw`, `rows::cells_named` | `server/src/html/rows.rs` |
 | stylesheet | the stylesheet wickd serves: the theme tokens, the skins' plain base kept to skinned pages, wick's own look kept to the rest (`.wick`), minified, built once at start | `stylesheet`, `scoped`, `minify` | `server/src/html/stylesheet.rs` |
