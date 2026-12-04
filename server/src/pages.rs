@@ -1613,9 +1613,6 @@ fn after_login(next: &str) -> String {
 /// The longest page address a login goes back to.
 const LONGEST_NEXT: usize = 200;
 
-/// What the login page says when the pages are not served over TLS.
-pub const PLAIN_HTTP_WORDS: &str = "This page is plain HTTP on the home network: the password crosses it unencrypted. Log in only from a device on this network you trust; from outside, reach the router through Tailscale, which encrypts.";
-
 async fn login_page(req: HttpRequest, wick: web::Data<Wick>) -> HttpResponse {
     let next = after_login(&asked(&req, NEXT).unwrap_or_default());
     if matches!(visitor(&req), Visitor::Owner { .. }) {
@@ -1632,11 +1629,6 @@ fn login_form(wick: &Wick, theme: Option<&str>, problem: Option<&str>, note: Opt
     if !wick.guard.has_password() {
         body.push_str("<p>No admin password is set, so nobody can log in yet. On the router, run <code>wickd password</code>, then start wickd again.</p>");
     } else {
-        if !wick.guard.serves_tls() {
-            // Said plainly, so nobody types the password thinking it is
-            // sealed (the base image has no TLS add-on, or "tls" is off).
-            body.push_str(&format!("<p class=\"muted\" id=\"plain-http\">{PLAIN_HTTP_WORDS}</p>"));
-        }
         if let Some(note) = note {
             body.push_str(&format!("<p role=\"status\"><span class=\"badge ok\">logged out</span> {}</p>", escape(note)));
         }

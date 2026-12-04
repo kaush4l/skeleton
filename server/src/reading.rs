@@ -273,25 +273,12 @@ impl<T: ActixStream> ActixStream for Paced<T> {
 /// A connection's TCP stream and its pace, from what the web server hands
 /// a new connection (`on_connect`): plain, or TLS (paced above it, B6).
 pub fn stream_of(io: &dyn std::any::Any) -> Option<(&actix_web::rt::net::TcpStream, Rc<Pace>)> {
-    use actix_web::rt::net::TcpStream;
-    if let Some(plain) = io.downcast_ref::<Paced<TcpStream>>() {
-        return Some((plain.get_ref(), plain.pace()));
-    }
-    tls_stream_of(io)
-}
-
-/// A TLS connection's TCP stream and pace (the `tls` add-on).
-#[cfg(feature = "tls")]
-fn tls_stream_of(io: &dyn std::any::Any) -> Option<(&actix_web::rt::net::TcpStream, Rc<Pace>)> {
     use actix_tls::accept::rustls_0_23::TlsStream;
     use actix_web::rt::net::TcpStream;
-    io.downcast_ref::<Paced<TlsStream<TcpStream>>>().map(|tls| ((**tls.get_ref()).get_ref().0, tls.pace()))
-}
-
-/// Without the `tls` add-on every connection is plain.
-#[cfg(not(feature = "tls"))]
-fn tls_stream_of(_: &dyn std::any::Any) -> Option<(&actix_web::rt::net::TcpStream, Rc<Pace>)> {
-    None
+    match io.downcast_ref::<Paced<TcpStream>>() {
+        Some(plain) => Some((plain.get_ref(), plain.pace())),
+        None => io.downcast_ref::<Paced<TlsStream<TcpStream>>>().map(|tls| ((**tls.get_ref()).get_ref().0, tls.pace())),
+    }
 }
 
 #[cfg(test)]

@@ -14,16 +14,10 @@ Cargo feature of `wickd` (`server/Cargo.toml`):
 | `skins` | the old products' looks over the Tabs and Side menu layouts | `/skins/{name}` |
 | `ddwrt-import` | bringing settings across from a DD-WRT file | `/import/dd-wrt` |
 | `mcp` | the MCP endpoint for agents (the token and `/api/` stay in base) | `/mcp` |
-| `tls` | HTTPS for every listener (`tls.rs`: rustls with graviola, arm64 and x86-64 only). Without it wickd serves plain HTTP on the home network, says so on the login page, and its cookies are `SameSite=Strict` without `Secure`; from outside, the router is reached through Tailscale, which encrypts. `"tls": "on"` in wickd.json is refused at start by a build without it | (none) |
 | `full` | all of the above | |
 
-The default build (`cargo build`) is `base` plus `tls`, for the current
-aarch64 board. The router image for small boards is
-`--no-default-features --features base`.
-
 ```sh
-cargo build --release -p wickd                                 # base + tls (the current board)
-cargo build --release -p wickd --no-default-features --features base   # the small router image
+cargo build --release -p wickd                                 # the base router image
 cargo build --release -p wickd --features full                 # everything
 cargo build --release -p wickd --features learn,household      # base plus two
 ```

@@ -1166,13 +1166,11 @@ fn a_body_sent_after_its_head_is_read_and_answered() {
     let _ = std::fs::remove_dir_all(folder);
 }
 
-#[cfg(feature = "tls")]
 /// A test client's verifier that takes any certificate: the test server's
 /// own is self-signed, and what is tested is the reading, not the trust.
 #[derive(Debug)]
 struct AnyCertificate(Arc<rustls::crypto::CryptoProvider>);
 
-#[cfg(feature = "tls")]
 impl rustls::client::danger::ServerCertVerifier for AnyCertificate {
     fn verify_server_cert(
         &self,
@@ -1208,7 +1206,6 @@ impl rustls::client::danger::ServerCertVerifier for AnyCertificate {
     }
 }
 
-#[cfg(feature = "tls")]
 /// The real web server over TLS (wickd's own self-signed certificate made
 /// in `folder`), like `start`.
 fn start_tls(wick: &web::Data<Wick>, folder: &std::path::Path) -> Running {
@@ -1236,7 +1233,6 @@ fn start_tls(wick: &web::Data<Wick>, folder: &std::path::Path) -> Running {
     Running { handle, address, thread }
 }
 
-#[cfg(feature = "tls")]
 /// What one TLS connection is answered when `pieces` are sent, each its
 /// own TLS record and packet, with `pause` between them.
 fn status_of_tls_pieces(address: SocketAddr, pieces: &[&[u8]], pause: Duration) -> u16 {
@@ -1265,7 +1261,6 @@ fn status_of_tls_pieces(address: SocketAddr, pieces: &[&[u8]], pause: Duration) 
     String::from_utf8_lossy(&head).split(' ').nth(1).and_then(|s| s.parse().ok()).unwrap_or(0)
 }
 
-#[cfg(feature = "tls")]
 /// B6 over TLS, as the owner's phone met it: the body in records of its
 /// own after the head's is read, not refused 408. A body that trickles
 /// past `body_timeout_seconds` is still 408.
@@ -1295,7 +1290,6 @@ fn over_tls_a_body_sent_after_its_head_is_read_and_answered() {
     let _ = std::fs::remove_dir_all(folder);
 }
 
-#[cfg(feature = "tls")]
 /// B6: `Expect: 100-continue` (curl with a body over 1 KiB): wickd says
 /// 100 Continue, the client then sends its body, and the request is
 /// answered, plain and over TLS.

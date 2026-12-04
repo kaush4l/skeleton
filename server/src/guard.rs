@@ -608,11 +608,6 @@ impl Guard {
         self
     }
 
-    /// Are the pages served over TLS? (The login page says so when not.)
-    pub fn serves_tls(&self) -> bool {
-        self.tls
-    }
-
     /// Write pauses to this journal.
     pub fn with_journal(mut self, journal: Journal) -> Guard {
         self.journal = Some(journal);

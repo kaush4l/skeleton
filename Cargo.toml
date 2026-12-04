@@ -34,9 +34,9 @@ serde = { version = "=1.0.229", features = ["derive"] }
 # serde's own JSON crate: reads `ip -j` output and writes settings files.
 serde_json = { version = "=1.0.154" }
 # The web server. Every default feature is off: no compression (brotli, gzip
-# and zstd are C code), no HTTP/2, no macros, no cookie crate. TLS is the
-# server's `tls` add-on, which turns on actix's rustls support (below).
-actix-web = { version = "=4.20.0", default-features = false }
+# and zstd are C code), no HTTP/2, no macros, no cookie crate. TLS is on,
+# through rustls with pure-Rust cryptography (below).
+actix-web = { version = "=4.20.0", default-features = false, features = ["rustls-0_23"] }
 # Password hashing for the admin login (Argon2id, pure Rust). The random salt
 # comes from /dev/urandom, so the getrandom feature stays off.
 argon2 = { version = "=0.6.0", default-features = false, features = ["alloc", "password-hash"] }
@@ -80,7 +80,7 @@ actix-tls = { version = "=3.6.1", default-features = false, features = ["accept"
 # them so each accepted connection is read through a pacer of its own
 # (server/src/reading.rs), which actix-web's HttpServer gives no place for
 # (RUN-21: what a client that never reads can make the parser hold).
-actix-http = { version = "=3.22.1", default-features = false }
+actix-http = { version = "=3.22.1", default-features = false, features = ["rustls-0_23"] }
 actix-service = { version = "=2.0.3", default-features = false }
 # The async read and write traits the pacer implements (tokio::io), from the
 # runtime actix-web already runs on: no code added.
