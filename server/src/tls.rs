@@ -28,14 +28,48 @@
 
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
+#[cfg(feature = "tls")]
 use std::sync::Arc;
 
+#[cfg(feature = "tls")]
 use graviola::hashing::{Hash, Sha256};
+#[cfg(feature = "tls")]
 use graviola::signing::ecdsa::{SigningKey, P256};
+#[cfg(feature = "tls")]
 use rustls::pki_types::pem::PemObject;
+#[cfg(feature = "tls")]
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use serde::Deserialize;
 use wick_router::files::{read_own, write_private};
+
+/// The listeners' TLS setup: rustls's, when the `tls` add-on is built.
+#[cfg(feature = "tls")]
+pub type ServerConfig = rustls::ServerConfig;
+
+/// Without the `tls` add-on there is no TLS setup at all: a type with no
+/// value, so a listener can never be asked to speak TLS.
+#[cfg(not(feature = "tls"))]
+#[derive(Clone, Debug)]
+pub enum ServerConfig {}
+
+/// What the listeners would serve with; never made without the add-on.
+#[cfg(not(feature = "tls"))]
+pub struct Served {
+    pub config: ServerConfig,
+    pub fingerprint: String,
+    pub source: String,
+}
+
+/// Is the `tls` add-on in this build? Without it wickd serves plain HTTP
+/// (the base router image: the home network, with Tailscale for the way
+/// from outside, which encrypts on its own).
+pub const BUILT: bool = cfg!(feature = "tls");
+
+/// What a build without the `tls` add-on says when TLS is asked for.
+#[cfg(not(feature = "tls"))]
+pub fn served(_: &Path, _: Option<(&Path, &Path)>, _: &[SocketAddr], _: &[String]) -> Result<Served, String> {
+    Err("This wickd is built without the tls add-on, so it cannot serve HTTPS. Set \"tls\": \"auto\" or \"off\" in wickd.json to serve plain HTTP on the home network (reach it from outside through Tailscale), or use a build with the tls feature.".into())
+}
 
 /// When TLS is on (`"tls"` in wickd.json).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
@@ -59,18 +93,21 @@ impl Tls {
     }
 }
 
+#[cfg(feature = "tls")]
 /// What the listeners serve with, and what the owner is told about it.
 pub struct Served {
-    pub config: rustls::ServerConfig,
+    pub config: ServerConfig,
     /// The certificate's SHA-256 fingerprint, `AB:CD:...`.
     pub fingerprint: String,
     /// Where the certificate came from, in words.
     pub source: String,
 }
 
+#[cfg(feature = "tls")]
 /// The most a certificate or key file may be.
 const LONGEST_PEM: u64 = 64 * 1024;
 
+#[cfg(feature = "tls")]
 /// The TLS setup for these listen addresses and names: the owner's
 /// certificate when given, else the one wickd made (made now the first
 /// time). Refuses, with why, on a processor the cryptography cannot use.
@@ -103,6 +140,7 @@ pub fn served(state: &Path, given: Option<(&Path, &Path)>, listen: &[SocketAddr]
     Ok(Served { config, fingerprint, source })
 }
 
+#[cfg(feature = "tls")]
 fn read_certificates(path: &Path) -> Result<Vec<CertificateDer<'static>>, String> {
     let text = read_own(path, LONGEST_PEM)?.ok_or_else(|| format!("The TLS certificate {} does not exist.", path.display()))?;
     let chain: Vec<CertificateDer<'static>> = CertificateDer::pem_slice_iter(text.as_bytes())
@@ -114,6 +152,7 @@ fn read_certificates(path: &Path) -> Result<Vec<CertificateDer<'static>>, String
     Ok(chain)
 }
 
+#[cfg(feature = "tls")]
 /// The certificate and key wickd made, from `folder`, or made now and kept
 /// there: `certificate.pem` (anyone may compare it) and `key.pem`
 /// (owner-only).
@@ -133,6 +172,7 @@ fn own_certificate(
     Ok((certificate, key))
 }
 
+#[cfg(feature = "tls")]
 /// A new P-256 key and a self-signed certificate for these addresses and
 /// names: the certificate as PEM, the key as PKCS#8 DER.
 fn make_self_signed(listen: &[SocketAddr], names: &[String]) -> Result<(String, Vec<u8>), String> {
@@ -161,10 +201,12 @@ fn make_self_signed(listen: &[SocketAddr], names: &[String]) -> Result<(String, 
     Ok((certificate.pem(), pkcs8))
 }
 
+#[cfg(feature = "tls")]
 /// How many years a certificate wickd makes is valid, from the day it is
 /// made.
 const CERTIFICATE_YEARS: i32 = 10;
 
+#[cfg(feature = "tls")]
 /// Today's date (UTC) as year, month and day, from the journal's clock
 /// arithmetic (`2026-12-01T…`).
 fn today() -> (i32, u8, u8) {
@@ -176,12 +218,15 @@ fn today() -> (i32, u8, u8) {
     }
 }
 
+#[cfg(feature = "tls")]
 /// Room for a P-256 key in PKCS#8 DER (it takes about 140 bytes).
 const PKCS8_MOST: usize = 256;
 
+#[cfg(feature = "tls")]
 /// Random bytes in a certificate's serial number (RFC 5280: at most 20).
 const SERIAL_BYTES: usize = 16;
 
+#[cfg(feature = "tls")]
 /// The key that signs the self-signed certificate, as rcgen asks for it:
 /// graviola signs (ECDSA P-256 with SHA-256), rcgen writes the
 /// certificate around the signature.
@@ -191,6 +236,7 @@ struct Signer {
     public: Vec<u8>,
 }
 
+#[cfg(feature = "tls")]
 impl rcgen::PublicKeyData for Signer {
     fn der_bytes(&self) -> &[u8] {
         &self.public
@@ -201,9 +247,11 @@ impl rcgen::PublicKeyData for Signer {
     }
 }
 
+#[cfg(feature = "tls")]
 /// The most an ECDSA P-256 signature takes in DER (72 bytes).
 const SIGNATURE_MOST: usize = 128;
 
+#[cfg(feature = "tls")]
 impl rcgen::SigningKey for Signer {
     fn sign(&self, message: &[u8]) -> Result<Vec<u8>, rcgen::Error> {
         let mut signature = [0u8; SIGNATURE_MOST];
@@ -211,11 +259,13 @@ impl rcgen::SigningKey for Signer {
     }
 }
 
+#[cfg(feature = "tls")]
 /// SHA-256 of a certificate, as `AB:CD:...` (what browsers show).
 pub fn fingerprint(der: &[u8]) -> String {
     Sha256::hash(der).as_ref().iter().map(|b| format!("{b:02X}")).collect::<Vec<_>>().join(":")
 }
 
+#[cfg(feature = "tls")]
 /// Why graviola cannot run on this processor, if it cannot. It needs the
 /// AES, carry-less multiply and SHA-2 instructions (arm64: most since
 /// about 2016, not a Raspberry Pi 4; x86-64: most since about 2014); a
@@ -232,6 +282,7 @@ fn processor_problem() -> Option<String> {
     missing(&have)
 }
 
+#[cfg(feature = "tls")]
 #[cfg(target_arch = "x86_64")]
 fn processor_problem() -> Option<String> {
     let have = [
@@ -246,11 +297,13 @@ fn processor_problem() -> Option<String> {
     missing(&have)
 }
 
+#[cfg(feature = "tls")]
 #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
 fn processor_problem() -> Option<String> {
     Some("its cryptography runs on arm64 and x86-64 processors only.".into())
 }
 
+#[cfg(feature = "tls")]
 #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 fn missing(have: &[(&str, bool)]) -> Option<String> {
     let missing: Vec<&str> = have.iter().filter(|(_, present)| !present).map(|(name, _)| *name).collect();
@@ -322,6 +375,7 @@ mod tests {
         assert!(!Tls::Off.wanted(&addresses(&["10.77.0.1:8088"])));
     }
 
+    #[cfg(feature = "tls")]
     #[test]
     fn wickd_makes_its_certificate_once_and_keeps_its_key_owner_only() {
         use std::os::unix::fs::PermissionsExt;
@@ -340,6 +394,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&state);
     }
 
+    #[cfg(feature = "tls")]
     /// Black-box BB-12: the certificate wickd made was valid from 1975 to
     /// 4096, with no basic constraints and no key-usage limits.
     #[test]
@@ -364,6 +419,7 @@ mod tests {
         assert!(given(&None, &None).is_ok_and(|g| g.is_none()));
     }
 
+    #[cfg(feature = "tls")]
     #[test]
     fn the_fingerprint_is_sha256_in_capital_hex_pairs() {
         // SHA-256 of nothing (FIPS 180-4 test value).

@@ -161,6 +161,14 @@ fn a_page_without_a_login_goes_to_the_login_page_with_every_hardening_header() {
         }
         let foreign = call_service(&app, get("/login").insert_header(("host", "evil.example:8088")).to_request()).await;
         assert_eq!(foreign.status(), StatusCode::MISDIRECTED_REQUEST);
+        // The test guard serves plain HTTP: the login page says so, and its
+        // cookie is SameSite=Strict without Secure (which a browser would
+        // never send back over plain HTTP).
+        let form = call_service(&app, get("/login").to_request()).await;
+        let cookie = form.headers().get("set-cookie").and_then(|v| v.to_str().ok()).unwrap_or_default().to_string();
+        assert!(cookie.contains("SameSite=Strict") && !cookie.contains("Secure"), "{cookie}");
+        let page = String::from_utf8_lossy(&read_body(form).await).into_owned();
+        assert!(page.contains(crate::pages::PLAIN_HTTP_WORDS), "{page}");
     });
     let _ = std::fs::remove_dir_all(folder);
 }

@@ -49,7 +49,8 @@
         feature = "household",
         feature = "skins",
         feature = "ddwrt-import",
-        feature = "mcp"
+        feature = "mcp",
+        feature = "tls"
     )),
     allow(dead_code, unused_imports)
 )]
@@ -595,15 +596,7 @@ fn serve_forever(serve: Serve) -> Result<(), String> {
     };
     let journal = life.journal();
     let peers = listen::peers(life.machine().as_ref(), &listen);
-    let served = if config.tls.wanted(&listen) {
-        let given = tls::given(&config.tls_certificate, &config.tls_key)?;
-        let served = tls::served(&state, given, &listen, &config.hostnames)?;
-        guard::serve_over_tls();
-        let _ = journal.note(NO_PLAN, &format!("wickd serves over TLS with {}, SHA-256 fingerprint {}", served.source, served.fingerprint));
-        Some(served)
-    } else {
-        None
-    };
+    let served = tls_for(&config, &state, &listen, &journal)?;
     steps.done("TLS (web)");
     let guard = Guard::new(&listen, &config.hostnames, config.admin_password_hash.clone(), tokens(&config), serve.dev, limits)?
         .over_tls(served.is_some())
@@ -785,7 +778,7 @@ fn web_server(
     limits: &WebLimits,
     slots: Arc<Slots>,
     listeners: Vec<(SocketAddr, std::net::TcpListener)>,
-    tls: Option<rustls::ServerConfig>,
+    tls: Option<tls::ServerConfig>,
 ) -> Result<actix_web::dev::Server, String> {
     use actix_service::ServiceFactoryExt as _;
     use actix_web::rt::net::TcpStream;
@@ -807,6 +800,9 @@ fn web_server(
                 };
                 actix_service::fn_service(peer).and_then(http_service!(Paced<TcpStream>, shared, limits, slots, counted, address))
             }),
+            #[cfg(not(feature = "tls"))]
+            Some(never) => match *never {},
+            #[cfg(feature = "tls")]
             Some(config) => {
                 let mut config = config.clone();
                 config.alpn_protocols.insert(0, b"http/1.1".to_vec());
@@ -829,6 +825,30 @@ fn web_server(
         .map_err(|e| format!("Could not listen on {address}: {e}."))?;
     }
     Ok(builder.run())
+}
+
+/// The listeners' TLS, by `"tls"` in wickd.json and what this build has:
+/// HTTPS with its certificate, or plain HTTP (said at start and in the
+/// journal when only the build is why).
+fn tls_for(config: &Config, state: &std::path::Path, listen: &[SocketAddr], journal: &Journal) -> Result<Option<tls::Served>, String> {
+    // A build without the tls add-on serves plain HTTP when TLS was only
+    // "auto"; an explicit "on" is refused at start (tls::served says why).
+    let plain_by_build = !tls::BUILT && config.tls == tls::Tls::Auto && config.tls.wanted(listen);
+    if plain_by_build {
+        let words = "wickd serves plain HTTP on the home network: this build has no tls add-on (reach it from outside through Tailscale)";
+        eprintln!("wickd: {words}");
+        let _ = journal.note(NO_PLAN, words);
+    }
+    let served = if config.tls.wanted(listen) && !plain_by_build {
+        let given = tls::given(&config.tls_certificate, &config.tls_key)?;
+        let served = tls::served(state, given, listen, &config.hostnames)?;
+        guard::serve_over_tls();
+        let _ = journal.note(NO_PLAN, &format!("wickd serves over TLS with {}, SHA-256 fingerprint {}", served.source, served.fingerprint));
+        Some(served)
+    } else {
+        None
+    };
+    Ok(served)
 }
 
 /// The add-ons built into this binary (`addons.rs`), in the nav's order.

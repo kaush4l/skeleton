@@ -22,12 +22,12 @@ blake2 = { workspace = true }
 # Comparing secrets in constant time (already in the build, A27).
 subtle = { workspace = true }
 # TLS for the pages and MCP (tls.rs; why these, in the workspace manifest).
-rustls = { workspace = true }
-rustls-graviola = { workspace = true }
-graviola = { workspace = true }
-rcgen = { workspace = true }
-pem = { workspace = true }
-actix-tls = { workspace = true }
+rustls = { workspace = true, optional = true }
+rustls-graviola = { workspace = true, optional = true }
+graviola = { workspace = true, optional = true }
+rcgen = { workspace = true, optional = true }
+pem = { workspace = true, optional = true }
+actix-tls = { workspace = true, optional = true }
 # The HTTP layer and service glue under actix-web, to read each connection
 # through wickd's pacer (reading.rs, RUN-21).
 actix-http = { workspace = true }
@@ -42,7 +42,10 @@ miniz_oxide = { workspace = true }
 # The shipped router image is the base: the family Dashboard and the
 # Control view. Every other UI is an add-on (src/addons.rs; how to write
 # one: docs/addons.md). `full` turns every add-on on.
-default = ["base"]
+# The default build is the current aarch64 board's: the base plus TLS.
+# The router image for small boards is `--no-default-features --features
+# base`: plain HTTP on the home network, Tailscale from outside.
+default = ["base", "tls"]
 base = []
 learn = []
 developer = []
@@ -50,7 +53,10 @@ household = []
 skins = []
 ddwrt-import = []
 mcp = []
-full = ["base", "learn", "developer", "household", "skins", "ddwrt-import", "mcp"]
+# HTTPS for the pages and MCP (tls.rs): rustls with graviola's pure-Rust
+# cryptography (arm64 and x86-64 only), and actix's rustls listeners.
+tls = ["dep:rustls", "dep:rustls-graviola", "dep:graviola", "dep:rcgen", "dep:pem", "dep:actix-tls", "actix-web/rustls-0_23", "actix-http/rustls-0_23"]
+full = ["base", "learn", "developer", "household", "skins", "ddwrt-import", "mcp", "tls"]
 # The simulated machine (fixtures recorded on the board) and --dev, which
 # needs it. Built in everywhere except the board's static musl build, where
 # it is left out unless this feature asks for it (docs/judging WB2-16).
