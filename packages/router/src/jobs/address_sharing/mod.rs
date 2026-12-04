@@ -70,7 +70,7 @@ pub const ABOUT: wick_core::About = wick_core::About {
     expert: "Source NAT, masquerade (NAPT, RFC 3022); MSS clamping",
     summary: "Many home devices share the uplink's one address.",
     parameters: &[],
-    guide: include_str!("../../../../../docs/manual/address-sharing.md"),
+    guide: if cfg!(feature = "guides") { include_str!("../../../../../docs/manual/address-sharing.md") } else { "" },
     source: file!(),
     wickd: wick_core::FromWickd {
         at_restart: wick_core::AtRestart::FirewallTable { table_file: wick_table::TABLE.file },

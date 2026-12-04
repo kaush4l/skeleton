@@ -42,7 +42,7 @@ pub const ABOUT: wick_core::About = wick_core::About {
     expert: "Hardware inventory: device tree or DMI identity, Wi-Fi radios (nl80211: bands, widths, antennas, interface combinations), Ethernet ports, LEDs, thermal zones",
     summary: "What machine this is and the parts it was built with: radios and antennas, cable ports, lights and heat sensors.",
     parameters: &[HOT],
-    guide: include_str!("../../../../../docs/manual/board.md"),
+    guide: if cfg!(feature = "guides") { include_str!("../../../../../docs/manual/board.md") } else { "" },
     source: file!(),
     wickd: wick_core::FromWickd::NOTHING,
 };

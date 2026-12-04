@@ -47,7 +47,7 @@ miniz_oxide = { workspace = true }
 # base`: plain HTTP on the home network, Tailscale from outside.
 default = ["base", "tls"]
 base = []
-learn = []
+learn = ["wick-router/guides"]
 developer = []
 household = []
 skins = []

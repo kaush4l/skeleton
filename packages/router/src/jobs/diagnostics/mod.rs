@@ -42,7 +42,7 @@ pub const ABOUT: wick_core::About = wick_core::About {
     expert: "ping (ICMP echo), tracepath (TTL, path MTU), DNS lookup, network doctor (default route, resolver, connectivity check, access point)",
     summary: "Tools to find out where a connection breaks.",
     parameters: &[PINGS, PING_SECONDS, HOPS],
-    guide: include_str!("../../../../../docs/manual/diagnostics.md"),
+    guide: if cfg!(feature = "guides") { include_str!("../../../../../docs/manual/diagnostics.md") } else { "" },
     source: file!(),
     wickd: wick_core::FromWickd::NOTHING,
 };

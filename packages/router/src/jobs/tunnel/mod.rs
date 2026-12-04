@@ -60,7 +60,7 @@ pub const ABOUT: wick_core::About = wick_core::About {
     expert: "VPN: WireGuard through NetworkManager, or Tailscale (exit node, subnet routes); split or full tunnel",
     summary: "A private, encrypted road between two places over the internet.",
     parameters: &[MOST_PEERS],
-    guide: include_str!("../../../../../docs/manual/tunnel.md"),
+    guide: if cfg!(feature = "guides") { include_str!("../../../../../docs/manual/tunnel.md") } else { "" },
     source: file!(),
     // A new end's config is shown once by wickd itself, after the password
     // (docs/standard.md J-01): the card and its page are wickd's.

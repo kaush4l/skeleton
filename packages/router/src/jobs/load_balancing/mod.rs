@@ -53,7 +53,7 @@ pub const ABOUT: wick_core::About = wick_core::About {
     expert: "Multi-WAN: failover by route metric; per-flow sharing over weighted ECMP next hops, never per packet",
     summary: "Spread traffic over several uplinks, and stop using one that fails.",
     parameters: &[FIRST_COST, COST_STEP, SHARED_COST, CHECK_SECONDS, FIRST_TABLE, FIRST_SOURCE_RULE],
-    guide: include_str!("../../../../../docs/manual/load-balancing.md"),
+    guide: if cfg!(feature = "guides") { include_str!("../../../../../docs/manual/load-balancing.md") } else { "" },
     source: file!(),
     wickd: wick_core::FromWickd {
         at_restart: wick_core::AtRestart::PlannedAgain {

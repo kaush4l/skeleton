@@ -80,7 +80,7 @@ pub const ABOUT: wick_core::About = wick_core::About {
     expert: "DNS forwarder and cache (dnsmasq): upstream servers, per-domain servers, local names (home.arpa, RFC 8375), rebinding protection, DNSSEC, forced DNS, DNS over TLS (RFC 7858)",
     summary: "Turns names like example.com into addresses, and remembers answers.",
     parameters: &[NAMES_REMEMBERED, MOST_SERVERS, MOST_LOCAL_NAMES, MOST_EXCEPTIONS, MOST_DOMAIN_SERVERS, MOST_RECORDS],
-    guide: include_str!("../../../../../docs/manual/name-lookup.md"),
+    guide: if cfg!(feature = "guides") { include_str!("../../../../../docs/manual/name-lookup.md") } else { "" },
     source: file!(),
     // Forced DNS is a firewall table, which the kernel forgets at a restart:
     // wickd loads it again from its kept file before the network comes up.

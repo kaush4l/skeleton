@@ -58,7 +58,7 @@ pub const ABOUT: wick_core::About = wick_core::About {
     expert: "Isolated guest zone: own bridge and subnet, internet only (nftables)",
     summary: "Visitors get the internet, but not the family's computers or the router's settings.",
     parameters: &[],
-    guide: include_str!("../../../../../docs/manual/guest-network.md"),
+    guide: if cfg!(feature = "guides") { include_str!("../../../../../docs/manual/guest-network.md") } else { "" },
     source: file!(),
     wickd: wick_core::FromWickd {
         at_restart: wick_core::AtRestart::FirewallTable { table_file: nftables::TABLE.file },

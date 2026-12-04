@@ -46,7 +46,7 @@ pub const ABOUT: wick_core::About = wick_core::About {
     expert: "Clients: neighbour table (ARP/NDP), Wi-Fi stations, DHCP leases; Wake-on-LAN",
     summary: "Who is connected, how, and how well.",
     parameters: &[STRONG_SIGNAL, WEAK_SIGNAL, MOST_DEVICES_SHOWN],
-    guide: include_str!("../../../../../docs/manual/devices.md"),
+    guide: if cfg!(feature = "guides") { include_str!("../../../../../docs/manual/devices.md") } else { "" },
     source: file!(),
     wickd: wick_core::FromWickd::NOTHING,
 };

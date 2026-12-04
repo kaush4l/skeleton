@@ -8,7 +8,7 @@ Cargo feature of `wickd` (`server/Cargo.toml`):
 | Feature | What it adds | Routes |
 |---|---|---|
 | `base` (default) | Dashboard and Control | everything not below |
-| `learn` | the Learn view: the manual, the guide pages, the concepts, how a change happens | `/learn`, `/guide`, `/guide/{page}`, `/concepts`, `/lifecycle` |
+| `learn` | the Learn view: the manual, the guide pages, each job's guide chapter (wick-router's `guides` feature: without it the chapters are not in the binary and a job's page has no "Learn more" card), the concepts, how a change happens | `/learn`, `/guide`, `/guide/{page}`, `/concepts`, `/lifecycle` |
 | `developer` | the Developer console and the state view | `/dev`, `/state/...`, `/api/state/...` |
 | `household` | the Home view for the household | `/household` |
 | `skins` | the old products' looks over the Tabs and Side menu layouts | `/skins/{name}` |

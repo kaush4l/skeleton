@@ -21,7 +21,7 @@ rust-version = "1.100.0"
 # rustc builds itself: no C toolchain).
 [workspace.dependencies]
 wick-core = { path = "core" }
-wick-router = { path = "packages/router" }
+wick-router = { path = "packages/router", default-features = false }
 
 # The C library's constants (O_NOFOLLOW, O_NONBLOCK) for the root helper's
 # file opens (server/src/helper_files.rs, round-3 judging WB3-06): their
