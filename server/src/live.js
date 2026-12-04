@@ -1,8 +1,10 @@
 // The live page's updates (live.rs, served as /live.js).
 // Every few seconds (the page's data-every) it asks /api/live and writes
-// each value into the place marked data-live="<part>.<name>", by
-// textContent only: nothing from the answer is ever read as HTML. The
-// device rows are made again from the list. While the tab is hidden it
+// each value into the place marked data-live="<part>.<name>", and each
+// card's state, line and level into the card marked data-tile="<tile>", by
+// textContent and data attributes only: nothing from the answer is ever
+// read as HTML. A card the page did not draw is not added, so nothing
+// moves. The device rows are made again from the list. While the tab is hidden it
 // asks nothing; shown again, it asks at once. Without this script the page
 // is the snapshot the server drew, and says so.
 document.addEventListener('DOMContentLoaded', function () {
@@ -46,25 +48,14 @@ document.addEventListener('DOMContentLoaded', function () {
         : pick(live, path);
       el.textContent = value == null ? dash : String(value);
     });
-    var state = main.querySelector('[data-good]');
-    if (state) {
-      var good = pick(live, state.dataset.good);
-      state.classList.toggle('good', good === true);
-      state.classList.toggle('bad', good === false);
-      state.classList.toggle('unknown', good == null);
-    }
-    var waiting = main.querySelector('.live-waiting');
-    if (waiting) { waiting.classList.toggle('waits', live.waiting.count > 0); }
-    var top = document.getElementById('live-top');
-    if (top && live.shield && live.shield.top) {
-      top.replaceChildren.apply(top, live.shield.top.map(function (t) {
-        var li = document.createElement('li');
-        li.appendChild(span('live-name', t[0]));
-        li.appendChild(document.createTextNode(' '));
-        li.appendChild(span('live-meta', t[1]));
-        return li;
-      }));
-    }
+    (live.cards || []).forEach(function (c) {
+      var card = main.querySelector('[data-tile="' + c.tile + '"]');
+      if (!card) { return; }
+      card.dataset.lit = c.lit;
+      card.dataset.level = c.level == null ? '' : String(c.level);
+      var line = card.querySelector('.tile-line');
+      if (line) { line.textContent = c.line; }
+    });
     if (rows) {
       rows.replaceChildren.apply(rows, live.devices.map(row));
       var empty = document.getElementById('live-empty');

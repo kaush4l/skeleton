@@ -479,3 +479,33 @@ pub const KEEP_SCRIPT: &str = include_str!("../keep.js");
 /// How many seconds before the keep window ends a screen reader is told,
 /// once, that time is nearly up (UI-30): long enough to find Keep.
 pub const KEEP_WARNING_SECONDS: u64 = 20;
+
+/// The side nav of a page drawn as cards (the Dashboard): the brand, then a
+/// pill per view this role may see, each an icon and its label, `here`
+/// marked current. A rail at the left on a wide screen; the stylesheet
+/// moves it to a tab bar at the bottom of a phone.
+pub fn side_nav(role: Option<crate::roles::Role>, here: crate::roles::View, out: &mut String) {
+    use crate::roles::View;
+    use icons::Icon;
+    let icon = |view: View| match view {
+        View::Dashboard => Icon::Grid,
+        View::Control => Icon::Sliders,
+        View::Learn => Icon::Book,
+        View::Home => Icon::House,
+        View::Developer => Icon::Code,
+    };
+    out.push_str(&format!(
+        "<nav class=\"dash-nav\" aria-label=\"Views\"><a class=\"dash-brand\" href=\"{}\"><span class=\"mark\" aria-hidden=\"true\"></span><span>wick-router</span></a><ul>",
+        crate::roles::home_of(role)
+    ));
+    for view in crate::roles::shown_to(role) {
+        let current = if view == here { " aria-current=\"page\"" } else { "" };
+        out.push_str(&format!(
+            "<li><a class=\"pill\" href=\"{}\"{current}>{}<span>{}</span></a></li>",
+            view.path(),
+            icon(view).svg(),
+            view.label()
+        ));
+    }
+    out.push_str("</ul></nav>");
+}
