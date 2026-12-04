@@ -71,6 +71,17 @@ impl View {
         }
     }
 
+    /// Is this view in this build? Dashboard and Control are the base;
+    /// each other view is its add-on's (Cargo features, `addons.rs`).
+    pub fn built(self) -> bool {
+        match self {
+            View::Dashboard | View::Control => true,
+            View::Learn => cfg!(feature = "learn"),
+            View::Home => cfg!(feature = "household"),
+            View::Developer => cfg!(feature = "developer"),
+        }
+    }
+
     /// May `role` see this view?
     pub fn allows(self, role: Role) -> bool {
         match self {
@@ -107,9 +118,10 @@ fn for_every_login(path: &str) -> bool {
     matches!(path, "/style.css" | "/keep.js" | "/live.js" | "/login" | "/logout" | "/prefs") || path.starts_with("/skins/")
 }
 
-/// The views `role` may see, in the nav's order.
+/// The views `role` may see, in the nav's order: only those this build
+/// has (`addons.rs`), so a missing add-on never shows a dead pill.
 pub fn shown_to(role: Option<Role>) -> impl Iterator<Item = View> {
-    View::ALL.into_iter().filter(move |v| role.is_some_and(|r| v.allows(r)))
+    View::ALL.into_iter().filter(move |v| v.built() && role.is_some_and(|r| v.allows(r)))
 }
 
 /// Where the brand in the bar goes: the first view this role may see
@@ -135,7 +147,11 @@ pub const LEARN_HOME: &str = "/learn#section-home";
 
 /// The one "Learn more" line a page of another view keeps in place of
 /// its explanations.
+/// Without the Learn add-on there is nowhere to go, so it says nothing.
 pub fn learn_more(to: &str) -> wick_core::Node<wick_core::Action> {
+    if !View::Learn.built() {
+        return wick_core::Node::Markdown { text: String::new() };
+    }
     wick_core::Node::Markdown { text: format!("[Learn more]({to})\n") }
 }
 
@@ -174,6 +190,7 @@ mod tests {
         assert_eq!(view_of("/something-new"), View::Control, "deny by default");
     }
 
+    #[cfg(all(feature = "learn", feature = "household", feature = "developer"))]
     #[test]
     fn the_admin_sees_every_view_and_the_others_only_theirs() {
         assert_eq!(shown_to(Some(Role::Admin)).count(), 5);

@@ -37,7 +37,25 @@
 //! The owner's own forms (password, agent tokens, signing out everywhere)
 //! are in [`account`].
 
+// A build without every add-on (the base router image) leaves the add-ons'
+// code unreached, and the linker drops it: that is the point. The
+// dead-code and unused-import lints are therefore judged on the `full`
+// build, which the gate lints too (scripts/check.sh), where nothing may be
+// unused.
+#![cfg_attr(
+    not(all(
+        feature = "learn",
+        feature = "developer",
+        feature = "household",
+        feature = "skins",
+        feature = "ddwrt-import",
+        feature = "mcp"
+    )),
+    allow(dead_code, unused_imports)
+)]
+
 mod account;
+mod addons;
 mod api;
 mod assets;
 mod auto_check;
@@ -813,6 +831,22 @@ fn web_server(
     Ok(builder.run())
 }
 
+/// The add-ons built into this binary (`addons.rs`), in the nav's order.
+const ADDONS: &[addons::AddOn] = &[
+    #[cfg(feature = "learn")]
+    views::LEARN,
+    #[cfg(feature = "household")]
+    views::HOUSEHOLD,
+    #[cfg(feature = "developer")]
+    views::DEVELOPER,
+    #[cfg(feature = "skins")]
+    look::SKINS_ADDON,
+    #[cfg(feature = "ddwrt-import")]
+    dropin::ADDON,
+    #[cfg(feature = "mcp")]
+    mcp::ADDON,
+];
+
 /// Every route, behind the guard (and, for a job's page, a look outside the
 /// lifecycle first), all inside [`steady::steady`]: the web server serves
 /// this app, and the handler tests (`handler_tests.rs`) call the very same
@@ -836,10 +870,8 @@ fn app(
         .wrap(middleware::from_fn(gate::gate))
         .wrap(middleware::from_fn(steady::steady))
         .configure(pages::routes)
-        .configure(concepts::routes)
         .configure(account::routes)
         .configure(backups::routes)
-        .configure(dropin::routes)
         .configure(new_end::routes)
         .configure(graphs::routes)
         .configure(live::routes)
@@ -847,10 +879,7 @@ fn app(
         .configure(monitor::routes)
         .configure(api::routes)
         .configure(steady::routes)
-        .configure(places::routes)
-        .route("/mcp", web::post().to(mcp::endpoint))
-        .route("/mcp", web::get().to(mcp::not_allowed))
-        .route("/mcp", web::delete().to(mcp::not_allowed))
+        .configure(|config| addons::routes(config, ADDONS))
         .default_service(web::to(pages::nothing_here))
 }
 
@@ -1038,6 +1067,22 @@ fn announce(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The add-on list, the features and the nav agree: each built add-on
+    /// once, `addons::has` says yes to it and no to the rest, and a view is
+    /// in the nav exactly when its add-on is built.
+    #[test]
+    fn the_addon_list_matches_the_features() {
+        let names = ["learn", "developer", "household", "skins", "ddwrt-import", "mcp"];
+        for name in names {
+            assert_eq!(ADDONS.iter().filter(|a| a.name == name).count(), usize::from(addons::has(name)), "{name}");
+        }
+        assert!(ADDONS.iter().all(|a| names.contains(&a.name)));
+        for view in roles::View::ALL {
+            let by_list = ADDONS.iter().any(|a| a.view == Some(view));
+            assert_eq!(view.built(), by_list || matches!(view, roles::View::Dashboard | roles::View::Control), "{view:?}");
+        }
+    }
 
     /// K-1: `wickd token` lets a token see who is at home only when asked.
     #[test]

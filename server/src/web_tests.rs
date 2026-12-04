@@ -736,6 +736,7 @@ fn an_import_over_its_limit_is_told_the_imports_limit() {
 
 /// UX-24: the pages without the frame put their title on the air, above
 /// the card, as the live graphs do; not inside the card.
+#[cfg(feature = "ddwrt-import")]
 #[test]
 fn the_backup_upload_and_the_dd_wrt_import_put_their_title_above_the_card() {
     let (wick, folder) = test_wick("web-titles");
@@ -905,6 +906,7 @@ fn settled(count: impl Fn() -> usize, most: Duration) -> usize {
 /// UI-27: the DD-WRT import's text box lets the browser keep what was
 /// pasted, so Back after reading the plans shows it again (with the page's
 /// `private, no-cache`, UI-12).
+#[cfg(feature = "ddwrt-import")]
 #[test]
 fn the_dd_wrt_import_box_keeps_its_text_for_back() {
     let (wick, folder) = test_wick("web-import-back");

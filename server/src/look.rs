@@ -62,6 +62,9 @@ pub const SKINS: [Skin; 2] = [Skin::BlueTabs, Skin::DarkBar];
 impl Skin {
     /// The skin a layout names, if it names one the server draws.
     pub fn of(layout: &Layout) -> Option<Skin> {
+        if !cfg!(feature = "skins") {
+            return None;
+        }
         let named = layout.skin.as_deref()?;
         SKINS.into_iter().find(|skin| skin.name() == named)
     }
@@ -111,6 +114,17 @@ impl Skin {
         self == Skin::BlueTabs
     }
 }
+
+/// The Skins add-on: the old products' looks. Without it every layout
+/// keeps wick's own look ([`Skin::of`] finds none).
+#[cfg(feature = "skins")]
+pub const SKINS_ADDON: crate::addons::AddOn = crate::addons::AddOn {
+    name: "skins",
+    view: None,
+    routes: |config| {
+        config.route("/skins/{name}", web::get().to(stylesheet));
+    },
+};
 
 /// `GET /skins/{name}.css`: a skin's stylesheet.
 pub async fn stylesheet(name: web::Path<String>) -> HttpResponse {
@@ -222,15 +236,16 @@ pub fn draw_glance(glance: &Glance, out: &mut String) {
 pub fn help_column(body: &Node<Action>, out: &mut String) {
     let mut fields = Vec::new();
     basic_fields(body, &mut fields);
+    // The way to the guide: the page's own section, else the Learn
+    // add-on's manual, else none (no dead link).
     let guide = if has_anchor(body, wick_core::screen::GUIDE_ANCHOR) {
-        format!("#section-{}", wick_core::screen::GUIDE_ANCHOR)
+        format!("<a href=\"#section-{}\">Guide</a>", wick_core::screen::GUIDE_ANCHOR)
+    } else if crate::roles::View::Learn.built() {
+        "<a href=\"/guide\">Guide</a>".to_string()
     } else {
-        "/guide".to_string()
+        String::new()
     };
-    out.push_str(&format!(
-        "<aside class=\"help-column\" aria-label=\"Help\"><div class=\"help-head\"><h2>Help</h2><a href=\"{}\">Guide</a></div>",
-        escape(&guide)
-    ));
+    out.push_str(&format!("<aside class=\"help-column\" aria-label=\"Help\"><div class=\"help-head\"><h2>Help</h2>{guide}</div>",));
     if fields.is_empty() {
         out.push_str("<p>This page has no settings to explain; the guide has more.</p>");
     } else {
@@ -286,6 +301,7 @@ mod tests {
         wick_router::layout::built_in(&wick_router::registry::all_ids()).unwrap_or_default()
     }
 
+    #[cfg(feature = "skins")]
     #[test]
     fn each_layout_picks_its_skin_and_simple_keeps_wicks_look() {
         let picked: Vec<(String, Option<Skin>)> = layouts().iter().map(|l| (l.id.clone(), Skin::of(l))).collect();
@@ -367,6 +383,7 @@ mod tests {
         f
     }
 
+    #[cfg(feature = "learn")]
     #[test]
     fn the_help_column_lists_the_basic_settings_in_order_escaped() {
         let form = |keys: &[(&str, Level)]| Node::Form {

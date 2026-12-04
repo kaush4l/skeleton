@@ -81,7 +81,9 @@ pub fn card(life: &mut Lifecycle, job: &str, now: std::time::Duration) -> Node<w
         lines.push_str("- No kept copy can be downloaded yet: make one above first.\n");
     }
     lines.push_str("- [Bring back a backup from a file on this computer](/backups)\n");
-    lines.push_str("- [Bring your settings across from DD-WRT](/import/dd-wrt)\n");
+    if crate::addons::has("ddwrt-import") {
+        lines.push_str("- [Bring your settings across from DD-WRT](/import/dd-wrt)\n");
+    }
     Node::card(vec![
         Node::heading("Backup files"),
         Node::muted("A sealed copy stays sealed in the file; a plain one holds no secret. A copy sealed before copies were written as text can be opened here, not downloaded."),

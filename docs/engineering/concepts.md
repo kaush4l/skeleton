@@ -197,6 +197,7 @@ Every value here is passed in by the caller and returned by value or by borrow.
 | backups as files | download a kept backup, upload one to restore | `/backups`, `backups::download`, `backups::upload` | `server/src/backups.rs` |
 | a new tunnel end | a new tunnel end's config and QR code, shown once after the password | `/tunnel/new-end` | `server/src/new_end.rs` |
 | the owner's forms | password, agent tokens, signing out everywhere | `/admin/password`, `/admin/token`, `/admin/revoke` | `server/src/account.rs` |
+| add-ons | which UIs this build has (Cargo features: learn, developer, household, skins, ddwrt-import, mcp; `docs/addons.md`); each registers its own routes | (each add-on's own) | `server/src/addons.rs` |
 | schedules runner | runs a due timetable line the owner approved, as the clock | `schedule::tick`, `schedule::lines`, `Runner` | `server/src/schedule.rs` |
 | health tick | asks the armed health checks' probes when due, counts them, writes the results file | `health::health_forever`, `health::round`, `Monitor` | `server/src/health.rs` |
 | live graphs | the speed page, read only while someone watches | `/graphs`, `graphs::rate` | `server/src/graphs.rs` |

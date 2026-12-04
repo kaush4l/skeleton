@@ -235,6 +235,7 @@ fn a_logged_in_owner_gets_job_pages_and_the_api() {
 /// The four views: the admin's login sees and opens all four from one top
 /// nav; a household login only Home, a developer's the Dashboard and the
 /// Developer console; neither sends a settings form (`roles.rs`).
+#[cfg(all(feature = "learn", feature = "household", feature = "developer"))]
 #[test]
 fn each_role_sees_only_its_views() {
     let (wick, folder) = wick("views");
@@ -303,6 +304,7 @@ fn each_role_sees_only_its_views() {
     let _ = std::fs::remove_dir_all(folder);
 }
 
+#[cfg(feature = "mcp")]
 #[test]
 fn an_agent_gets_only_the_tools_its_scope_allows_and_never_the_owners_forms() {
     let (wick, folder) = wick("agent");
@@ -451,6 +453,7 @@ fn a_backup_file_comes_back_only_with_the_owners_token_and_only_as_a_plan() {
 /// owner-only, with the CSRF token; the Wi-Fi password is in the plan but
 /// never on a page; the admin password is listed as left out, never read;
 /// nothing runs. The settings are made up here (no real backup).
+#[cfg(feature = "ddwrt-import")]
 #[test]
 fn dd_wrt_settings_come_across_only_as_plans_with_the_password_hidden_on_every_page() {
     let (wick, folder) = wick("dd-wrt");
@@ -557,6 +560,7 @@ fn the_live_graphs_are_the_owners_and_reload_themselves() {
 
 /// A145: each layout draws its own skin (a class, its stylesheet) and the
 /// frame pieces that look needs; the Simple layout keeps wick's own look.
+#[cfg(feature = "skins")]
 #[test]
 fn each_layout_draws_its_skin_and_the_frame_pieces_it_needs() {
     let (wick, folder) = wick("skins");
@@ -722,7 +726,7 @@ fn a_file_that_is_not_a_backup_is_answered_on_the_upload_form() {
         assert!(page.contains("id=\"file\" name=\"backup\"") && page.contains("aria-describedby=\"file-problem\""), "{page}");
         assert!(page.contains("This file is not a wick-router backup") && !page.contains("line 1 column"), "{page}");
         assert!(page.contains("value=\"old-one\""), "the name is kept");
-        for form in ["/backups", "/import/dd-wrt"] {
+        for form in ["/backups", "/import/dd-wrt"].into_iter().filter(|f| *f == "/backups" || crate::addons::has("ddwrt-import")) {
             let plain = post(form)
                 .insert_header(("cookie", cookie.as_str()))
                 .insert_header(("content-type", "application/x-www-form-urlencoded"))
@@ -793,6 +797,7 @@ fn a_changed_password_is_a_row_of_what_changes_hidden_on_both_sides() {
 
 /// P-L1, K-9: the Guide links the course and "Moving from DD-WRT", and no
 /// link on them points at a file the program does not serve.
+#[cfg(feature = "learn")]
 #[test]
 fn the_guide_links_the_course_and_moving_from_dd_wrt_with_no_link_to_an_unserved_file() {
     let (wick, folder) = wick("guide-course");
@@ -900,6 +905,7 @@ fn an_address_that_names_nothing_is_a_page_for_a_person_and_json_for_an_agent() 
 
 /// K-27: a whole DD-WRT settings file (here 200 KB) passes the request
 /// limit on the import's own route, for the logged-in owner, and is read.
+#[cfg(feature = "ddwrt-import")]
 #[test]
 fn a_large_dd_wrt_settings_file_is_read_by_the_import() {
     let (wick, folder) = wick("dd-wrt-large");
@@ -935,6 +941,7 @@ fn a_large_dd_wrt_settings_file_is_read_by_the_import() {
 /// K-27: a settings file that says its length in the head (as a browser's
 /// form does) is taken by the import up to its own limit; the same length
 /// to any other address, or more than the import's limit, is still 413.
+#[cfg(feature = "ddwrt-import")]
 #[test]
 fn a_dd_wrt_file_that_says_its_length_is_taken_by_the_import_only() {
     let (wick, folder) = wick("dd-wrt-length");
@@ -1002,7 +1009,7 @@ fn a_form_with_another_logins_security_token_is_told_so_on_a_page() {
             ),
             ("/admin/auto-check", "application/x-www-form-urlencoded", "csrf=not-this-logins".to_string()),
         ];
-        for (path, kind, body) in forms {
+        for (path, kind, body) in forms.into_iter().filter(|(p, _, _)| *p != "/import/dd-wrt" || crate::addons::has("ddwrt-import")) {
             let sent =
                 post(path).insert_header(("cookie", cookie.as_str())).insert_header(("content-type", kind)).set_payload(body).to_request();
             let answer = call_service(&app, sent).await;

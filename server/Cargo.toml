@@ -39,6 +39,18 @@ libc = { workspace = true }
 miniz_oxide = { workspace = true }
 
 [features]
+# The shipped router image is the base: the family Dashboard and the
+# Control view. Every other UI is an add-on (src/addons.rs; how to write
+# one: docs/addons.md). `full` turns every add-on on.
+default = ["base"]
+base = []
+learn = []
+developer = []
+household = []
+skins = []
+ddwrt-import = []
+mcp = []
+full = ["base", "learn", "developer", "household", "skins", "ddwrt-import", "mcp"]
 # The simulated machine (fixtures recorded on the board) and --dev, which
 # needs it. Built in everywhere except the board's static musl build, where
 # it is left out unless this feature asks for it (docs/judging WB2-16).

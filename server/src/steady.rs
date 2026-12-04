@@ -1065,8 +1065,12 @@ pub fn files_version() -> String {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     crate::html::stylesheet().hash(&mut hasher);
     crate::html::KEEP_SCRIPT.hash(&mut hasher);
-    for skin in crate::look::SKINS {
-        skin.css().hash(&mut hasher);
+    // Only a build with the skins add-on serves them; without it their
+    // stylesheets are not in the binary at all.
+    if cfg!(feature = "skins") {
+        for skin in crate::look::SKINS {
+            skin.css().hash(&mut hasher);
+        }
     }
     wick_router::programs::wickd::version().hash(&mut hasher);
     format!("{:016x}", hasher.finish())

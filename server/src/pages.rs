@@ -155,14 +155,11 @@ pub fn routes(config: &mut web::ServiceConfig) {
         .route("/undo", web::post().to(undo))
         .route("/old/{layout}", web::get().to(old_list))
         .route("/old/{layout}/{number}", web::get().to(old_item))
-        .route("/guide", web::get().to(|| async { HttpResponse::PermanentRedirect().insert_header((header::LOCATION, "/learn")).finish() }))
-        .route("/guide/{page}", web::get().to(guide_page))
         .route("/login", web::get().to(login_page))
         .route("/login", web::post().to(login))
         .route("/logout", web::post().to(logout))
         .route("/prefs", web::post().to(prefs))
         .route("/style.css", web::get().to(style))
-        .route("/skins/{name}", web::get().to(crate::look::stylesheet))
         .route("/keep.js", web::get().to(script));
 }
 
@@ -1531,7 +1528,7 @@ fn project_link(label: &str, target: &str, folder: &str) -> String {
     }
 }
 
-async fn guide_page(req: HttpRequest, wick: web::Data<Wick>, page: web::Path<String>) -> HttpResponse {
+pub async fn guide_page(req: HttpRequest, wick: web::Data<Wick>, page: web::Path<String>) -> HttpResponse {
     let name = page.into_inner();
     // A job's chapter on a page of its own (`/guide/<job>`), in the Learn
     // view; its job's page and the concepts page link here.

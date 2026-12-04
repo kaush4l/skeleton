@@ -64,14 +64,47 @@ pub async fn door(req: ServiceRequest, next: Next<impl MessageBody>) -> Result<S
     Ok(next.call(req).await?.map_into_left_body())
 }
 
+/// The base's own view pages: Control (the Dashboard is `live.rs`).
 pub fn routes(config: &mut web::ServiceConfig) {
-    config
-        .route("/household", web::get().to(home))
-        .route("/dev", web::get().to(developer))
-        .route("/control", web::get().to(control))
-        .route("/learn", web::get().to(learn))
-        .route("/admin", web::get().to(|| async { moved("/control") }));
+    config.route("/control", web::get().to(control)).route("/admin", web::get().to(|| async { moved("/control") }));
 }
+
+/// The Learn add-on: the manual's page, the guide's pages, the concepts
+/// and how a change happens.
+#[cfg(feature = "learn")]
+pub const LEARN: crate::addons::AddOn = crate::addons::AddOn {
+    name: "learn",
+    view: Some(crate::roles::View::Learn),
+    routes: |config| {
+        config
+            .route("/learn", web::get().to(learn))
+            .route("/guide", web::get().to(|| async { moved("/learn") }))
+            .route("/guide/{page}", web::get().to(crate::pages::guide_page));
+        crate::concepts::routes(config);
+        crate::places::routes(config);
+    },
+};
+
+/// The Home add-on: the household's own page.
+#[cfg(feature = "household")]
+pub const HOUSEHOLD: crate::addons::AddOn = crate::addons::AddOn {
+    name: "household",
+    view: Some(crate::roles::View::Home),
+    routes: |config| {
+        config.route("/household", web::get().to(home));
+    },
+};
+
+/// The Developer add-on: the console, the state page and its API.
+#[cfg(feature = "developer")]
+pub const DEVELOPER: crate::addons::AddOn = crate::addons::AddOn {
+    name: "developer",
+    view: Some(crate::roles::View::Developer),
+    routes: |config| {
+        config.route("/dev", web::get().to(developer));
+        crate::api::state_routes(config);
+    },
+};
 
 /// An old address of a view's page, sent on to its new one (308: a
 /// bookmark keeps working).
@@ -172,6 +205,7 @@ const PLACES: &[(&str, bool, &str, &str)] = &[
     ("privacy", true, "Tailscale DNS: ad block everywhere", "/c/blocklist#section-tailscale"),
     ("router", true, "What waits for you: plans, keep or undo, the journal", "/"),
     ("router", true, "Bring back a backup", "/backups"),
+    #[cfg(feature = "ddwrt-import")]
     ("router", false, "Settings from DD-WRT", "/import/dd-wrt"),
 ];
 
