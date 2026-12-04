@@ -40,6 +40,42 @@ document.addEventListener('DOMContentLoaded', function () {
     li.appendChild(span('live-meta', rest.join(' · ')));
     return li;
   };
+  // An opened card's lines, as the server draws them (draw_details).
+  var terms = function (more) {
+    if (!more.length) { more = [['Nothing more', 'known yet']]; }
+    var out = [];
+    more.forEach(function (d) {
+      var dt = document.createElement('dt'), dd = document.createElement('dd');
+      dt.textContent = d[0];
+      dd.textContent = d[1];
+      out.push(dt, dd);
+    });
+    return out;
+  };
+  // Cards open in place, one at a time: a card's button opens or closes
+  // it, Esc closes the open one and puts the focus back on its button.
+  var faces = main.querySelectorAll('.tile-face');
+  var fold = function (face, open) {
+    var tile = face.closest('.tile');
+    var more = document.getElementById(face.getAttribute('aria-controls'));
+    face.setAttribute('aria-expanded', open ? 'true' : 'false');
+    if (more) { more.hidden = !open; }
+    if (open) { tile.dataset.open = ''; } else { delete tile.dataset.open; }
+  };
+  [].forEach.call(faces, function (face) {
+    fold(face, false);
+    face.addEventListener('click', function () {
+      var open = face.getAttribute('aria-expanded') !== 'true';
+      [].forEach.call(faces, function (other) { if (other !== face) { fold(other, false); } });
+      fold(face, open);
+    });
+  });
+  document.addEventListener('keydown', function (e) {
+    if (e.key !== 'Escape') { return; }
+    var face = main.querySelector('.tile-face[aria-expanded="true"]');
+    if (face) { fold(face, false); face.focus(); }
+  });
+
   var show = function (live) {
     [].forEach.call(main.querySelectorAll('[data-live]'), function (el) {
       var path = el.dataset.live;
@@ -55,6 +91,8 @@ document.addEventListener('DOMContentLoaded', function () {
       card.dataset.level = c.level == null ? '' : String(c.level);
       var line = card.querySelector('.tile-line');
       if (line) { line.textContent = c.line; }
+      var dl = card.querySelector('.tile-dl');
+      if (dl && c.tile !== 'devices') { dl.replaceChildren.apply(dl, terms(c.more || [])); }
     });
     if (rows) {
       rows.replaceChildren.apply(rows, live.devices.map(row));
