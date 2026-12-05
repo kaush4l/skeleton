@@ -18,7 +18,9 @@
 //! - `iw dev * station dump`: every word is fixed, except `*`, which stands
 //!   for exactly one **name** (letters, digits, `.`, `_`, `-`, `@`, like an
 //!   interface name, never starting with `-`). A `*` may sit inside a word:
-//!   `hostapd@*.service`.
+//!   `hostapd@*.service`. The program word is matched the same way, so a
+//!   service's own init script is allowed one service at a time:
+//!   `/etc/init.d/wickd restart` (OpenWrt) or `service wickd restart` (DD-WRT).
 //! - `?` stands for one **value**: any text (even empty) that does not start
 //!   with `-`, like an address range `10.77.0.100,10.77.0.200`.
 //! - `…` (the one Unicode character, not three dots) as the last word stands
@@ -84,7 +86,7 @@ impl Allow {
 
     pub(crate) fn allows_program(&self, program: &str, given: &[String]) -> bool {
         match self {
-            Allow::Program { program: allowed, args } => *allowed == program && args_match(args, given),
+            Allow::Program { program: allowed, args } => path_matches(allowed, program) && args_match(args, given),
             Allow::File { .. } | Allow::Probe(_) => false,
         }
     }

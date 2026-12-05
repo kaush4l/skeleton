@@ -169,6 +169,27 @@ mod tests {
     }
 
     #[test]
+    fn a_service_script_is_allowed_one_service_at_a_time() {
+        const SCRIPTS: &[Change] = &[
+            Change::high(Allow::Program { program: "/etc/init.d/wickd", args: &["restart"] }, "restarts wickd"),
+            Change::high(Allow::Program { program: "/etc/init.d/wick-dnsmasq-*", args: &["restart"] }, "restarts the pool"),
+            Change::high(Allow::Program { program: "service", args: &["wickd", "restart"] }, "restarts wickd"),
+        ];
+        let way = WayAbout { changes: SCRIPTS, ..ABOUT };
+        assert!(check_command(&way, &Command::program("/etc/init.d/wickd", &["restart"])).is_ok());
+        assert!(
+            check_command(&way, &Command::program("/etc/init.d/wick-dnsmasq-", &["restart"])).is_err(),
+            "the star needs a name after it"
+        );
+        assert!(check_command(&way, &Command::program("/etc/init.d/wick-dnsmasq-br0", &["restart"])).is_ok());
+        assert!(check_command(&way, &Command::program("/etc/init.d/dropbear", &["restart"])).is_err());
+        assert!(check_command(&way, &Command::program("/etc/init.d/wickd", &["stop"])).is_err());
+        assert!(check_command(&way, &Command::program("/etc/init.d/wick-dnsmasq-../x", &["restart"])).is_err());
+        assert!(check_command(&way, &Command::program("service", &["wickd", "restart"])).is_ok());
+        assert!(check_command(&way, &Command::program("service", &["sshd", "restart"])).is_err());
+    }
+
+    #[test]
     fn a_name_in_a_star_never_starts_with_a_dash() {
         assert!(check_look(&ABOUT, &Look::command("iw", &["dev", "-h", "station", "dump"])).is_err());
     }

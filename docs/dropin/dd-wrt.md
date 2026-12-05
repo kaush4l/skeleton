@@ -345,8 +345,12 @@ procd is asked through `ubus`, which exits 0 and prints `{}` for a service it do
 gives it a real folder, so a test can build a made-up root. **The DD-WRT marker files are
 [estimated]**: nobody has looked at a router for them yet.
 
-A service name that would be part of a path or an argument is checked first: letters, digits and
-`- _ . @`, not empty, not starting with `-` or `.`. `../../bin/sh` is refused, not run.
+A service name that would be part of a path or an argument is checked first, on every path:
+letters, digits and `- _ . @`, not empty, not starting with `-` or `.`. `../../bin/sh` is
+refused, not run. `Manager::commands` and `Manager::state` check for systemd too, and
+`service_manager::systemd` (the call the moved callers make) turns a bad name into a
+`wick-refused-service-name` command that no way declares: the plan is refused where plans are
+checked, and the refusal says why, instead of a name such as `-x` reaching `systemctl` as an option.
 
 **Callers moved onto the seam** (they call `service_manager::systemd(Action, unit)`, which gives the
 exact text they always gave, so nothing on the board changes): hostapd's restart, stop and start;
@@ -356,14 +360,24 @@ name lookup's resolved and timesyncd restarts; the schedules job's timer enable,
 
 **Callers left, and why** (still `systemctl` by name):
 
-- *Which manager to use.* The moved callers always pick systemd, because a way does not yet learn
-  its manager (it would be a fact each job reads, then passes in). That, and the OpenWrt names
-  (`hostapd`, not `hostapd@wlp3s0.service`), is the next piece.
-- *The allowances.* Each way declares `Allow::Program { program: "systemctl", args: [...] }`
-  (`programs/hostapd.rs`, `programs/dnsmasq.rs`, `programs/rsyslog.rs`, `programs/sshd.rs`, and the
-  jobs'), and a program name is matched whole, so a procd way declares
-  `/etc/init.d/<name>` per service. Declarations are constants shared by many jobs; changing them
-  is more than a safe edit here.
+- *Which manager to use (not done).* The moved callers always pick systemd, because no way learns
+  its manager yet. `linux::service_manager(root)` finds it, but nothing calls it at startup: every
+  job's `concept()` takes no argument, the way types are unit structs (`Hostapd`, `Chrony`), and
+  the program files' builders (`hostapd::restart`, `dnsmasq::enable_pool_unit`, `rsyslog::restart`)
+  take only a name. Threading it means one fact each job's `looks` reads and passes to `plan`, or a
+  `Manager` held by each way and built in `registry.rs`, for all of the 17 call sites listed above,
+  plus the OpenWrt names (`hostapd`, not `hostapd@wlp3s0.service`). Not started: it touches every
+  job, and the lanes that own `init/` and the installer move at the same time.
+- *The allowances (the matcher is ready, the declarations are not).* A way declares
+  `Allow::Program { program: "systemctl", args: [...] }` (`programs/hostapd.rs`,
+  `programs/dnsmasq.rs`, `programs/rsyslog.rs`, `programs/sshd.rs`, and the jobs'). The program
+  word is now matched like a file path (`core/src/declare.rs` `allows_program`), so
+  `Allow::Program { program: "/etc/init.d/wick-dnsmasq-*", args: ["restart"] }` allows that service's
+  script and no other, and DD-WRT's `service wickd restart`, `startservice <name>` and
+  `stopservice <name>` are written with the same words (test
+  `a_service_script_is_allowed_one_service_at_a_time`). What is left: writing the procd and DD-WRT
+  `Change` beside each `systemctl` one in the constants shared by many jobs; it has no use until a
+  way learns its manager (the item above), and is done with it.
 - *Reads of a unit's state:* `systemctl::active_state` and `running`, used by monitoring, the pool,
   chrony, the home network, the guest network, the health checks and the software job. The seam has
   the question for procd (`Manager::state`, `running`); the readers still ask systemd's.

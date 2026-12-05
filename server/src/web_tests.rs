@@ -1056,11 +1056,11 @@ const LEDGER_AT_START: usize = 8 * 1024 * 1024;
 const LEDGER_PASSWORD_CHECK: usize = argon2::Params::DEFAULT_M_COST as usize * 1024;
 
 /// The most today's caps may add up to (MS-7, P-28): the ledger with every
-/// memory table at its cap. The owner's budgets (Q2: 48 MB for a small
-/// router at worst, 320 MB for a roomy one) wait for the profile (MS-1);
-/// until then this holds today's caps where they are, so none grows by
-/// accident. Today's sum is in the record (`docs/judging/b4-steady.md`).
-const LEDGER_TODAY_MOST: usize = 72 * 1024 * 1024;
+/// memory table at its cap. 48 MiB is the owner's worst-case budget for a
+/// small router (Q2; 320 MB for a roomy one waits for the profile, MS-1).
+/// Today's sum is 45.2 MiB (`docs/memory-caps.md`), so the bound sits just
+/// above it: a cap that grows by accident fails here, not at 72 MiB.
+const LEDGER_TODAY_MOST: usize = 48 * 1024 * 1024;
 
 /// MS-7, the ledger (P-28): every memory table's bytes at its cap (each
 /// part's own count, ST-4), plus the answers ready and not taken
