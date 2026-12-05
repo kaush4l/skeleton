@@ -74,3 +74,19 @@ figure.history{margin:0}figure.history figcaption{font-size:var(--small);color:v
 
 /* Words for a screen reader only (the keep warning, UI-30). */
 .spoken { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap }
+
+/* Learn: the book's diagrams (as in style.css), for pages a skin draws. */
+.diagram-wrap { margin: 14px 0 }
+.diagram { display: block; width: 100%; max-width: 680px; height: auto; color: var(--text); font-size: 13px }
+.dg-box { fill: var(--surface); stroke: var(--border) }
+.dg-line, .dg-muted, .dg-accent, .dg-ok, .dg-bad, .dg-sent, .dg-received { fill: none }
+.dg-line { stroke: var(--text) }
+.dg-muted { stroke: var(--muted) }
+.dg-accent { stroke: var(--accent) }
+.dg-fill { fill: var(--accent) }
+.dg-ok { stroke: var(--ok) }
+.dg-bad { stroke: var(--problem) }
+.dg-sent { stroke: var(--sent) }
+.dg-received { stroke: var(--received) }
+.dg-text { fill: var(--text) }
+.dg-small { fill: var(--muted); font-size: 12px }

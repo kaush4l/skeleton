@@ -190,6 +190,7 @@ Every value here is passed in by the caller and returned by value or by borrow.
 | page frame | the head, skip link, top bar and its tools, the layout's menu, the banners, the keep countdown's script, the Dashboard's side nav of pills (ARCH-10) | `frame::page`, `frame::bare_page_start`, `frame::side_nav` | `server/src/html/frame.rs` |
 | Dashboard icons | the Dashboard's one hand-drawn line icon set: 24 px grid, round caps, the text's own colour, inline SVG hidden from screen readers | `icons::Icon`, `Icon::svg` | `server/src/html/icons.rs` |
 | guide Markdown | a small Markdown subset drawn safely for the guide and the chapters (ARCH-10) | `markdown::markdown` | `server/src/html/markdown.rs` |
+| book diagrams | a chapter's ```svg block drawn only when every element and attribute is on an allowlist, colours from token classes (Learn add-on only) | `svg::safe_svg` | `server/src/html/svg.rs` |
 | rows editor | a list drawn as rows: an input per word (a choice for a column of fixed words), a remove box per row, blank rows to add; marks the cells a problem names (UI-16) | `rows::draw`, `rows::cells_named` | `server/src/html/rows.rs` |
 | stylesheet | the stylesheet wickd serves: the theme tokens, the skins' plain base kept to skinned pages, wick's own look kept to the rest (`.wick`), minified, built once at start | `stylesheet`, `scoped`, `minify` | `server/src/html/stylesheet.rs` |
 | text renderer | draws a `Node` tree as text for agents, values cleaned | `text::render`, `text::clean` | `server/src/text.rs` |
@@ -211,6 +212,7 @@ Every value here is passed in by the caller and returned by value or by borrow.
 | monitor | the Status page's cards of how the network has been, and the owner's "run the auto check" button | `monitor::status_cards`, `/admin/auto-check` | `server/src/monitor.rs` |
 | pictures | a history with its p50, p95 and p99, and a timeline of drops, drawn as SVG with no JavaScript, put on a page after it is drawn | `pictures::history_svg`, `pictures::timeline_svg`, `pictures::on_the_page` | `server/src/pictures.rs` |
 | concepts page | every job on one page, with its ways, options and numbers | `concepts::concepts_screen`, `/concepts` | `server/src/concepts.rs` |
+| the book | Learn's textbook (`docs/learn/book/`): parts, chapters, sections with each job's live numbers, try-it steps and quizzes; the glossary; the course; `lesson_for` and `panel_for` map a job to its lesson and its panel | `book::chapter_screen`, `book::lesson_for`, `book::panel_for`, `/learn/{chapter}` | `server/src/book.rs` |
 | skins | the old products' looks drawn over the same pages (A145) | `look::Skin`, `look::stylesheet`, `/skins/{name}` | `server/src/look.rs` |
 | DD-WRT import | a DD-WRT router's settings made into one plan per job; nothing applied here (A146) | `dropin::import`, `dropin::for_agent`, `/import/dd-wrt` | `server/src/dropin.rs` |
 | install | `wickd install`: the README's dozen commands as one plan, taken with `--apply` (F-55) | `install::plan`, `install::run`, `install::look` | `server/src/install.rs` |
@@ -242,7 +244,7 @@ sends a ping and a name lookup: `read` means "changes nothing", not "sends nothi
 **The routes.** `/` overview: what waits, the journal (the Control view); `/control` every setting and action by area, `/admin` sends there, `/household` the Home view, `/dev` the Developer console (`views.rs`); `/c/{job}` a job (GET draws, POST proposes); `/plans/{plan}`
 and `/plans/{plan}/apply`, `/plans/{plan}/confirm` (the password again, by GET), `/plans/{plan}/approve`, `/plans/{plan}/decline`; `/keep`,
 `/undo`; `/old/{layout}` and `/old/{layout}/{number}` an old product's menu and its pages;
-`/learn` the Learn view (`/guide` sends there) and `/guide/{page}` the manual; `/concepts` every job on one page; `/lifecycle` the
+`/learn` the Learn view (`/guide` sends there) and `/guide/{page}` the manual; `/learn/{chapter}` a chapter of the book, `/learn/glossary` its glossary, `/learn/course` and `/learn/course/{lesson}` the course, `/learn/about/{concept}` on to the section that teaches a job (`book.rs`); `/concepts` every job on one page; `/lifecycle` the
 stages; `/state` and `/state/{table}` the state view; `/graphs`; `/live`, its numbers `/api/live` its script `/live.js` and its stylesheet `/dash.css`; `/backups` and `/backups/{name}`; `/import/dd-wrt` the DD-WRT import;
 `/tunnel/new-end` a new tunnel end; `/admin/password`, `/admin/token`, `/admin/revoke`,
 `/admin/sign-out-everywhere`, `/admin/auto-check`; `/api/jobs`, `/api/jobs/{id}` and

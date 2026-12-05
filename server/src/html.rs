@@ -49,6 +49,8 @@ pub mod icons;
 mod markdown;
 mod rows;
 mod stylesheet;
+#[cfg(feature = "learn")]
+mod svg;
 
 #[cfg(test)]
 use frame::shape_class;

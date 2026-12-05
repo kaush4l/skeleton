@@ -159,12 +159,12 @@ pub fn learn_more(to: &str) -> wick_core::Node<wick_core::Action> {
 pub fn learn_nav() -> wick_core::Node<wick_core::Action> {
     let links = [
         ("Learn", "/learn"),
-        ("Best setup", "/learn#section-best-setup"),
-        ("Glossary", "/guide/glossary"),
+        ("The book", "/learn#section-book"),
+        ("Glossary", "/learn/glossary"),
         ("Concepts", "/concepts"),
         ("How a change happens", "/lifecycle"),
         ("The state", "/guide/the-state"),
-        ("Course", "/guide/course"),
+        ("Course", "/learn/course"),
         ("Moving from DD-WRT", "/guide/moving-from-dd-wrt"),
     ];
     let text = links.iter().map(|(label, to)| format!("[{label}]({to})")).collect::<Vec<_>>().join(" · ");

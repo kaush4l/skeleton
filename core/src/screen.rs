@@ -114,12 +114,19 @@ pub fn job_screen(
     }
     reference.push(what_was_read(answers));
     if !about.guide.is_empty() {
-        // The chapter itself is in the Learn view (`/guide/<job>`); the
-        // page keeps one link to it.
+        // The Learn view teaches the job in the book (`/learn/about/<job>`
+        // goes on to its section) and keeps every option in its chapter
+        // (`/guide/<job>`); the page links to both.
         reference.push(Node::card(vec![
             Node::anchor(GUIDE_ANCHOR),
             Node::heading("Learn"),
-            Node::Markdown { text: format!("[Learn more: the {} chapter](/guide/{})\n", about.title, about.id) },
+            Node::Markdown {
+                text: format!(
+                    "[Learn about this: its lesson in the book](/learn/about/{id}) · [Every option: the {} chapter](/guide/{id})\n",
+                    about.title,
+                    id = about.id
+                ),
+            },
         ]));
     }
     cards.extend(reference.into_iter().map(folded));

@@ -79,7 +79,9 @@ pub const LEARN: crate::addons::AddOn = crate::addons::AddOn {
         config
             .route("/learn", web::get().to(learn))
             .route("/guide", web::get().to(|| async { moved("/learn") }))
+            .route("/guide/course", web::get().to(|| async { moved("/learn/course") }))
             .route("/guide/{page}", web::get().to(crate::pages::guide_page));
+        crate::book::routes(config);
         crate::concepts::routes(config);
         crate::places::routes(config);
     },
@@ -285,6 +287,7 @@ pub async fn learn(req: HttpRequest, wick: web::Data<Wick>) -> HttpResponse {
 
 /// The sections of the Learn page, in order: the anchor and the heading.
 pub const LEARN_SECTIONS: &[(&str, &str)] = &[
+    ("book", "The book: home networks, and how this router does it"),
     ("start", "Where to read"),
     ("best-setup", "Best setup"),
     ("dashboard", "The Dashboard"),
@@ -320,6 +323,7 @@ fn learn_screen(pages: &[wick_core::About], index: String, not_here: &[(String, 
     let best = pages.iter().find_map(|a| chapter_section(a.guide, "Best setup")).unwrap_or("Not in this build.");
     let text = |t: &str| vec![Node::Markdown { text: t.to_string() }];
     let bodies: Vec<Vec<Node<Action>>> = vec![
+        text(&crate::book::contents()),
         text(&index),
         text(best),
         text(ABOUT_DASHBOARD),

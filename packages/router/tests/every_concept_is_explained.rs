@@ -23,6 +23,12 @@
 //! - `every_chapter_says_what_its_job_measures`: every chapter has a
 //!   `## What this job measures` section (the job's metrics, or a plain
 //!   sentence that it measures nothing yet).
+//! - `every_concept_is_taught_in_the_book`: every built job is taught in
+//!   exactly one section of the book (`docs/learn/book/`, served at
+//!   `/learn`): the section opens with `::: concept <job id>` (the server
+//!   draws the job's live numbers there, with a link to its panel), and
+//!   holds a `::: try` step and a `::: quiz` of 2 or 3 questions. The
+//!   book's glossary lists networking terms before the router's own words.
 //! - `every_function_the_engineering_manual_names_is_in_the_code`: each
 //!   `Type::function` or `module::function` written in `docs/engineering/`
 //!   is a real `fn` (or field) of that type or module, so the end-to-end walk through
@@ -656,6 +662,63 @@ fn gaps_of(concept: &Concept) -> Vec<String> {
         }
     }
     gaps
+}
+
+/// The book's chapters (`docs/learn/book/NN-*.md`), each as (file, text).
+fn book_chapters() -> Vec<(String, String)> {
+    let folder = Path::new(ROOT).join("docs/learn/book");
+    let mut found: Vec<(String, String)> = std::fs::read_dir(folder)
+        .map(|entries| entries.filter_map(Result::ok).map(|e| e.file_name().to_string_lossy().into_owned()).collect())
+        .unwrap_or_else(|_| Vec::new())
+        .into_iter()
+        .filter(|name: &String| name.ends_with(".md") && name.starts_with(|c: char| c.is_ascii_digit()))
+        .map(|name| {
+            let text = read(&format!("docs/learn/book/{name}"));
+            (name, text)
+        })
+        .collect();
+    found.sort();
+    found
+}
+
+/// The section (from its `## ` heading to the next) whose first line is
+/// `::: concept <id>`, in every chapter that has one.
+fn book_sections<'a>(chapters: &'a [(String, String)], id: &str) -> Vec<(&'a str, &'a str)> {
+    let marker = format!("::: concept {id}");
+    chapters
+        .iter()
+        .flat_map(|(file, text)| text.split("\n## ").map(move |section| (file.as_str(), section)))
+        .filter(|(_, section)| section.lines().skip(1).find(|l| !l.trim().is_empty()).map(str::trim) == Some(marker.as_str()))
+        .collect()
+}
+
+#[test]
+fn every_concept_is_taught_in_the_book() {
+    let chapters = book_chapters();
+    assert!(chapters.len() >= 7, "the book has its chapters");
+    let mut gaps = Vec::new();
+    for concept in registry::built() {
+        let id = concept.about().id;
+        let sections = book_sections(&chapters, id);
+        let [(file, section)] = sections.as_slice() else {
+            gaps.push(format!("{id}: taught in {} sections of the book, not one", sections.len()));
+            continue;
+        };
+        if !section.contains("\n::: try\n") {
+            gaps.push(format!("{id} ({file}): no `::: try` step"));
+        }
+        let quiz = section.split("\n::: quiz\n").nth(1).and_then(|q| q.split("\n:::").next()).unwrap_or("");
+        let questions = quiz.lines().filter(|l| l.starts_with("? ")).count();
+        if !(2..=3).contains(&questions) {
+            gaps.push(format!("{id} ({file}): {questions} quiz questions, not 2 or 3"));
+        }
+    }
+    let glossary = read("docs/learn/book/glossary.md");
+    let terms = glossary.find("## Networking terms").unwrap_or(usize::MAX);
+    if terms > glossary.find("## Words this router uses").unwrap_or(0) {
+        gaps.push("the glossary must list networking terms before the router's own words".into());
+    }
+    assert!(gaps.is_empty(), "The book does not teach every concept:\n{}", gaps.join("\n"));
 }
 
 #[test]
