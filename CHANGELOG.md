@@ -9,6 +9,26 @@ once releases begin. Each line names the decision (`A<n>`, in
 
 ## [Unreleased]
 
+### Release checks and the certificate's clock (2026-12-05)
+
+#### Fixed
+
+- **SEC-5**: the release check opens the file once, refuses a symbolic link, a pipe or a device
+  (no waiting), reads through that one handle, and returns its BLAKE2b-512 digest so the
+  installer installs exactly what was verified.
+- **SEC-6**: `wickd verify-release` no longer has `--key`, and `--installed` and `--target` are
+  required. The owner's check against a key file is the separate `wickd owner-check-release`, which
+  prints "NOT A TRUST DECISION" and exits 3 even on a good signature.
+- **SEC-7**: the key file is read through one open handle (owner and mode from the handle), base64
+  with stray trailing bits is refused, the key file may list up to four keys (rotation; removing a
+  line revokes), and releases below a version floor (`MIN_VERSION`) are refused even with
+  `--allow-older`. `docs/release-signing.md` says the revocation story, and no longer says
+  `wickd self-update` exists (it does not).
+- **RUN-2**: on a board with no clock, the self-signed certificate was made valid from 1970 and
+  kept for ever. It now never starts before the build date, and is made again (new fingerprint,
+  said at start) when it has expired, starts before the build date, or starts a day ahead of a sane
+  clock.
+
 Version 0.1.0, not yet released or tagged. It has run on the real board in observe mode
 only (read-only), and apply mode is not yet tried there.
 
