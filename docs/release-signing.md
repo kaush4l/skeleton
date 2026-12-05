@@ -185,6 +185,16 @@ then the only callers are the `verify-release` command and the tests.
 Not built here: the fetch, the staging folder, `wickd.previous`, the swap and
 the keep window.
 
+## OpenWrt 25.12 (apk)
+
+An apk has its own signature, checked by apk against `/etc/apk/keys`; OpenWrt 25.12 ships the
+OpenWrt project's keys, which sign OpenWrt's own feeds, not wick. A wick `.apk` is unsigned until
+the owner makes an apk key (`apk adbsign`), and is installed with `apk add --allow-untrusted`.
+That is apk's check and says nothing to wickd. The minisign signature above is separate: it
+covers the file wick releases, is checked by `wickd verify-release` with the key built into
+wickd, and is not an apk key. Both can be on one release. How the packages are made and
+installed: [install.md](install.md), "apk".
+
 ## What this does not do
 
 - It does not stop a stolen private key (revocation needs a new wickd by hand).

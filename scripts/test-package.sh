@@ -6,13 +6,20 @@
 #
 #   sh scripts/test-package.sh [PACKAGE_FOLDER]
 #
-# It builds a pair of packages from a made-up wickd (twice, to see the bytes are the
+# It builds the packages from a made-up wickd (twice, to see the bytes are the
 # same), then checks them. With PACKAGE_FOLDER (the gate gives the folder holding the
 # real packages) it checks those too: contents, modes, syntax, and the dry runs.
 # The checks: the packages unpack and hold the right files with the right modes and
 # owner 0; every script passes `sh -n` and, when installed, shellcheck; install,
 # upgrade and uninstall put files where they belong and take them away again, keep the
 # owner's settings and state, and call the init system in the right order.
+#
+# The OpenWrt 25.12 apk is checked as built by package.sh: the staged tree (files, scripts,
+# metadata, the build-apk.sh recipe), the recipe run against a stub `apk` that records the
+# `apk mkpkg` call, and the apk scripts' dry runs. The .apk file itself exists only when
+# apk-tools was on PATH when the package was made; if it is there and apk-tools is too, it is
+# opened with `apk adbdump`. If it is not there the run says NOT CHECKED, and nothing here
+# claims apk accepts the package: that is the owner's first run (docs/install.md).
 set -eu
 
 here=$(cd "$(dirname "$0")/.." && pwd)
@@ -127,12 +134,16 @@ mkdir -p "$tmp/fake"
 printf 'made-up wickd, first version' > "$fake"
 chmod 0755 "$fake"
 echo "== building from a made-up wickd"
-sh "$here/scripts/package.sh" --binary "$fake" --arch mipsel_24kc --out "$tmp/build1" > /dev/null
-sh "$here/scripts/package.sh" --binary "$fake" --arch mipsel_24kc --out "$tmp/build2" > /dev/null
+sh "$here/scripts/package.sh" --binary "$fake" --out "$tmp/build1" > /dev/null
+sh "$here/scripts/package.sh" --binary "$fake" --out "$tmp/build2" > /dev/null
 if cmp -s "$tmp/build1/SHA256SUMS" "$tmp/build2/SHA256SUMS"; then ok "two builds give the same bytes"; else fail "two builds differ"; fi
 printf 'made-up wickd, second version' > "$fake"
-sh "$here/scripts/package.sh" --binary "$fake" --arch mipsel_24kc --out "$tmp/build3" > /dev/null
+sh "$here/scripts/package.sh" --binary "$fake" --out "$tmp/build3" > /dev/null
 if cmp -s "$tmp/build1/SHA256SUMS" "$tmp/build3/SHA256SUMS"; then fail "a changed binary gave the same package"; else ok "a changed binary gives another package"; fi
+
+if ls "$tmp"/build1/*aarch64_cortex-a53* > /dev/null 2>&1; then ok "the default architecture is aarch64_cortex-a53"; else fail "the default architecture is not aarch64_cortex-a53"; fi
+if sh "$here/scripts/package.sh" --binary "$fake" --version 1.0+x --kind apk --out "$tmp/build4" > /dev/null 2>&1; then fail "an apk with a version apk cannot read should be refused"; else ok "a version apk cannot read is refused for the apk"; fi
+if sh "$here/scripts/package.sh" --binary "$fake" --version 1.0+x --kind ipk --out "$tmp/build4" > /dev/null 2>&1; then ok "the same version is fine for the ipk"; else fail "the ipk refused a version it accepts"; fi
 
 # --- The OpenWrt package.
 # check_ipk FILE LABEL: contents, modes, scripts. The unpacked parts stay in
@@ -274,6 +285,180 @@ dry_run_ipk() {
 	unset WICK_ROOT
 }
 
+# --- The OpenWrt 25.12 apk (staged).
+# check_apk FILE LABEL: the staged tree. Sets APKSTAGE to the unpacked folder.
+check_apk() {
+	f="$1"
+	d="$tmp/unpack-$2"
+	wipe "$d"
+	mkdir -p "$d"
+	tar xzf "$f" -C "$d" || { fail "$2: the apk stage does not unpack"; return; }
+	b=$(ls "$d")
+	if [ "$(echo "$b" | wc -l | tr -d ' ')" = 1 ]; then ok "$2: one folder at the top"; else fail "$2: more than one entry at the top"; fi
+	b="$d/$b"
+	for k in INFO build-apk.sh scripts/post-install scripts/post-upgrade scripts/pre-deinstall scripts/post-deinstall; do
+		expect_file "$b/$k" "$2: the stage holds $k"
+	done
+	expect_text "$b/INFO" '^name:wick-router$' "$2: INFO names the package"
+	expect_text "$b/INFO" '^version:[0-9][0-9.]*-r[0-9][0-9]*$' "$2: INFO has an apk version (number-rN)"
+	expect_text "$b/INFO" '^arch:[A-Za-z0-9_.-]*$' "$2: INFO names the architecture"
+	expect_text "$b/INFO" '^description:' "$2: INFO has a description"
+	expect_text "$b/INFO" '^license:' "$2: INFO has a license"
+	for s in post-install post-upgrade pre-deinstall post-deinstall; do
+		expect_mode "$b/scripts/$s" 755 "$2: $s is 0755"
+		lint_script "$b/scripts/$s"
+	done
+	expect_mode "$b/build-apk.sh" 755 "$2: build-apk.sh is 0755"
+	lint_script "$b/build-apk.sh"
+	if cmp -s "$b/scripts/post-install" "$b/scripts/post-upgrade"; then ok "$2: post-upgrade does what post-install does"; else fail "$2: post-upgrade differs from post-install"; fi
+	expect_mode "$b/files/usr/local/bin/wickd" 755 "$2: wickd is 0755"
+	expect_mode "$b/files/etc/hotplug.d/iface/90-wick-apply-kept-network" 644 "$2: the hotplug hook is 0644 (it is sourced)"
+	if cmp -s "$b/files/etc/hotplug.d/iface/90-wick-apply-kept-network" "$here/init/openwrt/hotplug-iface-wick-apply-kept-network"; then ok "$2: the hotplug hook is the one in init/openwrt"; else fail "$2: the hotplug hook differs from init/openwrt"; fi
+	for s in wick-helper wick-apply-kept wick-apply-kept-network wickd; do
+		expect_mode "$b/files/etc/init.d/$s" 755 "$2: init script $s is 0755"
+		if cmp -s "$b/files/etc/init.d/$s" "$here/init/openwrt/$s"; then ok "$2: $s is the one in init/openwrt"; else fail "$2: $s differs from init/openwrt"; fi
+	done
+	expect_text "$b/files/lib/apk/packages/wick-router.conffiles" '^/etc/wick/wickd.json$' "$2: conffiles keeps the owner's settings"
+	# The .list names every file the package lays down (not itself, not the conffiles), sorted.
+	(cd "$b/files" && find . \( -type f -o -type l \) -print | sed 's|^\.||' | LC_ALL=C sort | grep -v '^/lib/apk/packages/wick-router\.') > "$d/real-list"
+	grep -v '^/lib/apk/packages/wick-router\.' "$b/files/lib/apk/packages/wick-router.list" > "$d/listed"
+	if cmp -s "$d/listed" "$d/real-list"; then ok "$2: the .list names every file"; else fail "$2: the .list differs from the files"; fi
+	expect_text "$b/files/lib/apk/packages/wick-router.list" '^/usr/local/bin/wickd$' "$2: the .list names wickd"
+	bad=$(tar tvzf "$f" | awk '$3 != "0" || $4 != "0"' | wc -l | tr -d ' ')
+	if [ "$bad" = 0 ]; then ok "$2: all owner 0:0"; else fail "$2: $bad entries not owned by 0:0"; fi
+	tar tzf "$f" | sed 's|/$||' > "$d/names"
+	if LC_ALL=C sort "$d/names" | cmp -s - "$d/names"; then ok "$2: entries are in sorted order"; else fail "$2: entries are not sorted"; fi
+	APKSTAGE="$b"
+}
+
+# check_apk_recipe LABEL: run build-apk.sh with a stub `apk` first on PATH that writes its
+# arguments down, and read the `apk mkpkg` call back: every --info line, the four scripts
+# under the right types, the files folder and the output.
+check_apk_recipe() {
+	b="$APKSTAGE"
+	rd="$tmp/recipe-$1"
+	wipe "$rd"
+	mkdir -p "$rd"
+	cat > "$rd/apk" <<STUB
+#!/bin/sh
+for a in "\$@"; do printf '%s\\n' "\$a"; done > "$rd/args"
+STUB
+	chmod +x "$rd/apk"
+	if APK="$rd/apk" sh "$b/build-apk.sh" "$rd/out.apk"; then ok "$1: build-apk.sh runs"; else fail "$1: build-apk.sh failed"; return; fi
+	[ -f "$rd/args" ] || { fail "$1: build-apk.sh never called apk"; return; }
+	if [ "$(sed -n 1p "$rd/args")" = mkpkg ]; then ok "$1: the call is apk mkpkg"; else fail "$1: the call is not apk mkpkg"; fi
+	# Each INFO line is one --info argument, in order.
+	grep -A1 '^--info$' "$rd/args" | grep -v '^--info$' | grep -v '^--$' > "$rd/infos" || true
+	if cmp -s "$rd/infos" "$b/INFO"; then ok "$1: every INFO line is an --info argument"; else fail "$1: the --info arguments differ from INFO"; fi
+	for t in post-install post-upgrade pre-deinstall post-deinstall; do
+		expect_text "$rd/args" "^$t:.*/scripts/$t$" "$1: the $t script is given with its type"
+	done
+	expect_text "$rd/args" '/files$' "$1: --files names the file tree"
+	expect_text "$rd/args" "^$rd/out.apk$" "$1: --output is the file asked for"
+	if sh "$b/build-apk.sh" > /dev/null 2>&1; then fail "$1: build-apk.sh with no output name should refuse"; else ok "$1: build-apk.sh with no output name is refused"; fi
+	if APK=/nonexistent/apk sh "$b/build-apk.sh" "$rd/x.apk" > /dev/null 2>&1; then fail "$1: build-apk.sh with no apk-tools should fail"; else ok "$1: build-apk.sh says so when apk-tools is missing"; fi
+}
+
+# dry_run_apk LABEL: what apk does with the package, in a folder: the files, post-install,
+# post-upgrade (NEW version, OLD version as arguments), pre-deinstall and post-deinstall
+# (the old version as argument), as apk-package(5) lists them.
+dry_run_apk() {
+	b="$APKSTAGE"
+	root="$tmp/root-apk-$1"
+	wipe "$root"
+	mkdir -p "$root/etc"
+	printf 'root:x:0:0:root:/root:/bin/ash\nnobody:x:65534:65534:nobody:/var:/bin/false\n' > "$root/etc/passwd"
+	printf 'root:x:0:\nnogroup:x:65534:\n' > "$root/etc/group"
+	cp "$root/etc/passwd" "$tmp/passwd-before"
+	export WICK_ROOT="$root"
+	export WICK_SVC_CMD="$stubs/svc"
+
+	reset_calls
+	(cd "$b/files" && tar cf - .) | tar xf - -C "$root"
+	sh "$b/scripts/post-install" 0.1.0-r1 > /dev/null
+	expect_file "$root/usr/local/bin/wickd" "$1 install: wickd is laid down"
+	expect_text "$root/etc/passwd" '^wick:x:1100:1100:' "$1 install: the user wick was added"
+	expect_text "$root/etc/group" '^wick:x:1100:' "$1 install: the group wick was added"
+	expect_mode "$root/etc/wick" 700 "$1 install: the settings folder is 0700"
+	expect_mode "$root/var/lib/wick" 700 "$1 install: the state folder is 0700"
+	expect_text "$tmp/calls" '^chown wick:wick .*/etc/wick' "$1 install: the settings folder is given to wick"
+	calls_are "$1 install" "wick-helper enable|wick-apply-kept enable|wick-apply-kept-network enable|wickd enable|wick-helper restart|wickd restart|"
+	no_forbidden "$1 install"
+
+	echo '{"mode":"observe"}' > "$root/etc/wick/wickd.json"
+	echo 'journal line' > "$root/var/lib/wick/journal"
+	echo 'the old binary' > "$root/usr/local/bin/wickd"
+	reset_calls
+	# apk upgrade: the new files over the old, then the new package's post-upgrade.
+	(cd "$b/files" && tar cf - .) | tar xf - -C "$root"
+	sh "$b/scripts/post-upgrade" 0.2.0-r1 0.1.0-r1 > /dev/null
+	if [ "$(cat "$root/usr/local/bin/wickd")" != "the old binary" ]; then ok "$1 upgrade: wickd was replaced"; else fail "$1 upgrade: wickd is still the old one"; fi
+	expect_text "$root/etc/wick/wickd.json" 'observe' "$1 upgrade: the owner's settings are kept"
+	expect_text "$root/var/lib/wick/journal" 'journal line' "$1 upgrade: the state is kept"
+	n=$(grep -c '^wick:' "$root/etc/passwd")
+	if [ "$n" = 1 ]; then ok "$1 upgrade: the user was not added twice"; else fail "$1 upgrade: $n wick lines in passwd"; fi
+	calls_are "$1 upgrade" "wick-helper enable|wick-apply-kept enable|wick-apply-kept-network enable|wickd enable|wick-helper restart|wickd restart|"
+	no_forbidden "$1 upgrade"
+
+	# An old package's pre-deinstall that is run on an upgrade anyway (PKG_UPGRADE=1, as OpenWrt's
+	# own scripts mark it) stops nothing.
+	reset_calls
+	PKG_UPGRADE=1 sh "$b/scripts/pre-deinstall" 0.1.0-r1 > /dev/null
+	PKG_UPGRADE=1 sh "$b/scripts/post-deinstall" 0.1.0-r1 > /dev/null
+	calls_are "$1 upgrade marker" ""
+	expect_file "$root/usr/local/bin/wickd" "$1 upgrade marker: nothing was removed"
+
+	# Remove: pre-deinstall, the files the .list names go, post-deinstall.
+	reset_calls
+	sh "$b/scripts/pre-deinstall" 0.2.0-r1 > /dev/null
+	calls_are "$1 remove" "wickd stop|wick-helper stop|wick-helper disable|wick-apply-kept disable|wick-apply-kept-network disable|wickd disable|"
+	grep -v '^/lib/apk/packages/' "$b/files/lib/apk/packages/wick-router.list" | while IFS= read -r p; do
+		rm -f "${root:?}/${p:?}"
+	done
+	sh "$b/scripts/post-deinstall" 0.2.0-r1 > /dev/null
+	expect_gone "$root/usr/local/bin/wickd" "$1 remove: wickd is gone"
+	expect_gone "$root/etc/init.d/wickd" "$1 remove: the init scripts are gone"
+	expect_text "$root/etc/wick/wickd.json" 'observe' "$1 remove: the owner's settings stay"
+	expect_text "$root/var/lib/wick/journal" 'journal line' "$1 remove: the state stays"
+	expect_text "$root/etc/passwd" '^wick:' "$1 remove: the user stays"
+	no_forbidden "$1 remove"
+
+	WICK_PURGE=1 sh "$b/scripts/post-deinstall" 0.2.0-r1 > /dev/null
+	expect_gone "$root/etc/wick" "$1 purge: the settings are erased"
+	expect_gone "$root/var/lib/wick" "$1 purge: the state is erased"
+	if cmp -s "$root/etc/passwd" "$tmp/passwd-before"; then ok "$1 purge: passwd is as it was"; else fail "$1 purge: passwd differs from before"; fi
+
+	# An image build: IPKG_INSTROOT, no live system: boot links, no service called.
+	wipe "$root"
+	mkdir -p "$root"
+	unset WICK_SVC_CMD
+	reset_calls
+	(cd "$b/files" && tar cf - .) | tar xf - -C "$root"
+	IPKG_INSTROOT="$root" sh "$b/scripts/post-install" > /dev/null
+	expect_file "$root/etc/rc.d/S95wickd" "$1 image build: wickd is linked to start at boot"
+	if ! grep -qv '^chown ' "$tmp/calls"; then ok "$1 image build: no service was called"; else fail "$1 image build: a service was called"; fi
+	unset WICK_ROOT
+}
+
+# The real .apk, when there is one and apk-tools is here to open it.
+check_real_apk() {
+	apks=""
+	for f in "$1"/*.apk; do [ -e "$f" ] && apks="$apks $f"; done
+	if [ -z "$apks" ]; then
+		echo "NOT CHECKED: $2: no .apk in $1 (apk-tools was not on PATH when the package was made: only the staged tree was checked)"
+		return
+	fi
+	if ! command -v apk > /dev/null 2>&1; then
+		echo "NOT CHECKED: $2: an .apk is there but apk-tools is not on PATH to open it"
+		return
+	fi
+	for f in $apks; do
+		if apk adbdump "$f" > "$tmp/adbdump" 2>&1; then ok "$2: apk adbdump reads $(basename "$f")"; else fail "$2: apk adbdump cannot read $f"; continue; fi
+		expect_text "$tmp/adbdump" 'name: wick-router' "$2: the package says it is wick-router"
+		expect_text "$tmp/adbdump" 'post-upgrade' "$2: the package holds a post-upgrade script"
+	done
+}
+
 # --- The DD-WRT bundle.
 # check_ddwrt FILE LABEL: sets BUNDLE to the unpacked folder.
 check_ddwrt() {
@@ -397,10 +582,18 @@ run_set() {
 	label="$2"
 	ipk=""
 	for f in "$folder"/*.ipk; do [ -e "$f" ] && ipk="$f"; done
+	stage=""
+	for f in "$folder"/*apk-stage*.tar.gz; do [ -e "$f" ] && stage="$f"; done
 	dd=""
 	for f in "$folder"/*dd-wrt*.tar.gz; do [ -e "$f" ] && dd="$f"; done
+	[ -n "$stage" ] || { fail "$label: no apk stage in $folder"; return; }
 	[ -n "$ipk" ] || { fail "$label: no .ipk in $folder"; return; }
 	[ -n "$dd" ] || { fail "$label: no DD-WRT bundle in $folder"; return; }
+	echo "== $label: the OpenWrt 25.12 apk ($(basename "$stage"))"
+	check_apk "$stage" "$label-apk"
+	check_apk_recipe "$label-apk"
+	dry_run_apk "$label-apk"
+	check_real_apk "$folder" "$label"
 	echo "== $label: the OpenWrt package ($(basename "$ipk"))"
 	check_ipk "$ipk" "$label-ipk"
 	dry_run_ipk "$label-ipk"

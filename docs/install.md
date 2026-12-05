@@ -11,23 +11,27 @@ depends on something nobody has looked at yet, it says so.
 
 ## What you get
 
-`scripts/package.sh` makes two files from a built `wickd`:
+`scripts/package.sh` makes these from a built `wickd`:
 
 | File | For | What it holds |
 |---|---|---|
-| `wick-router_<version>_<arch>.ipk` | OpenWrt (opkg) | `wickd` in `/usr/local/bin`, the four init scripts in `/etc/init.d`, and scripts that run after the files are laid down and before and after they go |
+| `wick-router-<version>-apk-stage-<arch>.tar.gz` | OpenWrt 25.12 (apk) | **staged, not the package**: the same files and scripts laid out for `apk mkpkg`, the metadata, and `build-apk.sh`, the one call that makes `wick-router-<version>-r1-<arch>.apk` (see "apk" below) |
+| `wick-router_<version>_<arch>.ipk` | OpenWrt up to 24.10 (opkg) | `wickd` in `/usr/local/bin`, the four init scripts in `/etc/init.d`, and scripts that run after the files are laid down and before and after they go |
 | `wick-router-<version>-dd-wrt-<arch>.tar.gz` | DD-WRT | a folder with `install.sh`, `upgrade.sh`, `uninstall.sh`, and the files they copy to `/jffs` |
 
-`<arch>` is OpenWrt's name for the processor: `mipsel_24kc` (MT7621, MT7628) or
-`aarch64_cortex-a53` and the like. The gate (`scripts/check.sh`, step 4c) makes the two for
-`mipsel_24kc` and `aarch64_cortex-a53` into `target/package/<arch>/`, with a `SHA256SUMS`
+`<arch>` is OpenWrt's name for the processor. The default, and the first target, is
+`aarch64_cortex-a53` (the Xiaomi Redmi AX6S, OpenWrt mediatek/mt7622); `mipsel_24kc` (MT7621,
+MT7628) is the second. The gate (`scripts/check.sh`, step 4c) makes all of them for
+`aarch64_cortex-a53` first and then `mipsel_24kc` into `target/package/<arch>/`, with a `SHA256SUMS`
 file beside them. Making them by hand:
 
 ```sh
+sh scripts/package.sh --binary target/aarch64-unknown-linux-musl/release/wickd
 sh scripts/package.sh --binary target/mipsel-unknown-linux-musl/release/wickd --arch mipsel_24kc
 ```
 
-(`--out` picks the folder, default `dist/package`; `--kind ipk` or `--kind dd-wrt` makes one.)
+(`--out` picks the folder, default `dist/package`; `--kind apk`, `ipk` or `dd-wrt` makes one.
+The apk version is the crate's version with `-r1` added: `0.1.0-r1`.)
 The same input gives the same bytes: every file has one fixed time (`SOURCE_DATE_EPOCH`,
 default 2024-01-01), owner 0 by number, and names go in sorted order.
 
@@ -62,9 +66,13 @@ that the file was not damaged on the way, not who made it.
 
 ## OpenWrt
 
-Needs opkg, so OpenWrt up to 24.10. OpenWrt 25.12 moved to apk; see "apk" below.
+### OpenWrt 25.12 and later (apk)
 
-Install:
+See "apk" at the end of this page: apk first, because the Redmi AX6S runs 25.12.
+
+### OpenWrt up to 24.10 (opkg)
+
+Needs opkg. Install:
 
 ```sh
 scp wick-router_0.1.0_mipsel_24kc.ipk root@192.168.1.1:/tmp/
@@ -150,6 +158,11 @@ temporary folder:
 
 - the packages unpack; every file is there with the right mode; every entry is owned by 0:0;
   names are in sorted order; two builds give the same checksums; `SHA256SUMS` matches;
+- the apk stage: the metadata, the `.list` against the real files, the scripts, `build-apk.sh`
+  run against a stub `apk` that writes its arguments down (the `mkpkg` call is read back: every
+  `--info`, the four scripts under the right type, `--files`, `--output`), and the apk scripts'
+  install, upgrade, remove, purge and image-build dry runs. The `.apk` file is opened with
+  `apk adbdump` only where apk-tools is installed; elsewhere the run prints NOT CHECKED;
 - every script passes `sh -n` and, when installed, `shellcheck`;
 - install, upgrade, remove and purge (OpenWrt) and install, upgrade, uninstall and purge
   (DD-WRT) in a temporary folder, with stub programs on `PATH` that record a call to
@@ -159,6 +172,7 @@ temporary folder:
 
 **Untested until the owner runs it on the router:**
 
+- that apk accepts the package (see "apk" above for the list of what is assumed);
 - that opkg accepts the package (the outer tar.gz layout, the control file, a conffile that
   the package does not ship) and which argument its scripts get on an upgrade; the scripts
   take `upgrade` as "do not stop" and anything else as a remove [estimated];
@@ -179,10 +193,71 @@ temporary folder:
 
 ## apk (OpenWrt 25.12)
 
-OpenWrt 25.12 replaced opkg with apk, which does not read `.ipk` files. apk packages (version
-3) are a binary format, built by `apk mkpkg`, that needs apk-tools; a laptop has not got it, and
-the gate adds no new tool. So this is a follow-up: the same file list and scripts packed with
-`apk mkpkg` (its scripts are named `post-install`, `pre-deinstall` and so on, and the same
-`lib.sh` fits), with signing done at the same time as the signature hook above. Until then, on
-25.12 use the DD-WRT-style bundle's idea by hand: copy `wickd` and the `init/openwrt/` scripts
-into place and run `/etc/init.d/<name> enable`.
+OpenWrt 25.12 replaced opkg with apk, which does not read `.ipk` files. apk v3 packages are an
+ADB binary file (typed, sorted blocks with hashes), written only by `apk mkpkg` from apk-tools 3
+(25.12 ships 3.0.5). **The apk itself is not made on a laptop**: with no apk-tools to read a file
+back, a hand-written ADB writer would be a format nobody checked, and the gate adds no tool. What
+`package.sh` does make, and the tests check, is everything `apk mkpkg` takes, in
+`wick-router-<version>-apk-stage-<arch>.tar.gz`:
+
+| In the stage | What it is |
+|---|---|
+| `files/` | the root of the package: `usr/local/bin/wickd`, `etc/init.d/*`, the hotplug hook, plus `lib/apk/packages/wick-router.list` (every file) and `.conffiles` (`/etc/wick/wickd.json`), the two files OpenWrt's own packages carry |
+| `scripts/post-install`, `post-upgrade` | the ipk's `postinst`: user, folders, services on at boot, helper and wickd restarted. apk runs the *new* package's `post-upgrade`, never `post-install`, on an upgrade, so both are the same file |
+| `scripts/pre-deinstall`, `post-deinstall` | the ipk's `prerm` (stop, switch off) and `postrm` (keep settings; `WICK_PURGE=1` erases) |
+| `INFO` | `name`, `version`, `description`, `arch`, `license`, `origin`, `url`, `maintainer`, `build-time`: one `KEY:VALUE` per line, each an `--info` argument |
+| `build-apk.sh` | the call, written after OpenWrt 25.12's `include/package-pack.mk` |
+
+The owner's step, on a Linux machine with apk-tools 3 (the OpenWrt SDK builds it as
+`staging_dir/host/bin/apk`; Alpine 3.22 and later have `apk-tools`; or `APK=/path/to/apk`):
+
+```sh
+tar xzf wick-router-0.1.0-apk-stage-aarch64_cortex-a53.tar.gz
+cd wick-router-0.1.0-apk-stage-aarch64_cortex-a53
+fakeroot sh build-apk.sh ../wick-router-0.1.0-r1-aarch64_cortex-a53.apk
+```
+
+`fakeroot` (or root) makes the files in the package owned by 0:0, as OpenWrt does. The script runs
+
+```sh
+apk mkpkg --info name:wick-router --info version:0.1.0-r1 ... --info arch:aarch64_cortex-a53 \
+  --script post-install:scripts/post-install --script post-upgrade:scripts/post-upgrade \
+  --script pre-deinstall:scripts/pre-deinstall --script post-deinstall:scripts/post-deinstall \
+  --files files --output OUT.apk
+```
+
+When apk-tools is on `PATH` where `package.sh` runs, it runs this itself and writes
+`wick-router-<version>-r1-<arch>.apk` next to the stage (and the tests then open it with
+`apk adbdump`). Otherwise it says so and the apk is not there.
+
+Install on the router (apk v3 on OpenWrt 25.12):
+
+```sh
+scp wick-router-0.1.0-r1-aarch64_cortex-a53.apk root@192.168.1.1:/tmp/
+ssh root@192.168.1.1 apk add --allow-untrusted /tmp/wick-router-0.1.0-r1-aarch64_cortex-a53.apk
+```
+
+`--allow-untrusted` is needed because the file is unsigned: apk checks signatures against the keys
+in `/etc/apk/keys`, and the keys OpenWrt 25.12 ships are the OpenWrt project's, which signs its own
+feeds' index. Upgrade is the same command with the newer file (apk runs `post-upgrade`); remove is
+`apk del wick-router` (`WICK_PURGE=1 apk del wick-router` erases settings, state and the user).
+Behaviour is the same as the opkg package: the same services, the same observe mode, the same
+files kept.
+
+**Two signatures, two jobs.** apk's signature (`apk adbsign --sign-key KEY.pem FILE`, the matching
+public key copied to `/etc/apk/keys/` on the router, then no `--allow-untrusted`) says "this file
+came from whoever holds that key" to apk. wick's own signature
+([release-signing.md](release-signing.md): minisign, checked by `wickd verify-release` against the key
+built into wickd, version never older than installed) says it to wickd, and covers the file the
+owner releases. They do not replace each other: wick's key is not an apk key, and OpenWrt's key does not
+sign wick. Until the owner makes an apk key the package is unsigned for apk and
+`WICK_SIGN_HOOK` is the one place either signature is added (it is called for the stage and for
+the `.apk`).
+
+**Untested until the owner runs it on the router [estimated]:** that `apk mkpkg` accepts this
+`INFO` and the `build-time` field (OpenWrt's own call does not pass it); that apk 3.0.5 passes the
+arguments listed in `apk-package(5)` (`post-upgrade NEW OLD`, `pre-deinstall OLD`) and runs no
+`pre-deinstall` on an upgrade (the scripts also stop on `PKG_UPGRADE=1`, which OpenWrt's own
+scripts set); that `/lib/apk/packages/wick-router.list` and `.conffiles` are used by sysupgrade
+the way OpenWrt's own packages' are; that `IPKG_INSTROOT` is set by OpenWrt's apk wrapper in an
+image build (the scripts' image-build path is tested with it set by hand).

@@ -18,8 +18,11 @@
 #                           compiler, linked by zig through scripts/zig-mipsel-cc.sh): static
 #                           MIPS32 little-endian, under the same budget. Runs when zig is
 #                           installed and says plainly when it is not
-#   4c. the packages        scripts/package.sh makes the OpenWrt .ipk and the DD-WRT bundle
-#                           from the MIPS binary of 4b and the aarch64 binary of 4, and
+#   4c. the packages        scripts/package.sh makes the OpenWrt 25.12 apk (staged: the tree
+#                           and the `apk mkpkg` recipe; the .apk itself only where apk-tools
+#                           is installed), the OpenWrt .ipk and the DD-WRT bundle, first from
+#                           the aarch64 binary of 4 (the Redmi AX6S), then from the MIPS
+#                           binary of 4b, and
 #                           scripts/test-package.sh checks them off the device: contents,
 #                           modes, sh -n, shellcheck (when installed; WICK_REQUIRE_SHELLCHECK=1
 #                           fails when it is not), and a dry run of
@@ -228,8 +231,8 @@ else
     mips_built=1
 fi
 
-say "4c. the packages (OpenWrt .ipk, DD-WRT bundle)"
-# docs/install.md. The aarch64 packages are made from the base binary of step 4 (the
+say "4c. the packages (OpenWrt apk, OpenWrt .ipk, DD-WRT bundle)"
+# docs/install.md. The aarch64 packages come first (the target is the Redmi AX6S) and are made from the base binary of step 4 (the
 # last one built there); the MIPS ones from 4b. The tests build their own made-up pair
 # too, so the dry runs of install, upgrade and uninstall never need a router.
 package_folder="$PWD/target/package"

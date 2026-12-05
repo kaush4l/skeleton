@@ -5,6 +5,8 @@
 # the journal and the backups stay (postrm says how to erase them).
 [ "${IPKG_NO_SCRIPT:-}" = "1" ] && exit 0
 [ "${1:-remove}" = "upgrade" ] && exit 0
+# apk: OpenWrt marks an upgrade with PKG_UPGRADE=1 (its package-pack.mk); apk passes versions, not "upgrade".
+[ "${PKG_UPGRADE:-}" = "1" ] && exit 0
 
 service wickd stop
 service wick-helper stop
