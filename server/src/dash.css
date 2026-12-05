@@ -10,10 +10,16 @@
   --d-ground: radial-gradient(70vmax 55vmax at 0% 0%, light-dark(#f6dfe6, #000000), transparent 70%), radial-gradient(60vmax 50vmax at 100% 100%, light-dark(#ead9e4, #000000), transparent 70%), linear-gradient(160deg, light-dark(#fbf3f1, #000000), light-dark(#f2e4ea, #000000) 60%, light-dark(#ead9e4, #000000));
   --d-ground-color: light-dark(#f4e8ec, #000000);
   --d-panel: light-dark(rgb(255 255 255 / .55), rgb(255 230 240 / .06));
+  /* The tab bar and rail sit over cards that scroll beneath them, so they
+     are mostly solid (at least 80 % opaque, UI-4); the blur stays for the rest. */
+  --d-nav: light-dark(rgb(255 255 255 / .88), rgb(26 14 21 / .9));
   --d-panel-edge: light-dark(rgb(90 30 60 / .12), rgb(255 220 235 / .22));
   --d-ink: light-dark(#2a1220, #fbeef3);
   --d-muted: light-dark(#6a4555, #d6b6c4);
   --d-label: light-dark(#7a4a5e, #e0bccb);
+  /* The level bar's empty track: 3:1 or more against every card it sits on
+     (off, on, warn, fault, in both themes), WCAG 1.4.11. */
+  --d-track: #867680;
   --d-rule: light-dark(rgb(90 30 60 / .16), rgb(255 220 235 / .16));
   --d-off: light-dark(rgb(255 255 255 / .42), rgb(255 230 240 / .10));
   --d-off-tile: light-dark(rgb(90 30 60 / .09), rgb(255 230 240 / .10));
@@ -53,7 +59,7 @@ body:has(.dash)::after { display: none }
 /* The side nav: a glass rail of pills; on a phone, a tab bar at the bottom. */
 .dash-nav {
   position: fixed; inset: auto 10px calc(10px + env(safe-area-inset-bottom)) 10px; z-index: 5;
-  background: var(--d-panel); border: 1px solid var(--d-panel-edge); border-radius: var(--d-radius);
+  background: var(--d-nav); border: 1px solid var(--d-panel-edge); border-radius: var(--d-radius);
   -webkit-backdrop-filter: var(--d-blur); backdrop-filter: var(--d-blur); box-shadow: var(--d-shadow);
   padding: 6px;
 }
@@ -82,6 +88,7 @@ body:has(.dash)::after { display: none }
 main.dash-main { width: 100%; max-width: 72rem; padding: 18px 14px calc(110px + env(safe-area-inset-bottom)); gap: 26px }
 @media (min-width: 48rem) { main.dash-main { padding: 6px 0 40px } }
 .dash-head h1 { color: var(--d-ink) }
+.sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0 }
 .dash-head .live-note { margin: 4px 0 0; color: var(--d-muted); font-size: var(--small) }
 /* While the script updates the page, a dot says it is live. */
 main.live[data-on] .live-note::before { content: ""; display: inline-block; width: .6em; height: .6em; margin-inline-end: .45em; border-radius: 50%; background: var(--d-accent); vertical-align: .05em }
@@ -107,9 +114,10 @@ main.live[data-on] .live-note::before { content: ""; display: inline-block; widt
 /* The card's face is its button: it opens the card in place. */
 .tile-face {
   grid-column: 1 / 3; display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 14px;
-  margin: 0; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: start; cursor: pointer;
+  margin: 0; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: start;
   border-radius: var(--d-tile-radius); min-height: 44px;
 }
+button.tile-face { cursor: pointer }
 .tile-title, .tile-line { display: block }
 /* Opened: the card takes the row's whole width, its detail below. */
 .tile[data-open] { grid-column: 1 / -1 }
@@ -142,7 +150,7 @@ main.live[data-on] .live-note::before { content: ""; display: inline-block; widt
 .tile-act .icon { width: 20px; height: 20px }
 /* The level bar under the card: full when on, its share (--lv, tenths)
    where a level means something, hidden when off. */
-.tile-level { position: absolute; inset: auto 16px 8px 76px; height: 4px; border-radius: 999px; background: var(--d-rule); opacity: 0 }
+.tile-level { position: absolute; inset: auto 16px 8px 76px; height: 4px; border-radius: 999px; background: var(--d-track); opacity: 0 }
 .tile-level::after { content: ""; display: block; height: 100%; width: calc(var(--lv, 10) * 10%); border-radius: inherit; background: var(--t-bar) }
 .tile[data-level="0"] { --lv: .4 }
 .tile[data-level="1"] { --lv: 1 }

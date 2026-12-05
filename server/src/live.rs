@@ -651,7 +651,12 @@ const EMPTY_NAMES: [&str; 3] = ["*", "localhost", "unknown"];
 /// end of its hardware address, else "Device at 10.77.0.9". wickd keeps no
 /// other name source (no mDNS listener, no vendor table), so none is asked.
 fn friendly_name(given: Option<String>, mac: Option<&str>, address: Option<&str>) -> String {
-    let given = given.map(|n| n.trim().to_string()).filter(|n| !n.is_empty() && !EMPTY_NAMES.contains(&n.to_ascii_lowercase().as_str()));
+    // The same filter as the Devices page (safe_name): no control, invisible
+    // or direction-changing character reaches the JSON, so the page script,
+    // which writes it by textContent, shows what a person would read (UI-2).
+    let given = given
+        .map(|n| wick_router::net::safe_name(&n).trim().to_string())
+        .filter(|n| !n.is_empty() && !EMPTY_NAMES.contains(&n.to_ascii_lowercase().as_str()));
     if let Some(name) = given {
         return name;
     }
@@ -1059,7 +1064,7 @@ pub fn page(live: &Live, theme: Option<&str>, role: Option<crate::roles::Role>) 
     crate::html::side_nav(role, crate::roles::View::Dashboard, &mut out);
     let _ = write!(
         out,
-        "<main id=\"main\" class=\"live dash-main\" data-every=\"{}\"><header class=\"dash-head\"><h1>Dashboard</h1><p class=\"live-note\" id=\"live-note\" role=\"status\">A snapshot read at <span data-live=\"at\">{}</span>. Reload the page to read again.</p></header>",
+        "<main id=\"main\" class=\"live dash-main\" data-every=\"{}\"><header class=\"dash-head\"><h1>Dashboard</h1><p class=\"live-note\" id=\"live-note\">A snapshot read at <span data-live=\"at\">{}</span>. Reload the page to read again.</p><p class=\"sr-only\" id=\"live-state\" role=\"status\"></p></header>",
         live.every,
         escape(&live.at)
     );
@@ -1075,17 +1080,24 @@ pub fn page(live: &Live, theme: Option<&str>, role: Option<crate::roles::Role>) 
         }
         out.push_str("</div></section>");
     }
+    // "Learn more" is drawn only when the Learn add-on is built in: without
+    // it /learn is a 404 (UI-3).
+    let learn = if crate::roles::View::Learn.built() {
+        format!(" · <a href=\"{}\">Learn more</a>", crate::roles::LEARN_DASHBOARD)
+    } else {
+        String::new()
+    };
     let _ = write!(
         out,
-        "<footer class=\"dash-foot\"><span data-live=\"asks\">{}</span> questions asked · <a href=\"{}\">Learn more</a></footer></main></div></body></html>",
-        live.asks,
-        crate::roles::LEARN_DASHBOARD
+        "<footer class=\"dash-foot\"><span data-live=\"asks\">{}</span> questions asked{learn}</footer></main></div></body></html>",
+        live.asks
     );
     out
 }
 
-/// One card: a button (its icon tile, title and state line) that opens
-/// the card in place, its one link if it has one this role may follow, its
+/// One card: its face (icon tile, title and state line), which the script
+/// turns into a button that opens the card in place (without the script it
+/// is plain text, not a button that does nothing), its one link if it has one this role may follow, its
 /// level bar, and what it shows opened. The server draws the opened part
 /// visible, so the page without the script still shows it; the script
 /// folds every card and opens one at a time.
@@ -1096,7 +1108,7 @@ fn draw_card(card: &Card, live: &Live, role: Option<crate::roles::Role>, out: &m
     let level = card.level.map(|l| l.to_string()).unwrap_or_default();
     let _ = write!(
         out,
-        "<article class=\"tile\" data-tile=\"{name}\" data-lit=\"{lit}\" data-level=\"{level}\" aria-labelledby=\"tile-{name}\"><button type=\"button\" class=\"tile-face\" aria-expanded=\"true\" aria-controls=\"more-{name}\"><span class=\"tile-icon\">{}</span><span class=\"tile-text\"><span class=\"tile-title\" id=\"tile-{name}\">{}</span><span class=\"tile-line\">{}</span></span></button>",
+        "<article class=\"tile\" data-tile=\"{name}\" data-lit=\"{lit}\" data-level=\"{level}\" aria-labelledby=\"tile-{name}\"><div class=\"tile-face\" data-controls=\"more-{name}\"><span class=\"tile-icon\">{}</span><span class=\"tile-text\"><span class=\"tile-title\" id=\"tile-{name}\">{}</span><span class=\"tile-line\">{}</span></span></div>",
         tile.icon().svg(),
         tile.title(),
         escape(&card.line)
@@ -1314,7 +1326,8 @@ mod tests {
         for area in ["internet", "devices", "privacy", "router"] {
             assert!(html.contains(&format!("href=\"/control#section-{area}\"")), "each group links to its control: {area}");
         }
-        assert!(html.contains("Learn more") && !html.contains("One way in"), "explanations live in Learn");
+        assert!(!html.contains("One way in"), "explanations live in Learn");
+        assert_eq!(html.contains("Learn more"), cfg!(feature = "learn"), "the link only where /learn exists");
         assert!(html.contains("aria-label=\"Views\"") && html.contains("aria-current=\"page\""), "the side nav: {html}");
         let developer = page(&live, None, Some(crate::roles::Role::Developer));
         assert!(!developer.contains("href=\"/control#"), "no button to a place this role may not open");
@@ -1417,6 +1430,9 @@ mod tests {
         assert_eq!(friendly_name(None, Some("02:00:00:00:00:0d, private"), None), "Device ·000d");
         assert_eq!(friendly_name(None, None, Some("10.77.0.9")), "Device at 10.77.0.9");
         assert_eq!(friendly_name(None, None, None), "Device");
+        // UI-2: a name of nothing visible is no name; a bidi override is cut out.
+        assert_eq!(friendly_name(Some("\u{200B}\u{200B}".into()), Some("02:00:00:00:00:0d"), None), "Device ·000d");
+        assert_eq!(friendly_name(Some("pi\u{202E}xel".into()), None, None), "pixel");
         for name in [friendly_name(None, None, None), friendly_name(Some("localhost".into()), None, None)] {
             assert!(!name.to_lowercase().contains("unnamed"), "{name}");
         }
@@ -1476,5 +1492,124 @@ mod tests {
         // 2,048 before cards opened in place (2026-12-04); each card's
         // detail lines added about 200 bytes on the recorded board.
         assert!(json.len() < 2_560, "{json}");
+    }
+
+    /// UI-5: a house of 13 devices (a phone each, a laptop, a TV, a few
+    /// plugs) is the usual size, and the update is asked every 2 s, so its
+    /// size is counted honestly: the one-device budget above plus what each
+    /// further row costs. Every field a row can have is set, so this is the
+    /// largest a row gets (a long name and an IPv6-sized address aside).
+    #[test]
+    fn an_update_for_a_house_of_thirteen_devices_stays_within_its_budget() {
+        let board = busy_phone();
+        let jobs = jobs_on(&board);
+        let said = Arc::new(Said::new(1 << 20));
+        let mut live = read(sources(&jobs, &said, Duration::from_secs(10), Duration::ZERO), &board, &mut Memory::default());
+        let one = live.devices.first().cloned().unwrap_or_default();
+        let alone = serde_json::to_string(&live).unwrap_or_default().len();
+        live.devices = (0..13)
+            .map(|n| Row { name: format!("living-room-device-{n:02}"), address: Some(format!("10.77.0.{}", 200 + n)), ..one.clone() })
+            .collect();
+        live.house.count = 13;
+        live.cards = cards(&live);
+        let json = serde_json::to_string(&live).unwrap_or_default();
+        let per_row = (json.len() - alone) / 12;
+        eprintln!(
+            "live, 13 devices: {} bytes of JSON ({per_row} a further row), page {}",
+            json.len(),
+            page(&live, None, Some(crate::roles::Role::Admin)).len()
+        );
+        assert!(per_row < 300, "a row of a device costs {per_row} bytes: {json}");
+        // Measured 5,304 bytes: about 2.2 KB for the house and its cards,
+        // and 257 bytes for each row. Raised from the one-device 2,560 on
+        // purpose; the payload is not trimmed, since every field is shown.
+        assert!(json.len() < 6_000, "{} bytes: {json}", json.len());
+    }
+
+    /// UI-1, UI-5: the page's markup, read without its script: the note that
+    /// is rewritten every 2 s is not a live region (only the quiet one is),
+    /// a card's face is not a button that does nothing, the Dashboard's
+    /// stylesheet comes after wick's own, and the head names the ground's
+    /// colour for a phone's bars.
+    #[test]
+    fn the_page_without_its_script_has_no_dead_buttons_and_one_quiet_live_region() {
+        let board = busy_phone();
+        let jobs = jobs_on(&board);
+        let said = Arc::new(Said::new(1 << 20));
+        let live = read(sources(&jobs, &said, Duration::from_secs(10), Duration::ZERO), &board, &mut Memory::default());
+        let html = page(&live, None, Some(crate::roles::Role::Admin));
+        assert!(!html.contains("aria-expanded") && !html.contains("<button"), "no button the script has not made");
+        assert!(html.contains("class=\"tile-face\" data-controls=\"more-devices\""), "{html}");
+        assert!(html.contains("id=\"live-note\">") && html.contains("id=\"live-state\" role=\"status\""), "the note is not announced");
+        assert_eq!(html.matches("role=\"status\"").count(), 1, "one live region, for changes of state only");
+        let (style, dash) = (html.find("/style.css?v=").unwrap_or(usize::MAX), html.find("/dash.css?v=").unwrap_or(0));
+        assert!(style < dash, "the Dashboard's look after wick's own");
+        assert!(html.contains("name=\"theme-color\" content=\"#000000\" media=\"(prefers-color-scheme: dark)\""), "{html}");
+        let script = SCRIPT;
+        assert!(script.contains("announce('on'") && script.contains("announce('failed'"), "state changes are spoken, once each");
+    }
+
+    /// The colour of a `#rrggbb` as its relative luminance (WCAG 2.2).
+    fn luminance(hex: &str) -> f64 {
+        let part = |at: usize| u8::from_str_radix(&hex[at..at + 2], 16).map(|v| f64::from(v) / 255.0).unwrap_or(0.0);
+        let linear = |v: f64| if v <= 0.039_28 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
+        0.2126 * linear(part(1)) + 0.7152 * linear(part(3)) + 0.0722 * linear(part(5))
+    }
+
+    fn contrast(a: &str, b: &str) -> f64 {
+        let (a, b) = (luminance(a), luminance(b));
+        (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
+
+    /// The first value written after `token:` in the Dashboard's stylesheet.
+    fn token(name: &str) -> String {
+        let css = include_str!("dash.css");
+        let after = css.split(&format!("{name}:")).nth(1).unwrap_or_default();
+        after.split(';').next().unwrap_or_default().trim().to_string()
+    }
+
+    /// UI-4: the tab bar and rail are at least 80 % opaque in both themes
+    /// (it was 6 % in the dark one), and the dimmest text on it reads at
+    /// 4.5:1 over the brightest and darkest cards that scroll under it.
+    #[test]
+    fn the_nav_is_nearly_solid_and_its_text_reads() {
+        let nav = token("--d-nav");
+        let alphas: Vec<f64> =
+            nav.split("rgb(").skip(1).filter_map(|c| c.split('/').nth(1)?.split(')').next()?.trim().parse().ok()).collect();
+        assert_eq!(alphas.len(), 2, "one for each theme: {nav}");
+        assert!(alphas.iter().all(|a| *a >= 0.8), "{nav}");
+        // Over the worst backdrop (the darkest and the lightest card of each
+        // theme) the bar's own colour is mixed with it at that opacity.
+        let mix = |bar: [f64; 3], alpha: f64, back: [f64; 3]| {
+            let c = |i: usize| (bar[i] * alpha + back[i] * (1.0 - alpha)).round() as u8;
+            format!("#{:02x}{:02x}{:02x}", c(0), c(1), c(2))
+        };
+        let (dark_alpha, light_alpha) = (alphas[1], alphas[0]);
+        for back in [[0.0, 0.0, 0.0], [253.0, 240.0, 244.0], [180.0, 35.0, 24.0]] {
+            let bar = mix([26.0, 14.0, 21.0], dark_alpha, back);
+            assert!(contrast("#d6b6c4", &bar) >= 4.5, "dark muted text over {back:?}: {bar}");
+        }
+        for back in [[255.0, 255.0, 255.0], [180.0, 35.0, 24.0], [176.0, 95.0, 0.0]] {
+            let bar = mix([255.0, 255.0, 255.0], light_alpha, back);
+            assert!(contrast("#6a4555", &bar) >= 4.5, "light muted text over {back:?}: {bar}");
+        }
+    }
+
+    /// UI-5: the level bar's empty track is 3:1 against every card it sits
+    /// on, in both themes (WCAG 1.4.11).
+    #[test]
+    fn the_level_bars_track_is_seen_on_every_card() {
+        let track = token("--d-track");
+        for (card, back) in [
+            ("off, dark", "#191718"),
+            ("on, dark", "#fdf0f4"),
+            ("warn, dark", "#ffe7c2"),
+            ("fault, dark", "#ffd9d5"),
+            ("on, light", "#ffffff"),
+            ("warn, light", "#fff3df"),
+            ("fault, light", "#ffe9e7"),
+        ] {
+            assert!(contrast(&track, back) >= 3.0, "{card}: {track} on {back} is {:.2}", contrast(&track, back));
+        }
     }
 }

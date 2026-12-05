@@ -274,9 +274,16 @@ fn bold(text: &str) -> String {
 }
 
 /// Links may go to https, a path here, or a part of this page. Never
-/// `javascript:` or any other scheme.
+/// `javascript:` or any other scheme. A relative link to a Markdown file
+/// (`../boards/raspberry-pi.md`) points into the source tree, which wickd
+/// does not serve, so it is not drawn as a link (UI-5: it was a 404); the
+/// words stay.
 fn safe_link(url: &str) -> bool {
     if url.starts_with("//") || url.contains('\\') {
+        return false;
+    }
+    let file = url.split(['#', '?']).next().unwrap_or_default();
+    if !url.starts_with("https://") && !url.starts_with('/') && file.ends_with(".md") {
         return false;
     }
     url.starts_with("https://") || url.starts_with('#') || url.starts_with('/') || !url.contains(':')
@@ -392,5 +399,9 @@ mod tests {
         assert!(!markdown("[click](javascript:alert(1))").contains("href"));
         assert!(markdown("[RFC](https://www.rfc-editor.org/rfc/rfc2131)").contains("href=\"https://www.rfc-editor.org/rfc/rfc2131\""));
         assert!(!markdown("[x](//evil.example)").contains("href"));
+        // A link into the source tree is a 404 here: its words stay, the link goes.
+        let tree = markdown("[the Pi page](../boards/raspberry-pi.md) and [part](#a) and [RFC](https://example.org/a.md)");
+        assert!(tree.contains("the Pi page") && !tree.contains("raspberry-pi.md"), "{tree}");
+        assert!(tree.contains("href=\"#a\"") && tree.contains("href=\"https://example.org/a.md\""), "{tree}");
     }
 }

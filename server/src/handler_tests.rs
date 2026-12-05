@@ -1297,3 +1297,106 @@ fn a_secret_left_empty_keeps_the_one_it_has_and_shows_no_change() {
         let _ = std::fs::remove_dir_all(folder);
     }
 }
+
+/// UI-5: an address that exists but takes another method answers 405 with
+/// `Allow` (a page for a person, JSON under `/api/`), not a 404 that says
+/// nothing is there; an address that is nowhere stays 404.
+#[test]
+fn a_wrong_method_at_a_real_address_is_405_with_allow() {
+    let (wick, folder) = wick("wrong-method");
+    let (cookie, csrf) = owner(&wick);
+    run(async move {
+        let app = init_service(app(wick, REQUEST_LIMIT)).await;
+        let asked = |request: TestRequest| request.insert_header(("cookie", cookie.clone())).insert_header(("x-csrf", csrf.clone()));
+        for (request, allow) in
+            [(post("/live"), "GET"), (post("/api/live"), "GET"), (get("/keep"), "POST"), (get("/plans/p1/apply"), "POST")]
+        {
+            let request = asked(request).to_request();
+            let (method, uri) = (request.method().clone(), request.uri().to_string());
+            let answer = call_service(&app, request).await;
+            assert_eq!(answer.status(), StatusCode::METHOD_NOT_ALLOWED, "{method} {uri}");
+            assert_eq!(answer.headers().get("allow").and_then(|v| v.to_str().ok()), Some(allow));
+            assert!(answer.headers().get("content-security-policy").is_some(), "hardened");
+        }
+        let nowhere = call_service(&app, asked(get("/no/such/place")).to_request()).await;
+        assert_eq!(nowhere.status(), StatusCode::NOT_FOUND);
+        assert!(nowhere.headers().get("allow").is_none());
+    });
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+/// What `allowed_methods` says must be what the routes are: every
+/// `.route("<path>", web::post()` in the files that register the pages'
+/// posts is a path it names as taking POST, and every `web::get()` one a
+/// path that takes GET.
+#[test]
+fn every_route_is_named_in_allowed_methods() {
+    let files = [
+        include_str!("pages.rs"),
+        include_str!("account.rs"),
+        include_str!("backups.rs"),
+        include_str!("monitor.rs"),
+        include_str!("new_end.rs"),
+        include_str!("live.rs"),
+        include_str!("views.rs"),
+        include_str!("graphs.rs"),
+    ];
+    let mut seen = 0;
+    for source in files {
+        for part in source.split(".route(\"").skip(1) {
+            let Some((path, rest)) = part.split_once('"') else { continue };
+            let (path, takes) = (path.replace("{job}", "x").replace("{plan}", "p1"), rest.trim_start_matches([',', ' ']));
+            let allow = crate::pages::allowed_methods(&path);
+            if takes.starts_with("web::post()") {
+                assert!(allow.contains("POST"), "{path} takes POST but allowed_methods says {allow}");
+                seen += 1;
+            } else if takes.starts_with("web::get()") && !path.starts_with("/test/") {
+                assert!(allow.contains("GET"), "{path} takes GET but allowed_methods says {allow}");
+                seen += 1;
+            }
+        }
+    }
+    assert!(seen > 30, "the scan found only {seen} routes");
+}
+
+/// UI-5: a wrong password is a 401 (and a refusal a log reader or a script
+/// sees as one), logins that pause are a 429 with `Retry-After`; each draws
+/// the form again with the reason, with every hardening header.
+#[test]
+fn a_wrong_password_is_401_and_a_paused_login_is_429_with_retry_after() {
+    let (wick, folder) = wick("login-statuses");
+    run(async move {
+        let app = init_service(app(wick, REQUEST_LIMIT)).await;
+        let mut statuses = Vec::new();
+        for _ in 0..12 {
+            let form = call_service(&app, get("/login").to_request()).await;
+            assert_eq!(form.status(), StatusCode::OK, "the form itself");
+            let cookie = form.headers().get("set-cookie").and_then(|v| v.to_str().ok()).unwrap_or_default();
+            let cookie = cookie.split(';').next().unwrap_or_default().to_string();
+            let page = String::from_utf8_lossy(&read_body(form).await).into_owned();
+            let csrf = page.split("name=\"csrf\" value=\"").nth(1).and_then(|r| r.split('"').next()).unwrap_or_default().to_string();
+            let tried = post("/login")
+                .insert_header(("cookie", cookie.as_str()))
+                .insert_header(("content-type", "application/x-www-form-urlencoded"))
+                .set_payload(format!("csrf={csrf}&password=guess+guess+guess+guess"))
+                .to_request();
+            let answer = call_service(&app, tried).await;
+            assert!(answer.headers().get("content-security-policy").is_some(), "hardened");
+            statuses.push((
+                answer.status(),
+                answer.headers().get("retry-after").and_then(|v| v.to_str().ok()).map(str::to_string),
+                answer.headers().contains_key("www-authenticate"),
+            ));
+            let page = String::from_utf8_lossy(&read_body(answer).await).into_owned();
+            assert!(page.contains("name=\"password\""), "the form is drawn again: {page}");
+        }
+        assert_eq!(statuses[0], (StatusCode::UNAUTHORIZED, None, true), "{statuses:?}");
+        let paused = statuses.iter().find(|s| s.0 == StatusCode::TOO_MANY_REQUESTS).cloned();
+        let paused = paused.unwrap_or_else(|| panic!("no pause after 12 wrong passwords: {statuses:?}"));
+        assert!(
+            paused.1.and_then(|s| s.parse::<u64>().ok()).is_some_and(|s| (1..=3600).contains(&s)),
+            "Retry-After in seconds: {statuses:?}"
+        );
+    });
+    let _ = std::fs::remove_dir_all(folder);
+}

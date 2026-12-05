@@ -53,8 +53,9 @@ pub fn page(title: &str, frame: &Frame, body: &Node<Action>) -> String {
     let skin_attributes =
         skin.map_or_else(|| " class=\"wick\"".to_string(), |s| format!(" class=\"{}\" data-skin=\"{}\"", s.class(), s.name()));
     out.push_str(&format!(
-        "<!doctype html><html lang=\"en\"{skin_attributes} data-layout=\"{}\"{theme}><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1, viewport-fit=cover\"><title>{} · wick-router</title><link rel=\"stylesheet\" href=\"{}\">",
+        "<!doctype html><html lang=\"en\"{skin_attributes} data-layout=\"{}\"{theme}><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1, viewport-fit=cover\">{}<title>{} · wick-router</title><link rel=\"stylesheet\" href=\"{}\">",
         shape_class(frame.layout.frame),
+        if skin.is_some() { String::new() } else { theme_color(Some(frame.theme)) },
         escape(title),
         crate::assets::asset_url("/style.css")
     ));
@@ -140,6 +141,22 @@ pub fn theme_of(req: &actix_web::HttpRequest) -> Option<String> {
     crate::guard::cookie(req.headers(), "wick_theme")
 }
 
+/// The colour a phone paints its bars and overscroll with, the same as
+/// the page's ground: black in the dark theme, the light paper otherwise
+/// (UI-5). Under the system's choice both are given, and the browser takes
+/// the one for its own scheme.
+fn theme_color(theme: Option<&str>) -> String {
+    const DARK: &str = "#000000";
+    const LIGHT: &str = "#eef1f6";
+    match theme {
+        Some("dark") => format!("<meta name=\"theme-color\" content=\"{DARK}\">"),
+        Some("light") => format!("<meta name=\"theme-color\" content=\"{LIGHT}\">"),
+        _ => format!(
+            "<meta name=\"theme-color\" content=\"{LIGHT}\" media=\"(prefers-color-scheme: light)\"><meta name=\"theme-color\" content=\"{DARK}\" media=\"(prefers-color-scheme: dark)\">"
+        ),
+    }
+}
+
 /// The start of a page drawn without the frame (logging in, a backup to
 /// bring back, the live graphs): the same head as a framed page, in the
 /// visitor's theme and wick's own look, then `<body>`. `extra_head` is
@@ -148,12 +165,14 @@ pub fn theme_of(req: &actix_web::HttpRequest) -> Option<String> {
 /// brand and the views its role may see, so it says where it is and has a
 /// way round (UX-46).
 pub fn bare_page_start(title: &str, theme: Option<&str>, extra_head: &str, bar: Option<crate::roles::Role>) -> String {
+    let theme_name = theme;
     let theme = match theme {
         Some(chosen @ ("light" | "dark")) => format!(" data-theme=\"{chosen}\""),
         _ => String::new(),
     };
     let mut out = format!(
-        "<!doctype html><html lang=\"en\" class=\"wick\" data-layout=\"simple\"{theme}><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1, viewport-fit=cover\">{extra_head}<title>{} · wick-router</title><link rel=\"stylesheet\" href=\"{}\"></head><body>",
+        "<!doctype html><html lang=\"en\" class=\"wick\" data-layout=\"simple\"{theme}><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1, viewport-fit=cover\">{}<title>{} · wick-router</title><link rel=\"stylesheet\" href=\"{}\">{extra_head}</head><body>",
+        theme_color(theme_name),
         escape(title),
         crate::assets::asset_url("/style.css")
     );

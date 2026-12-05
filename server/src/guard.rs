@@ -1182,6 +1182,9 @@ fn harden_for(tls: bool, headers: &mut HeaderMap) {
         // the_referrer_policy_lets_our_own_forms_say_where_they_come_from).
         ("referrer-policy", "same-origin"),
         ("x-frame-options", "DENY"),
+        // The router's pages use none of the browser's powers; a page that
+        // somehow ran script could not turn one on (UI-5).
+        ("permissions-policy", "camera=(), microphone=(), geolocation=(), payment=(), usb=(), serial=(), bluetooth=(), interest-cohort=()"),
         ("cache-control", "no-store"),
         ("cross-origin-opener-policy", "same-origin"),
         ("cross-origin-resource-policy", "same-origin"),
@@ -1383,6 +1386,8 @@ mod tests {
         harden_for(false, &mut headers);
         let policy = headers.get("referrer-policy").and_then(|v| v.to_str().ok());
         assert_eq!(policy, Some("same-origin"));
+        let powers = headers.get("permissions-policy").and_then(|v| v.to_str().ok()).unwrap_or_default();
+        assert!(powers.contains("camera=()") && powers.contains("microphone=()") && powers.contains("geolocation=()"), "{powers}");
     }
 
     /// Black-box BB-9 (standard C-02): with no `Origin`, a `Referer` from

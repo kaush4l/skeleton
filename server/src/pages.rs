@@ -71,7 +71,8 @@
 use std::net::IpAddr;
 use std::time::{Duration, SystemTime};
 
-use actix_web::http::{header, StatusCode};
+use actix_web::http::header::{self, HeaderValue};
+use actix_web::http::StatusCode;
 use actix_web::{web, HttpMessage, HttpRequest, HttpResponse};
 use wick_core::screen::{
     approval_banner, changes_card, does_nothing_yet, handover_card, keep_banner, message_screen, overview_screen, under_title,
@@ -444,18 +445,61 @@ pub(crate) async fn message_with(wick: &web::Data<Wick>, req: &HttpRequest, code
 /// An address that names nothing (`main.rs`'s default service), in the
 /// two shapes every error has (BB-L4): JSON for the API and the agents'
 /// door, as `api.rs` and `mcp.rs` answer; a page for a person. 404 either
-/// way.
+/// way, or 405 when the address exists for another method.
 pub(crate) async fn nothing_here(req: HttpRequest, wick: web::Data<Wick>) -> HttpResponse {
     const SAYS: &str = "There is nothing at this address.";
+    const WRONG: &str = "This address does not take that kind of request.";
     let path = req.path();
+    let program = path == "/api" || path.starts_with("/api/");
+    // An address that exists but not for this method (a GET at a form's
+    // POST address, a POST at a page): 405 and the methods it takes, not a
+    // 404 that says nothing is there (UI-5).
+    if path != "/mcp" && req.resource_map().has_resource(path) {
+        let mut answer = if program {
+            HttpResponse::MethodNotAllowed().json(serde_json::json!({ "error": WRONG }))
+        } else {
+            message_with(&wick, &req, StatusCode::METHOD_NOT_ALLOWED, "Not allowed", WRONG).await
+        };
+        answer.headers_mut().insert(header::ALLOW, HeaderValue::from_static(allowed_methods(path)));
+        return answer;
+    }
     if path == "/mcp" {
         return HttpResponse::NotFound()
             .json(serde_json::json!({"jsonrpc": "2.0", "id": null, "error": {"code": -32000, "message": SAYS}}));
     }
-    if path == "/api" || path.starts_with("/api/") {
+    if program {
         return HttpResponse::NotFound().json(serde_json::json!({ "error": SAYS }));
     }
     message_with(&wick, &req, StatusCode::NOT_FOUND, "Not found", SAYS).await
+}
+
+/// The methods the address `path` takes, for the `Allow` header of a 405:
+/// the forms' posts take POST only, a few addresses are a page and its post,
+/// every other is a page (GET). Kept beside the routes' registration;
+/// `every_post_route_is_named_in_allowed_methods` reads their source so the
+/// two cannot drift apart.
+pub(crate) fn allowed_methods(path: &str) -> &'static str {
+    const POST_ONLY: [&str; 9] = [
+        "/keep",
+        "/undo",
+        "/logout",
+        "/prefs",
+        "/admin/password",
+        "/admin/token",
+        "/admin/revoke",
+        "/admin/sign-out-everywhere",
+        "/admin/auto-check",
+    ];
+    const PAGE_AND_POST: [&str; 4] = ["/login", "/backups", "/tunnel/new-end", crate::gate::IMPORT_PATH];
+    let second = path.strip_prefix("/plans/").and_then(|rest| rest.split_once('/')).map(|(_, step)| step);
+    let a_job = path.strip_prefix("/c/").is_some_and(|rest| !rest.is_empty() && !rest.contains('/'));
+    if POST_ONLY.contains(&path) || matches!(second, Some("apply" | "approve" | "decline")) {
+        "POST"
+    } else if PAGE_AND_POST.contains(&path) || a_job {
+        "GET, POST"
+    } else {
+        "GET"
+    }
 }
 
 /// What a form whose security token (CSRF) is missing or wrong is told: it
@@ -1619,10 +1663,14 @@ async fn login_page(req: HttpRequest, wick: web::Data<Wick>) -> HttpResponse {
         return HttpResponse::SeeOther().insert_header((header::LOCATION, next)).finish();
     }
     let note = asked(&req, LOGGED_OUT).map(|_| "You are logged out.");
-    login_form(&wick, theme_of(&req).as_deref(), None, note, &next)
+    login_form(&wick, StatusCode::OK, theme_of(&req).as_deref(), None, note, &next)
 }
 
-fn login_form(wick: &Wick, theme: Option<&str>, problem: Option<&str>, note: Option<&str>, next: &str) -> HttpResponse {
+/// The login page, answered with `status`: 200 for the form itself, 401 for
+/// a wrong password and 429 (with `Retry-After`) while logins pause, so a
+/// script, a monitor or a log reader sees a refusal as one (UI-5). The
+/// form is still drawn again in each case, with the reason in words.
+fn login_form(wick: &Wick, status: StatusCode, theme: Option<&str>, problem: Option<&str>, note: Option<&str>, next: &str) -> HttpResponse {
     let Ok(token) = secrets::token() else { return HttpResponse::InternalServerError().body("wickd could not make a security token.") };
     let mut body = crate::html::bare_page_start("Log in", theme, "", None);
     body.push_str("<div class=\"frame simple login\"><main><section class=\"card\"><span class=\"mark\" aria-hidden=\"true\"></span><h1>wick-router</h1>");
@@ -1642,7 +1690,13 @@ fn login_form(wick: &Wick, theme: Option<&str>, problem: Option<&str>, note: Opt
         body.push_str(&format!("<form method=\"post\" action=\"/login\" class=\"settings\"><input type=\"hidden\" name=\"csrf\" value=\"{token}\"><input type=\"hidden\" name=\"{NEXT}\" value=\"{}\"><div class=\"field\"><label for=\"password\">Password</label><input type=\"password\" id=\"password\" name=\"password\" autocomplete=\"current-password\" required maxlength=\"256\"{tied}></div><button class=\"primary\" type=\"submit\">Log in</button></form>", escape(next)));
     }
     body.push_str("</section></main></div></body></html>");
-    HttpResponse::Ok()
+    let mut answer = HttpResponse::build(status);
+    if status == StatusCode::UNAUTHORIZED {
+        // RFC 9110 asks a 401 to name a scheme. "Form" is not one a browser
+        // knows, so none opens its own password box over the form.
+        answer.insert_header((header::WWW_AUTHENTICATE, "Form realm=\"wick-router login at /login\""));
+    }
+    answer
         .insert_header((header::SET_COOKIE, set_cookie(LOGIN_COOKIE, &token, "/login")))
         .content_type("text/html; charset=utf-8")
         .body(body)
@@ -1654,7 +1708,16 @@ async fn login(req: HttpRequest, wick: web::Data<Wick>, form: Form) -> HttpRespo
     let expected = cookie(req.headers(), LOGIN_COOKIE).unwrap_or_default();
     let next = after_login(&form.iter().rev().find(|(k, _)| k == NEXT).map(|(_, v)| v.clone()).unwrap_or_default());
     let theme = theme_of(&req);
-    let form_again = |problem: &str| login_form(&wick, theme.as_deref(), Some(problem), None, &next);
+    let form_again = |problem: &str| login_form(&wick, StatusCode::OK, theme.as_deref(), Some(problem), None, &next);
+    let refused_again = |status: StatusCode, problem: &str, seconds: u64| {
+        let mut answer = login_form(&wick, status, theme.as_deref(), Some(problem), None, &next);
+        if status == StatusCode::TOO_MANY_REQUESTS {
+            if let Ok(wait) = HeaderValue::from_str(&seconds.max(1).to_string()) {
+                answer.headers_mut().insert(header::RETRY_AFTER, wait);
+            }
+        }
+        answer
+    };
     if expected.is_empty() || !secrets::same(expected.as_bytes(), sent.as_bytes()) {
         return form_again("The login form had expired. Try again.");
     }
@@ -1665,7 +1728,7 @@ async fn login(req: HttpRequest, wick: web::Data<Wick>, form: Form) -> HttpRespo
         Login::Right => {}
         Login::Wrong => {
             crate::wick::wrong_password_off(&wick, source, "").await;
-            return form_again("That password is not right.");
+            return refused_again(StatusCode::UNAUTHORIZED, "That password is not right.", 0);
         }
         Login::Paused { seconds, tell } => {
             if tell {
@@ -1675,7 +1738,11 @@ async fn login(req: HttpRequest, wick: web::Data<Wick>, form: Form) -> HttpRespo
                 )
                 .await;
             }
-            return form_again(&format!("Too many wrong passwords from this address. Try again in {seconds} s."));
+            return refused_again(
+                StatusCode::TOO_MANY_REQUESTS,
+                &format!("Too many wrong passwords from this address. Try again in {seconds} s."),
+                seconds,
+            );
         }
         Login::Busy { seconds, tell } => {
             if tell {
@@ -1685,7 +1752,11 @@ async fn login(req: HttpRequest, wick: web::Data<Wick>, form: Form) -> HttpRespo
                 )
                 .await;
             }
-            return form_again(&format!("Too many login attempts right now, from anywhere. Try again in {seconds} s."));
+            return refused_again(
+                StatusCode::TOO_MANY_REQUESTS,
+                &format!("Too many login attempts right now, from anywhere. Try again in {seconds} s."),
+                seconds,
+            );
         }
     }
     if !spend_login_token(&sent) {

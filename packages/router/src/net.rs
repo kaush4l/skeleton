@@ -263,13 +263,15 @@ pub fn is_an_admin_name(admin_names: &[String], name: &str, domain: &str) -> boo
 /// from its lease, a listen address from a file); anything longer is cut.
 pub const LONGEST_NAME_SHOWN: usize = 63;
 
-/// A name from the network, made safe to show: no control characters, at
-/// most [`LONGEST_NAME_SHOWN`] characters. Escaping for HTML is the
+/// A name from the network, made safe to show: no control characters and
+/// no invisible or direction-changing ones (the ones the page's escaping
+/// would only turn into a mark, BB-L1; a name made of nothing else is
+/// empty, and the caller says it gave none), at most [`LONGEST_NAME_SHOWN`] characters. Escaping for HTML is the
 /// renderer's job. Shared by every job that shows such a name (devices,
 /// admin access, health checks) and the server, so no job imports another
 /// for it (A33, round-3 CD3-02).
 pub fn safe_name(name: &str) -> String {
-    name.chars().filter(|c| !c.is_control()).take(LONGEST_NAME_SHOWN).collect()
+    name.chars().filter(|c| !c.is_control() && !wick_core::field::is_invisible(*c)).take(LONGEST_NAME_SHOWN).collect()
 }
 
 /// The longest Wi-Fi network name, in bytes (IEEE 802.11: an SSID is 0 to
@@ -514,6 +516,15 @@ impl From<DomainName> for String {
 mod tests {
     /// A43: a name alone or under the local domain, in any case, is one of
     /// wickd's own names; another name, or one under another domain, is not.
+    /// UI-2: a name from the network keeps no invisible or direction
+    /// changing character (a name of nothing else is empty).
+    #[test]
+    fn a_name_from_the_network_keeps_nothing_invisible() {
+        assert_eq!(safe_name("pi\u{202E}xel\u{200B}-9\n"), "pixel-9");
+        assert_eq!(safe_name("\u{200B}\u{FEFF}"), "");
+        assert_eq!(safe_name("Café 家"), "Café 家");
+    }
+
     #[test]
     fn an_admin_name_is_known_alone_or_under_the_local_domain() {
         let names = vec!["router.home.arpa".to_string(), "wick".to_string()];
