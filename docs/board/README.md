@@ -1456,6 +1456,33 @@ known-open ones not to file again; and what is new since round 5 that nobody has
 head that has the look's part 2 and the state lane's part 2, and each such ticket has one
 line in [round-6.md](round-6.md) to move up when its lane merges.
 
+### What round 6 found, and what the router target changed
+
+Round 6 ran on the merged head. Scores **before fixes**: networking 7.5, security 8.5,
+documents 8.5, use 8.5, black box 8.5, stability 7.5, code structure 8.5 (the look was not
+scored). The departments filed 29 tickets, numbered again from 1 in each department (**not**
+round 4's tickets of the same names): NET-1 to NET-3, SEC-1 to SEC-8, RUN-1 to RUN-8, UI-1 to
+UI-5, DOC-1 and ARCH-1 to ARCH-4. At `595e1dd`: 26 are fixed and merged (in Testing), SEC-8 and
+ARCH-1 in part, RUN-6 has no record; each with its branch is in [round-6.md](round-6.md),
+"Round 6, second pass". The fixes are the fw, relfix, uifix, pkg, seam and tlsrt lanes.
+
+The same day the owner confirmed the target router, the Xiaomi Redmi AX6S (aarch64, 256 MB,
+OpenWrt 25.12.6). Its board page and OpenWrt comparison filed **AX6S-1 to AX6S-13**, all open
+(the way for OpenWrt first: AX6S-1). They sit in round-6.md beside the 29, not in the columns
+above, because the board's counts (`scripts/board-count.py`) read one id once.
+
+| Round 6 ticket | Where its status is |
+|---|---|
+| NET-1, NET-2 | fixed: fw |
+| NET-3, SEC-1 to SEC-4, RUN-1, RUN-5, RUN-8, ARCH-4 | fixed: pkg (untried on a router) |
+| SEC-5 to SEC-7, RUN-2 | fixed: relfix |
+| UI-1 to UI-5 | fixed: uifix |
+| DOC-1, RUN-3 (words), RUN-7, ARCH-2, ARCH-3 | fixed: seam |
+| ARCH-1 | fixed in part: seam; the probed manager is not threaded through the jobs |
+| RUN-4, SEC-8 | fixed: tlsrt (SEC-8 in part: systemd only) |
+| RUN-6 | no record |
+| AX6S-1 to AX6S-13 | open; AX6S-5, -6, -9 to -12 need the router |
+
 ### What round 5 said, and the short looks after it
 
 Round 5 tested `16ff8a0`, all seven departments on one build: 79 new tickets (7 High, 30
@@ -1523,6 +1550,7 @@ The owner's line is **9.5** in every area. Rounds go on until no cell is under i
 | Round 4 | 6.5 | 8.4 | 7.0 | 6.0 | 6.5 | 6.5 | 5.5 | 7.0 | 6.0 |
 | Round 5 | 7.8 | 7.6 | 7.4 | 8.3 | 7.5 | 7.2 | 7.0 | not scored again (7.0) | 6.5 |
 | The short look after round 5 (`ac55108`) | | 9.3 | 9.0 | | | | | | |
+| Round 6 (before its fixes; the look not scored) | 7.5 | 8.5 | 8.5 | 7.5 | 8.5 | 8.5 | | 8.5 | |
 
 No area is at the line yet. What stands between each department and 9.5, as the planner
 reads its last file and what merged since. "Merged" means in Testing: no department has seen

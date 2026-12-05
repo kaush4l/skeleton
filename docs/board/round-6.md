@@ -4,6 +4,11 @@ Written by the planner at `dev/firmware` `21f0ca8`, brought to `2672dda` (the ow
 list a department: the tickets in Testing to check again, each with where its own steps are;
 the known-open ones not to file again; and what is new since round 5 that nobody has tried.
 
+**Round 6 has been run since this page was written.** Its second half, at the end of this page
+("Round 6, second pass"), files what the departments found: 29 tickets (NET, SEC, RUN, UI, DOC,
+ARCH) with their status at `595e1dd`, and the 13 AX6S tickets for the owner's router, the
+Xiaomi Redmi AX6S. The lists below are the first half: what was to be checked.
+
 **How to use it.** Check a ticket by its own "Checks when fixed", or by the test its builder's
 record names. Say fixed, fixed in part (and file the rest under a new id) or not fixed. A
 ticket in another department's list is still fair game: say what you saw. Do not file a
@@ -443,3 +448,113 @@ firewall rule through `nft -c` (NET-24, NET-27, NET-30), a cable pulled with sha
 (NET-20), `dig HTTPS` for a blocked name (NET-21), the public name's update under the helper's
 sandbox (SEC-9, SEC-11), install, the first-guard flags, a masked unit and uninstall on Linux
 (SEC-12 to SEC-14, SEC-18, K-76, F-87), and memory under musl (RUN-4, RUN-5, RUN-12, MS-7).
+
+---
+
+## Round 6, second pass: what the departments filed against the merged head
+
+Round 6's departments each scored and filed their own numbered tickets. The numbers start again
+at 1 for each department, so **they are not round 4's tickets of the same name** (NET-1 here is
+not the blocklist exemption of `issues/NET.md`). Written `(r6)` where both could be meant. The
+filing texts are not in this repository: each title below is read from the commit that fixed it,
+and the pkg group's ids are matched to its fixes in the order of its commit message, not from the
+filed text. **Scores before fixes:** networking 7.5, security 8.5, documents 8.5, use 8.5, black
+box 8.5, stability 7.5, structure 8.5. Status was confirmed against `dev/firmware` at `595e1dd`
+(code, tests and docs of each merged branch). "Fixed" means merged and in Testing: no department
+has looked again.
+
+**The pkg group** (merged `4b2b6cc`, commits `3f91517` and `fc53ff8`): SEC-1 to SEC-4, RUN-1,
+RUN-5, RUN-8, NET-3 and ARCH-4. Together: the DD-WRT account kept in `/jffs/wick/account`; the
+helper and wickd loops give up loudly and clear their process ids; the DD-WRT stage scripts wait
+up to 180 s for the helper in the background; `/etc/wick` and `/var/lib/wick` 0700 owned by `wick`
+and umask 077; a stale socket removed; wickd waits inside its instance and stops (`STOP=5`) before
+the helper (10); OpenWrt's network stage runs on a default route from a hotplug hook; messages
+point at the package; the tests assert START/STOP order and umask; DD-WRT install and upgrade call
+`verify-release`. All of it is read by `sh -n` and shellcheck and dry-run off the device; none has
+run on a router.
+
+### Networking (3)
+
+| id | What | Status | Branch, and what is left |
+|---|---|---|---|
+| NET-1 | A DHCP reply from a private server outside the uplink's listed networks was dropped by the bogon drop, so a router behind another router got no address | fixed | fw, merged `a7ba9d6` (`cf8b075`); `gatekeeper/nftables.rs`; Testing |
+| NET-2 | The forward chain carried a literal home IPv6 prefix; home IPv6 going out is now checked by route | fixed | fw, merged `a7ba9d6` (`cf8b075`); Testing |
+| NET-3 | OpenWrt's network boot stage could run before a default route existed; it now runs when one exists, from a hotplug interface hook | fixed | pkg, merged `4b2b6cc` (`fc53ff8`); `init/openwrt/`; untried on a router |
+
+### Security (8)
+
+| id | What | Status | Branch, and what is left |
+|---|---|---|---|
+| SEC-1 | Init scripts and packages: the state folders (`/etc/wick`, `/var/lib/wick`) were not private and the programs ran with a loose umask; now 0700 owned by `wick`, umask 077 | fixed | pkg, merged `4b2b6cc` (`fc53ff8`); the pkg group, see the note below |
+| SEC-2 | Init scripts: a socket left by an earlier run made "the socket is there" mean nothing; now removed at start and stop | fixed | pkg, same group |
+| SEC-3 | DD-WRT: the `wick` account was lost when DD-WRT rebuilt `/etc/passwd`; now kept in `/jffs/wick/account` and added back at each start, and a script whose user cannot be made fails with a message | fixed | pkg, same group; untried on a router |
+| SEC-4 | DD-WRT install and upgrade did not check a signature; they call `wickd verify-release` (with `--installed` and `--target`) when one is given | fixed | pkg, same group |
+| SEC-5 | The release check opened the file twice and could follow a link or wait on a pipe; it now opens once, refuses a link, pipe or device, and returns the digest of what it read | fixed | relfix, merged `a46e60d` (`5c58e38`); Testing |
+| SEC-6 | `verify-release` took `--key`, so a key given by the caller could make a trust decision; it has none, and `--installed` and `--target` are required. `owner-check-release` is a separate mode that prints "NOT A TRUST DECISION" and exits 3 | fixed | relfix, same merge |
+| SEC-7 | The key file was read by path, accepted base64 with stray bits and one key; now one handle, canonical base64 only, up to four keys (removing a line revokes) and a version floor `MIN_VERSION` | fixed | relfix, same merge; [release-signing.md](../release-signing.md) says the revocation story |
+| SEC-8 | The root helper's unit had a wide sandbox; it never sets the clock, has a private `/dev`, a system-call filter and no netlink socket, and says which options are left off on purpose | fixed in part | tlsrt, merged `a18a0c2` (`350fae6`); systemd only: the procd and DD-WRT scripts carry no copy of the sandbox ([dropin/dd-wrt.md](../dropin/dd-wrt.md) 6.6) |
+
+### Stability and speed (8)
+
+| id | What | Status | Branch, and what is left |
+|---|---|---|---|
+| RUN-1 | DD-WRT: the helper's and wickd's restart loops spun on a failing program; they now give up loudly after quick failures (5 runs in a row that end within 10 s) and say so | fixed | pkg, same group as SEC-1 to SEC-4; untried on a router |
+| RUN-2 | On a board with no clock the self-signed certificate was valid from 1970 and kept for ever; it never starts before the build date and is made again when expired or wrong | fixed | relfix, merged `a46e60d` (`5c58e38`); Testing |
+| RUN-3 | The memory notes named the wrong files and did not say `/var` is RAM on OpenWrt and DD-WRT (the journal, undo record and backups are router RAM and lost at reboot) | fixed (the words); the real question is OQ-17 | seam, merged `05368d1` (`e50a9b2`); [memory-caps.md](../memory-caps.md) |
+| RUN-4 | TLS needed processor instructions an APU2 or a Pi 4 lacks; wickd now picks graviola or the pure-Rust RustCrypto provider at start | fixed | tlsrt, merged `a18a0c2` (`350fae6`); +350 KB on aarch64 (7,776,784 to 8,127,792); a pre-release crate in every build (OQ-13); not measured on a board |
+| RUN-5 | DD-WRT: the boot stages could miss the helper; they wait up to 180 s for it in the background, one waiter at a time; OpenWrt's first stage waits up to 10 s by design | fixed | pkg, same group; untried on a router |
+| RUN-6 | (no merged branch names it) | open | not found in any merged record; the lead to place it |
+| RUN-7 | The ledger's memory bound was 72 MiB, loose against 45.2 MiB measured; now 48 MiB | fixed | seam, merged `05368d1` (`e50a9b2`) |
+| RUN-8 | OpenWrt: wickd waited for the helper inside `start_service` and stopped after it; it now waits inside its own instance and stops first (`STOP=5` before the helper's 10) | fixed | pkg, same group; untried on a router |
+
+### Use (5)
+
+| id | What | Status | Branch, and what is left |
+|---|---|---|---|
+| UI-1 | The live note was a live region and spoke every update; a quiet one speaks state changes only | fixed | uifix, merged `a8d986e` (`b7822f3`); Testing |
+| UI-2 | A network name of invisible or direction-changing characters showed as blank or reversed; they are cut out and an empty name gets a label | fixed | uifix, same merge |
+| UI-3 | "Learn more" on `/live` led to a 404 when the learn add-on is not built; it shows only when it is | fixed | uifix, same merge |
+| UI-4 | The tab bar and rail let the page show through; at least 80 % opaque in both themes, contrast tested | fixed | uifix, same merge |
+| UI-5 | Small mends: black ground and `theme-color`, plain-text cards without script, a 405 with `Allow`, 401 and 429 for login, `Permissions-Policy`, `live.js` cached and gzipped, level track 3:1, no links into the source tree, 13-device update budget tested | fixed | uifix, same merge |
+
+### Documents (1)
+
+| id | What | Status | Branch, and what is left |
+|---|---|---|---|
+| DOC-1 | The memory notes named the wrong files and said nothing of `/var` being RAM (filed with RUN-3) | fixed | seam, merged `05368d1` (`e50a9b2`) |
+
+### Code structure (4)
+
+| id | What | Status | Branch, and what is left |
+|---|---|---|---|
+| ARCH-1 | Ways called `systemctl` directly; no way learned its init system | fixed in part | seam, merged `05368d1`: the seam checks every service name on every path and 17 call sites use it; they always pick systemd. Left: the probed manager threaded through every job, the procd and DD-WRT `Change` beside each `systemctl` one ([dropin/dd-wrt.md](../dropin/dd-wrt.md) 6.6) |
+| ARCH-2 | The structure gate let a known-exception row stay above the code's real number | fixed | seam, same merge: a known row above the code's number now fails (STALE); eight ceilings lowered |
+| ARCH-3 | A161's text did not say what the gate holds | fixed | seam, same merge |
+| ARCH-4 | Install messages pointed at the systemd-only `wickd install` on OpenWrt and DD-WRT | fixed | pkg, same group; messages point at the package |
+
+### The Redmi AX6S tickets (13)
+
+Filed by the ax6s lane ([comparison/openwrt-ax6s.md](../comparison/openwrt-ax6s.md) section 10),
+for the owner's router ([boards/xiaomi-redmi-ax6s.md](../boards/xiaomi-redmi-ax6s.md)). No merged
+branch touches the Wi-Fi job for them: all 13 are open, and AX6S-5, -6, -9, -10, -11 and -12 need
+the router itself (Wave E).
+
+| id | What | Status | Branch, and what is left |
+|---|---|---|---|
+| AX6S-1 | The Wi-Fi job's hostapd way runs its own hostapd per radio under systemd; OpenWrt runs one `wpad` from `/etc/config/wireless` under procd and netifd. Blocks the way for the Wi-Fi job and the guest network | open | needs an OpenWrt way (`uci wireless` plus `wifi reload`, or `ubus`); the seam's OpenWrt name is `wpad` |
+| AX6S-2 | The job has one radio and one band; the AX6S has two (2.4 GHz HT only, 5 GHz HE) | open | two radios under one job; an unreadable `iw phy` becomes a refusal |
+| AX6S-3 | Width stops at 80 MHz; the parsers already know 160 | open | allow 160 where the radio lists it; keep the radar rules |
+| AX6S-4 | The job writes 802.11v and Enterprise lines the image's `wpad-basic-mbedtls` builds without | open | `wpad-mbedtls` in the recipe; the job refuses what it cannot test |
+| AX6S-5 | The radio's channel list is read before the country applies (OpenWrt 25.12.6 order, mended by `56d466a75d`) | open | `iw reg set` and `iw reg get` per radio first; needs the board |
+| AX6S-6 | No mt76 `iw phy`, survey or radar fixtures | open | record both radios on the board; needs the router |
+| AX6S-7 | wick knows nothing of hardware offload or WED (no flowtable code) | open | an offload section: read, then on/off as a plan; the default is OQ-23 |
+| AX6S-8 | The first guard allows `br-wick`; the AX6S bridge is `br-lan`, so the guard would cut ssh and the pages at every boot | open | name `br-lan` by the board profile; `wick-first-guard` has no OpenWrt script yet |
+| AX6S-9 | No board profile (`xiaomi,redmi-router-ax6s` unknown): no antennas, ports or chips on the page | open | a profile once the unit is read |
+| AX6S-10 | Guest network: the second name needs its own BSSID inside the radio's address mask; mt76 may not set it | open | record the mask on the board; with AX6S-1, `uci` wireless, network and firewall |
+| AX6S-11 | 5 GHz country, power and the `factory` partition's region may differ from wick's list | open | read `iw reg get` and the region word on the board |
+| AX6S-12 | `parse_version` reads `v2.10`; OpenWrt's hostapd is a snapshot (unverified) | open | record the board's line as a fixture |
+| AX6S-13 | `hostapd_cli` is in `hostapd-utils`, not `wpad`; without it reads fall back to `iw` | open | `hostapd-utils` is in the recipe; confirm on the image |
+
+**Totals:** 29 tickets from the departments: 26 fixed (RUN-3 as words only; the real question is
+OQ-17), 2 fixed in part (SEC-8, ARCH-1), 1 with no record (RUN-6). Beside them the 13 AX6S
+tickets, all open. Severities were not kept with the filing.

@@ -8,9 +8,15 @@ The board's older list ([board/README.md](board/README.md), the `OW-` rows) trac
 tickets that wait on a question. This page is where the question itself is asked once.
 Where a question has an `OW-` or `O` number there, it is named after the title.
 
-Last gathered 2026-12-04 (OQ-17 added 2026-12-05), from `SECURITY.md`, [memory-caps.md](memory-caps.md),
-[mips-tls.md](mips-tls.md), [release-signing.md](release-signing.md) and a search of the
+Last gathered 2026-12-04 (OQ-17 to OQ-29 added 2026-12-05), from `SECURITY.md`, [memory-caps.md](memory-caps.md),
+[mips-tls.md](mips-tls.md), [release-signing.md](release-signing.md), the AX6S board page
+([boards/xiaomi-redmi-ax6s.md](boards/xiaomi-redmi-ax6s.md), section 9) and a search of the
 git history.
+
+**The target changed on 2026-12-05.** The router is the Xiaomi Redmi AX6S (aarch64, 256 MB,
+OpenWrt 25.12.6). So the MIPS questions (OQ-13 to OQ-15) and the 64 MB set B (OQ-7 to OQ-12) are
+lower priority: ask them only if a MIPS or 64 MB router is put in service. The questions that
+block the first meeting with the router are OQ-19 to OQ-27.
 
 ## Security policy (SECURITY.md)
 
@@ -116,7 +122,9 @@ were dropped.
 
 ## MIPS and TLS (mips-tls.md)
 
-Background: [mips-tls.md](mips-tls.md).
+Background: [mips-tls.md](mips-tls.md). **Lower priority since 2026-12-05**: the target is aarch64
+(mipsel is secondary), and nothing here blocks it. Note: RUN-4 made the pre-release RustCrypto
+provider part of every build, not only MIPS (see OQ-13).
 
 **OQ-13. Keep a pre-release crypto provider on MIPS, or take C?** Pre-release RustCrypto
 glue (stays pure Rust, A12 holds, 365 KB larger, not production by its own label) against
@@ -179,3 +187,119 @@ the undo record and the backups, each written only on change.
 Recommendation: (c). The journal is the heavy writer and a lost journal is the smaller loss;
 the undo record and backups are small, change rarely, and are what the owner needs after a
 power cut. The paths become one setting the installer writes per board.
+
+## The memory budget on the 256 MB router
+
+**OQ-18. With 256 MB of RAM, is the 20 MB idle figure an aim or a blocker, and which cap set?**
+The Redmi AX6S has 256 MB, so the 20 MB idle budget that drove the 64 MB study no longer has to
+hold. [memory-caps.md](memory-caps.md) puts idle at caps near 14 MiB already and sets out three
+sets of the same keys: today's, **C** (128 or 256 MB: 64 connections, 8 plans, 16 MiB of held
+answers, 4 blocking threads, a 7 MiB password check; worst case 38.0 MiB against a 48 MiB budget)
+and B (64 MB). The ledger test prints 45.2 MiB at today's caps; with plans, connections and reads
+the worst case is about 60 MiB today. On OpenWrt `/var` is RAM, so the journal's up to 4 MiB is
+router RAM too (OQ-17).
+- (a) Idle 20 MB is an aim, reported and not enforced; adopt set C for the AX6S; the budget that
+  gates is the worst case (48 MiB small, or a figure the owner names for 256 MB).
+- (b) Keep 20 MB idle as a hard gate, as before.
+- (c) Set C, and a roomier middle step for 256 MB (held answers 32, connections 128), because
+  OpenWrt and the radios leave plenty of room.
+Recommendation: (a). Set C is already in A208's small column, it is built from keys that exist,
+and 256 MB is four times the room the 20 MB figure was written for. Revisit after the first
+measurement on the board (RSS at start under musl, after every page, after a login).
+
+## The Redmi AX6S (board page, section 9)
+
+Background: [boards/xiaomi-redmi-ax6s.md](boards/xiaomi-redmi-ax6s.md) and
+[comparison/openwrt-ax6s.md](comparison/openwrt-ax6s.md). The board page's own numbers are Q1 to
+Q9; here they are OQ-19 to OQ-27. Nothing was run on the router, and the lane had none.
+
+**OQ-19. May the OpenWrt ImageBuilder for 25.12.6 mediatek/mt7622 be downloaded, and where does
+it run?** (board page Q1.) It needs a Linux machine (it does not run on a Mac); the archive is
+about 100 to 150 MB (unverified, not looked up). Not downloaded.
+- (a) Yes, and run on a Linux machine the owner names.
+- (b) Yes, but only after the first flash worked with OpenWrt's own image.
+- (c) No: install wick by hand on OpenWrt's own image.
+Recommendation: (b). Learn the hardware first, then bake the image. The same Linux machine
+also builds the `.apk` (apk-tools), so it is wanted either way.
+
+**OQ-20. What is on the router now?** (Q2.) Xiaomi's firmware, DD-WRT (which version) or OpenWrt
+(which version)? The owner said it may be DD-WRT; the OpenWrt page for the model never mentions
+it, and until this is answered the DD-WRT bundle is "unconfirmed" and the way in is not chosen.
+Read it: log in to the router's page, or boot with the serial log and send the first screen.
+Recommendation: answer before the first flash.
+
+**OQ-21. The base image: OpenWrt's own, or Dreyk007's build?** (Q3.) Dreyk007's build has
+hardware NAT and 46 Wi-Fi fixes, but a licence shown as "Other", a public default Wi-Fi password
+and its own update mechanism.
+- (a) OpenWrt's image plus wick; Dreyk007's fixes as ideas (and patches one by one, where the
+  licence allows).
+- (b) Dreyk007's build as the base.
+Recommendation: (a).
+
+**OQ-22. Is the serial cable bought, and does the owner accept opening the case?** (Q4.) Recovery
+from a bad flash depends on it.
+- (a) Buy a 3.3 V USB serial adapter first.
+- (b) Go without.
+Recommendation: (a). Do not flash without it.
+
+**OQ-23. Hardware offload and WED: on by default?** (Q5.) OpenWrt 25.12.6's Wi-Fi driver with WED
+on has a known problem on this chip (received 5 GHz frames not put back in order, which can cost
+speed); Dreyk007 patched it (patch 0345, accepted by the kernel list on 2026-11-28); 25.12.6 does
+not carry it.
+- (a) On, and carry the patch in our image.
+- (b) Offload on, WED off until the fix is in OpenWrt.
+- (c) Both off in the first release.
+Recommendation: (b) for the first image, (a) once the fix is in a release.
+
+**OQ-24. The boot-flag values.** (Q6.) The lane brief says set `flag_try_sys1_failed` and
+`flag_try_sys2_failed` to 8; Dreyk007's boot script sets them to 0 at every boot. Which is right
+for the 2022 bootloader?
+- (a) Use 8 and check after every reboot.
+- (b) The owner reads the OpenWrt wiki page for the model (it blocks automated reading) and gives
+  the exact lines.
+Recommendation: (b).
+
+**OQ-25. Does wick replace OpenWrt's firewall (fw4) in a later release?** (Q7.) The first release
+keeps it.
+- (a) Keep fw4 and add wick's table beside it.
+- (b) wick replaces it.
+Recommendation: (a) for now.
+
+**OQ-26. The Wi-Fi job and two radios: what first?** (Q8.) The job has one radio today (AX6S-2).
+- (a) One network name on both bands.
+- (b) Two names.
+- (c) 5 GHz only to begin with.
+Recommendation: (a) once the job can handle two radios; (c) as a stop-gap.
+
+**OQ-27. May wick write the bootloader settings (`u-boot-env`)?** (Q9.) It is the one change that
+can brick the router if it goes wrong (the board page's Risk 1 fix), and "keep" cannot undo it.
+- (a) By hand, with the board page's checklist.
+- (b) A wick plan with a keep step.
+Recommendation: (a).
+
+**OQ-28. What should be learned from the stock Xiaomi firmware before it is replaced?** (Board
+page section 8; not a numbered question there.) Nothing was downloaded. Eight things to read off
+the owner's own router and its backup: the bootloader settings (`boot_fw1`, the six `flag_`
+values, `boot_wait`, `uart_en`, `ssh_en`, `ethaddr`, `ethaddr_wan`); the stock partition table and
+which firmware slot is in use; the `factory` calibration partition's size, hash and region word;
+the stock Wi-Fi settings (country, channels, widths, power, whether 5 GHz runs 160 MHz); how
+stock does hardware NAT and offload and its on/off switch; the LED and button map; the stock
+version, its defaults (LAN `192.168.31.1`) and first-start steps; and how stock takes an update.
+- (a) Read all eight from the backup and the running unit before the first flash (step 5.0).
+- (b) Read only the first three (bootloader settings, partitions, `factory`), the ones the brick
+  risks need.
+Recommendation: (a). It costs one sitting and it is the only time the stock system can be read.
+
+## The gate in CI
+
+**OQ-29. Should CI require the MIPS build and shellcheck?** `.github/workflows/check.yml` sets
+only `WICK_REQUIRE_SUPPLY_CHAIN=1`. `WICK_REQUIRE_MIPS=1` would make a missing zig or `rust-src`
+fail gate step 4b, and `WICK_REQUIRE_SHELLCHECK=1` would make a missing shellcheck fail the init
+script and package tests, instead of both reading "NOT CHECKED". CI is GitHub and is the owner's;
+this lane does not touch it.
+- (a) Set both in the workflow once zig and shellcheck are installed there.
+- (b) Set only `WICK_REQUIRE_SHELLCHECK` (cheap), leave the MIPS build to the owner's machine,
+  since mipsel is secondary now.
+- (c) Leave CI as it is.
+Recommendation: (b). The scripts are the part of this work no one has run, so a skipped lint is
+the likelier gap; the MIPS build is no longer on the router's path.
