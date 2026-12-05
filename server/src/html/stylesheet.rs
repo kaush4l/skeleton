@@ -17,14 +17,28 @@ pub fn stylesheet() -> String {
     format!(
         ":root{{{}{}color-scheme:light}}\n\
 @media (prefers-color-scheme: dark){{:root:not([data-theme=light]){{{}color-scheme:dark}}}}\n\
-:root[data-theme=dark]{{{}color-scheme:dark}}\n{}\n{}",
+:root[data-theme=dark]{{{}color-scheme:dark}}\n{}\n{}{}",
         light.size.css(),
         light.css(),
         dark.css(),
         dark.css(),
         scoped(&minify(BASE), SKINNED),
-        scoped(&minify(STYLE), UNSKINNED)
+        scoped(&minify(STYLE), UNSKINNED),
+        learn_style()
     )
+}
+
+/// The book's diagram colours (`learn.css`), for pages a skin draws and
+/// for wick's own; empty without the Learn add-on, so the base image
+/// carries none of it.
+fn learn_style() -> String {
+    #[cfg(feature = "learn")]
+    {
+        let learn = minify(include_str!("../learn.css"));
+        format!("\n{}\n{}", scoped(&learn, SKINNED), scoped(&learn, UNSKINNED))
+    }
+    #[cfg(not(feature = "learn"))]
+    String::new()
 }
 
 /// The Dashboard's own look (`/dash.css`, on `/live` only), scoped and

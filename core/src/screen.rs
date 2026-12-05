@@ -114,9 +114,9 @@ pub fn job_screen(
     }
     reference.push(what_was_read(answers));
     if !about.guide.is_empty() {
-        // The Learn view teaches the job in the book (`/learn/about/<job>`
-        // goes on to its section) and keeps every option in its chapter
-        // (`/guide/<job>`); the page links to both.
+        // The Learn view teaches the job in the book: `/learn/about/<job>`
+        // goes on to its section, whose box links every option's chapter
+        // (`/guide/<job>`); the page keeps one link.
         reference.push(Node::card(vec![
             Node::anchor(GUIDE_ANCHOR),
             Node::heading("Learn"),
@@ -1287,7 +1287,7 @@ mod tests {
     fn the_page_links_to_its_chapter_in_the_learn_view() {
         let about = About { guide: "# Wi-Fi\n\nA story.", ..ABOUT };
         let shown = text(&job_screen(&about, &[], Node::body("facts"), Vec::new(), &Answers::new(), Vec::new()));
-        assert!(!shown.contains("A story.") && shown.contains(&format!("/guide/{}", about.id)), "{shown}");
+        assert!(!shown.contains("A story.") && shown.contains(&format!("/learn/about/{}", about.id)), "{shown}");
     }
 
     #[test]
