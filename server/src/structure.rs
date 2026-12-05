@@ -14,12 +14,15 @@
 //! macro's body or a `pub use` can hide a use from it; what it counts, it
 //! counts the same way every time. It holds nine numbers to [`LIMITS`].
 //! What is over a limit today is a row of [`KNOWN`], with the ticket that
-//! will remove it. The gate fails in three ways:
+//! will remove it. The gate fails in four ways:
 //!
 //! 1. something new is over a limit;
 //! 2. a known row's number grew;
 //! 3. a known row is no longer over its limit and is still listed. A fix
-//!    deletes its row, so the list can only shrink.
+//!    deletes its row, so the list can only shrink;
+//! 4. a known row's number is above the code's number. A row says the number
+//!    as it is, so the next growth cannot hide in the slack: a fall lowers
+//!    the row in the same change.
 //!
 //! Each failure names the file and line, says the rule in one sentence and
 //! says what to do. `WICK_PRINT_STRUCTURE=1 cargo test -p wickd structure`
@@ -219,24 +222,25 @@ const CIRCLE: &str = "modules in a circle";
 const TWICE: &str = "lines in blocks written twice";
 
 /// Every exception, measured at `dev/b2-structure` (`2150066`, then with
-/// `dev/firmware` at `eb716bf` merged in). A row
+/// `dev/firmware` at `eb716bf` merged in); a row must equal the code's number
+/// (the gate's fourth failure), so each fall lowers it. A row
 /// goes when its ticket is done; a new row needs a ticket and a reason.
 #[rustfmt::skip]
 pub const KNOWN: &[Known] = &[
     // 1. Functions over 100 lines.
     known(FunctionLength, "packages/router/src/jobs/gatekeeper/mod.rs", "fields", 205, "ARCH-15"),
-    known(FunctionLength, "packages/router/src/jobs/admin_access/mod.rs", "account_page", 159, "ARCH-15"),
+    known(FunctionLength, "packages/router/src/jobs/admin_access/mod.rs", "account_page", 128, "ARCH-15"),
     known(FunctionLength, "packages/router/src/jobs/wireless_network/mod.rs", "fields", 147, "ARCH-15"),
-    known(FunctionLength, "packages/router/src/jobs/blocklist/mod.rs", "fields", 140, "ARCH-15"),
-    known(FunctionLength, "server/src/html.rs", "field", 128, "ARCH-15"),
-    known(FunctionLength, "packages/router/src/jobs/gatekeeper/nftables.rs", "forward", 121, "ARCH-15"),
+    known(FunctionLength, "packages/router/src/jobs/blocklist/mod.rs", "fields", 127, "ARCH-15"),
+    known(FunctionLength, "server/src/html.rs", "field", 121, "ARCH-15"),
+    known(FunctionLength, "packages/router/src/jobs/gatekeeper/nftables.rs", "forward", 112, "ARCH-15"),
     known(FunctionLength, "server/src/main.rs", "serve_forever", 120, "ARCH-15"),
-    known(FunctionLength, "packages/router/src/jobs/load_balancing/route_metric.rs", "see", 111, "ARCH-15"),
+    known(FunctionLength, "packages/router/src/jobs/load_balancing/route_metric.rs", "see", 107, "ARCH-15"),
     known(FunctionLength, "packages/router/src/jobs/gatekeeper/rules.rs", "check_lists", 110, "ARCH-15"),
-    known(FunctionLength, "packages/router/src/jobs/load_balancing/mod.rs", "page", 105, "ARCH-15"),
+    known(FunctionLength, "packages/router/src/jobs/load_balancing/mod.rs", "page", 102, "ARCH-15"),
     // 2. Files over 1,500 lines outside their tests.
-    known(FileLength, "packages/router/src/jobs/wireless_network/mod.rs", "the file", 2055, "ARCH-15"),
-    known(FileLength, "server/src/pages.rs", "the file", 1864, "ARCH-15"),
+    known(FileLength, "packages/router/src/jobs/wireless_network/mod.rs", "the file", 2017, "ARCH-15"),
+    known(FileLength, "server/src/pages.rs", "the file", 1856, "ARCH-15"),
     known(FileLength, "packages/router/src/jobs/gatekeeper/mod.rs", "the file", 1763, "ARCH-15"),
     // 3. Functions nested deeper than 6 levels.
     known(Nesting, "packages/router/src/jobs/tunnel/wireguard_nm.rs", "read_file", 8, "ARCH-15"),
@@ -322,7 +326,7 @@ fn rule_and_remedy(rule: Rule) -> String {
     format!("\n    The rule: {}\n    What to do: {}", limit.says, limit.to_do)
 }
 
-/// The three ways to fail, each a message a builder can act on.
+/// The four ways to fail, each a message a builder can act on.
 pub fn judge(found: &[Finding], known: &[Known]) -> Vec<String> {
     let mut failures = Vec::new();
     for finding in found {
@@ -334,6 +338,14 @@ pub fn judge(found: &[Finding], known: &[Known]) -> Vec<String> {
                 row.number,
                 row.ticket,
                 rule_and_remedy(finding.rule)
+            )),
+            Some(row) if finding.number < row.number => failures.push(format!(
+                "STALE {}\n    KNOWN still allows {} ({}); the code is at {}. A row must say the number as it is, so it cannot grow back:\n    lower its number to {} in server/src/structure.rs.",
+                over(finding),
+                row.number,
+                row.ticket,
+                finding.number,
+                finding.number
             )),
             Some(_) => {}
         }
@@ -1493,7 +1505,14 @@ mod tests {
         let failures = judge(&sizes(&made_up(106)), ROW_105);
         assert!(failures.len() == 1 && failures[0].starts_with("GREW made/up.rs:1: long: 106 lines"), "{failures:?}");
         assert!(failures[0].contains("KNOWN allows 105 for now (TEST-1)"));
-        assert!(judge(&sizes(&made_up(103)), ROW_105).is_empty(), "a known row may fall without failing");
+    }
+
+    #[test]
+    fn a_known_function_that_fell_must_lower_its_row() {
+        let failures = judge(&sizes(&made_up(103)), ROW_105);
+        assert!(failures.len() == 1 && failures[0].starts_with("STALE made/up.rs:1: long: 103 lines"), "{failures:?}");
+        assert!(failures[0].contains("lower its number to 103"));
+        assert!(judge(&sizes(&made_up(105)), ROW_105).is_empty(), "a row at the code's number passes");
     }
 
     #[test]

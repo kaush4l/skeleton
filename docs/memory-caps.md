@@ -27,7 +27,7 @@
 
 | Level | Counts | Budget today |
 |---|---|---|
-| Idle at caps | start, every kept table full, plans, settings; nobody logs in, no crowd | 20 MB (`wickd_memory_most_mb`, `auto_check.rs`) |
+| Idle at caps | start, every kept table full, plans, settings; nobody logs in, no crowd | 20 MB (`wickd_memory_most_mb`: the parameter in `jobs/health_checks/drops.rs:208`, read in `monitoring.rs:339`) |
 | Worst at caps | idle, plus one password check, plus answers not taken, plus every connection's buffers | small 48 MB, roomy 320 MB (A208) |
 | Reads in flight | worst, plus each slow-work thread holding one largest answer | no budget; not in the ledger |
 
@@ -54,8 +54,14 @@ Today's defaults. "In ledger" says whether MS-7's test adds it.
 | `answers_held_most_mib` | `config.rs` | 16 | 16 MiB [c] | yes |
 | `most_connections` x a connection | `config.rs`, `main.rs`, `header_limit_kib` 16, `request_limit_kib` 64 | 256 | 256 x about 44 KiB = 11 MiB [e: 16 KiB head, about 24 KiB TLS, 4 KiB task; a 64 KiB body would add up to 16 MiB] | no |
 | `blocking_threads` x `answer_limit_kib` | `config.rs`, `machine.rs` | 8 x 4096 KiB | 32 MiB if all read a largest answer at once [c, a ceiling; seldom reached] | no |
-| Journal | `journal_most_kib` x `journal_files_kept` | 1 MiB x 4 | on disk, not in wickd's memory [c] | n/a |
+| Journal | `journal_most_kib` x `journal_files_kept` | 1 MiB x 4 | up to 4 MiB in a file under `/var/lib/wick` (`journal.rs`): not wickd's memory, but on an OpenWrt or DD-WRT board `/var` is RAM, so there it counts against the *router's* RAM [c: `journal.rs`; the `/var` claim is from the OpenWrt and DD-WRT layouts, not yet seen on a board, so [e]] | n/a here; yes on those boards |
 | Block lists | `most_blocked_names` 500,000 | | not wickd's memory (S-1); dnsmasq's: 24 MB at 500,000 names, so it counts against the *router's* RAM [c: the parameter's help] | n/a |
+
+**RAM that is not wickd's heap.** On a systemd board `/var/lib/wick` is on disk. On OpenWrt and
+DD-WRT `/var` is a RAM filesystem (`/var` links to `/tmp`), so everything wickd keeps under
+`/var/lib/wick` (the journal up to 4 MiB, the undo record, the backups) is router RAM, is not in
+the ledger above, and is lost at reboot. Add it to the RAM ledger of those boards. Where it should
+live instead is owner question OQ-17.
 
 The four rows the ledger leaves out (plans, settings, connections, reads) are about 14 MiB of the worst
 case [e]. MS-7's rest should add each as a line: plans and connections from their counts times a measured

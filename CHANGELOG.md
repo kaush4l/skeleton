@@ -462,7 +462,7 @@ time with the gates after each ([round2-integration.md](docs/judging/round2-inte
   the kernel judges them by (A34); wildcard blocklists (A35); each uplink gets its own
   road back (NW-09), and every road out is zoned and shared (NW-02).
 - One gate script, `scripts/check.sh`, also run in CI; a pinned compiler (1.100.0); a
-  budget for the board binary (7,000,000 bytes); `deny.toml`; a fixture sanitizer and a
+  budget for the board binary (12,000,000 bytes today; it began at 7,000,000 and was raised, see `scripts/check.sh`); `deny.toml`; a fixture sanitizer and a
   test that fails on private values (A36, A48).
 
 #### Changed

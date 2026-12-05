@@ -8,7 +8,7 @@ The board's older list ([board/README.md](board/README.md), the `OW-` rows) trac
 tickets that wait on a question. This page is where the question itself is asked once.
 Where a question has an `OW-` or `O` number there, it is named after the title.
 
-Last gathered 2026-12-04, from `SECURITY.md`, [memory-caps.md](memory-caps.md),
+Last gathered 2026-12-04 (OQ-17 added 2026-12-05), from `SECURITY.md`, [memory-caps.md](memory-caps.md),
 [mips-tls.md](mips-tls.md), [release-signing.md](release-signing.md) and a search of the
 git history.
 
@@ -157,3 +157,19 @@ again); (b) leave it: a path with an account name, no secret; (c) publish a fres
 Recommendation: (b) or (c). (a) touches 1,100+ commits and every lane's branch to remove
 one folder name; (c) is cleaner if the repository is not public yet and the old history
 has no value to outsiders. If the repository stays private, nothing needs doing.
+
+## State on OpenWrt and DD-WRT boards
+
+**OQ-17. Where does persistent state live on OpenWrt and DD-WRT?** wickd keeps its journal,
+undo record and backups under `/var/lib/wick` (`journal.rs`). On OpenWrt and DD-WRT `/var` is
+RAM: the state is lost at every reboot (the journal's hash chain, the undo of the last change,
+the backups) and the journal's up to 4 MiB comes out of the router's RAM
+([memory-caps.md](memory-caps.md)). Flash is the place that survives, and it wears: OpenWrt
+has `/overlay`, DD-WRT has `/jffs`, both small. wickd's paths are fixed in code today.
+Options: (a) keep `/var/lib/wick` in RAM and say so on the page: nothing survives a reboot;
+(b) put it on flash (`/overlay/wick` or `/jffs/wick`) with a smaller journal (for example 256
+KiB x 2) and the backups written only when the owner asks; (c) RAM for the journal, flash for
+the undo record and the backups, each written only on change.
+Recommendation: (c). The journal is the heavy writer and a lost journal is the smaller loss;
+the undo record and backups are small, change rarely, and are what the owner needs after a
+power cut. The paths become one setting the installer writes per board.

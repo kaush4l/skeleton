@@ -94,10 +94,25 @@ pub fn probe(present: impl Fn(&str) -> bool) -> Manager {
     }
 }
 
+/// The program a refused name turns into. No such program exists and no
+/// way declares it, so the plan is refused where it is checked, and a person
+/// reading the plan sees the refusal in words instead of a bad `systemctl`
+/// line (a name starting with `-` would otherwise be read as an option).
+pub const REFUSED: &str = "wick-refused-service-name";
+
 /// The one `systemctl` command for an action, built the way every caller
 /// always built it. For callers that do not know their manager yet: when
-/// one learns it, it swaps this call for [`Manager::commands`].
+/// one learns it, it swaps this call for [`Manager::commands`]. The name is
+/// checked like on every other path ([`check_name`]); a name that fails
+/// becomes a [`REFUSED`] command that says why.
 pub fn systemd(action: Action, unit: &str) -> Command {
+    if let Err(why) = check_name(unit) {
+        return Command::program_with(REFUSED, vec![why]);
+    }
+    systemd_checked(action, unit)
+}
+
+fn systemd_checked(action: Action, unit: &str) -> Command {
     let words: &[&str] = match action {
         Action::Start => &["start"],
         Action::Stop => &["stop"],
@@ -133,7 +148,7 @@ impl Manager {
     /// has no command for it.
     pub fn commands(self, action: Action, name: &str) -> Result<Vec<Command>, String> {
         match self {
-            Manager::Systemd => Ok(vec![systemd(action, name)]),
+            Manager::Systemd => Ok(vec![systemd_checked(action, check_name(name)?)]),
             Manager::Procd => {
                 let script = format!("{INIT_FOLDER}/{}", check_name(name)?);
                 let run = |verb: &str| Command::program_with(&script, vec![verb.to_string()]);
@@ -168,7 +183,7 @@ impl Manager {
     /// manager has no way to ask (DD-WRT: "cannot tell", never "no").
     pub fn state(self, name: &str) -> Option<Look> {
         match self {
-            Manager::Systemd => Some(systemctl::active_state(name)),
+            Manager::Systemd => Some(systemctl::active_state(check_name(name).ok()?)),
             Manager::Procd => {
                 let name = check_name(name).ok()?;
                 let ask = format!("{{\"name\":\"{name}\"}}");
@@ -264,6 +279,11 @@ mod tests {
             assert!(Manager::Procd.commands(Action::Restart, bad).is_err(), "procd took {bad:?}");
             assert!(Manager::DdWrt.commands(Action::Restart, bad).is_err(), "ddwrt took {bad:?}");
             assert!(Manager::Procd.state(bad).is_none(), "procd asked about {bad:?}");
+            assert!(Manager::Systemd.commands(Action::Restart, bad).is_err(), "systemd took {bad:?}");
+            assert!(Manager::Systemd.state(bad).is_none(), "systemd asked about {bad:?}");
+            let refused = systemd(Action::Restart, bad);
+            assert!(refused.shown().starts_with(REFUSED), "{bad:?} became {}", refused.shown());
+            assert!(!refused.shown().contains("systemctl"), "{bad:?} reached systemctl");
         }
         assert!(check_name("hostapd@wlp3s0.service").is_ok());
     }
