@@ -25,6 +25,10 @@ A short look at two departments after their fixes, on `ac55108`: security 9.3, b
 
 #### Added
 
+- **Signed releases** (A97): `wickd verify-release FILE SIG` checks a release's minisign signature, key
+  id, target and version (never older than installed without `--allow-older`) before anything is
+  installed; `scripts/sign-release.sh` signs with the owner's own key. No key is built in yet, so
+  every release is refused until the owner makes one ([docs/release-signing.md](docs/release-signing.md)).
 - **`wickd uninstall`** takes wick off a machine again: it shows its plan, takes `--apply`,
   and keeps the settings, the journal and the backups unless told to erase them (F-87, A185).
 - **`wickd install --first-guard-on` and `--first-guard-off`**: one command each way for

@@ -61,15 +61,16 @@ pub fn version() -> String {
 }
 
 /// The public key a wickd release must be signed with (parity.md 3.3 row 99), pinned in
-/// the program at build time. `None` today: no release signing key exists
-/// yet, so wickd refuses to update itself, and says so. The design, for
-/// when it does (docs/manual/software.md, "wickd updating itself"): an
-/// Ed25519 key, the release a binary and its detached signature over the
-/// binary's SHA-256 and version, fetched over HTTPS into the private
-/// staging folder, checked against this key in wickd itself, never older
-/// than the running version, the running binary kept as
-/// `wickd.previous`, installed with one rename, wickd restarted under the
-/// keep window, and the previous binary put back when nobody keeps it.
+/// the program at build time, as the one key line of minisign's public key
+/// file (`RWQ...`, base64). `None` today: the owner has not made the release
+/// key yet (docs/release-signing.md, "The owner's one step"), so wickd
+/// refuses to update itself, and says so. While it is `None`, `wickd
+/// verify-release` reads the key from the root-owned file
+/// `/etc/wick/release.pub` instead. The check itself is built
+/// (`crate::release`): Ed25519 over the release's BLAKE2b-512, a signed note
+/// with its version and target, the key id, never older than installed. Not
+/// built yet: the fetch over HTTPS, `wickd.previous` and the swap with the
+/// keep window (docs/manual/software.md, "wickd updating itself").
 pub const RELEASE_SIGNING_KEY: Option<&str> = None;
 
 // ---- Wake-on-LAN ------------------------------------------------------------

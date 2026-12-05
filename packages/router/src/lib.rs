@@ -34,6 +34,8 @@
 //! - [`board`]: what machine this is and the parts it was built with
 //!   (radios and antennas, cable ports, lights, heat sensors), for every
 //!   page and plan that must know the board's limits.
+//! - [`release`]: checks a release's signature, key id, target and version
+//!   before anything is installed (docs/release-signing.md).
 //! - [`dropin`]: reads a DD-WRT router's settings into each job's form, for
 //!   plans the owner reviews (architecture A146).
 //!
@@ -60,6 +62,7 @@ pub mod no_links;
 pub mod probe;
 pub mod programs;
 pub mod registry;
+pub mod release;
 pub mod simulated;
 
 pub use concept::Concept;
