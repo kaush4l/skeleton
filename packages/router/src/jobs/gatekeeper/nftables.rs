@@ -1167,6 +1167,7 @@ fn input(s: &Settings, facts: &Machine) -> NewChain {
     let uplink = zone_match(s, facts, Zone::Uplink);
     if let Some(uplink) = &uplink {
         blocked(&mut c, s, facts, uplink, false);
+        dhcp_replies(&mut c, uplink);
         not_from_the_internet(&mut c, facts, uplink);
         preset_rules(&mut c, s, facts, uplink, presets::Toward::In);
     }
@@ -1256,6 +1257,15 @@ fn not_from_the_internet(c: &mut NewChain, facts: &Machine, uplink: &str) {
     );
 }
 
+/// DHCP replies that give the router its own address. They come before the
+/// bogon drop (NET-1): a server on a private network that is not the
+/// uplink's own listed network (a hotel, a carrier-grade NAT) would
+/// otherwise never get the router a lease. Narrow: only the DHCP ports.
+fn dhcp_replies(c: &mut NewChain, uplink: &str) {
+    c.rule(&format!("iifname {uplink} udp sport 67 udp dport 68 accept"), "DHCP replies that give the router its own address");
+    c.rule(&format!("iifname {uplink} ip6 saddr fe80::/10 udp sport 547 udp dport 546 accept"), "DHCPv6 replies for the router itself");
+}
+
 /// What the uplink may still bring in: the router's own needs, then the
 /// doors the owner opened, then "closed" or silence.
 fn uplink_input(c: &mut NewChain, s: &Settings, uplink: &str, wireguard: &[WireGuardDoor]) {
@@ -1275,8 +1285,6 @@ fn uplink_input(c: &mut NewChain, s: &Settings, uplink: &str, wireguard: &[WireG
             &format!("slow down a flood of new connections from one sender ({words})"),
         );
     }
-    c.rule(&format!("iifname {uplink} udp sport 67 udp dport 68 accept"), "DHCP replies that give the router its own address");
-    c.rule(&format!("iifname {uplink} ip6 saddr fe80::/10 udp sport 547 udp dport 546 accept"), "DHCPv6 replies for the router itself");
     c.rule(
         &format!(
             "iifname {uplink} icmp type {{ destination-unreachable, time-exceeded, parameter-problem }} limit rate {rate}/second accept"
@@ -1369,23 +1377,14 @@ fn forward(s: &Settings, facts: &Machine) -> NewChain {
                 "home devices send out only from a home address or a network a road names behind one (BCP 38, RFC 6092 REC-5)",
             );
         }
-        if facts.home_v6.iter().any(|n| !Cidr::parse(UNIQUE_LOCAL_V6).is_some_and(|ula| ula.contains(n.address))) {
-            let public: Vec<Cidr> = facts
-                .home_v6
-                .iter()
-                .filter(|n| !Cidr::parse(UNIQUE_LOCAL_V6).is_some_and(|ula| ula.contains(n.address)))
-                .cloned()
-                .collect();
-            c.rule(
-                &format!("iifname {home} oifname {uplink} ip6 saddr != {} drop", nft_networks(&public)),
-                "home devices send IPv6 out only from the home's prefix or a network a road names behind one (RFC 6092 REC-5)",
-            );
-        } else {
-            c.rule(
-                &format!("iifname {home} oifname {uplink} meta nfproto ipv6 drop"),
-                "the home has no IPv6 prefix of its own from the uplink, so no IPv6 from home may leave (RFC 6092 REC-5)",
-            );
-        }
+        // No literal prefix: the ISP can rotate it, and a baked-in one would
+        // drop home IPv6 until the next Apply. The kernel's routes follow the
+        // delegated prefix, so ask them: the source must route back to the
+        // interface the packet came in on (strict reverse path, BCP 38).
+        c.rule(
+            &format!("iifname {home} oifname {uplink} meta nfproto ipv6 fib saddr . iif oif missing drop"),
+            "home devices send IPv6 out only from an address home routes back to, whatever prefix the uplink hands out now (RFC 6092 REC-5)",
+        );
         not_from_the_internet(&mut c, facts, uplink);
     }
     for rule in &s.forward_rules {
@@ -1867,13 +1866,35 @@ mod tests {
         assert!(replies < text.find("ip saddr { 0.0.0.0/8").unwrap_or(0), "a reply from a private name server is still a reply");
     }
 
+    /// NET-1: a DHCP offer from a private server outside the uplink's listed
+    /// networks must not meet the bogon drop first.
+    #[test]
+    fn dhcp_replies_on_the_uplink_are_accepted_before_the_bogon_drop() {
+        let text = file_of(&propose(&adopted(this_job()), &[("on", "on")]));
+        let input = text.split("chain input").nth(1).unwrap_or_default().split("chain forward").next().unwrap_or_default();
+        let bogon = input.find("ip saddr { 0.0.0.0/8").unwrap_or(0);
+        let v4 = input.find("udp sport 67 udp dport 68 accept").unwrap_or(usize::MAX);
+        let v6 = input.find("udp sport 547 udp dport 546 accept").unwrap_or(usize::MAX);
+        assert!(bogon > 0 && v4 < bogon && v6 < bogon, "DHCPv4 {v4} and DHCPv6 {v6} before the bogon drop {bogon}:\n{input}");
+    }
+
+    /// NET-2: no literal home prefix in the forward chain; the check asks
+    /// the routes, so a rotated prefix keeps working without an Apply.
+    #[test]
+    fn home_ipv6_out_is_checked_by_route_not_by_a_prefix_written_into_the_rules() {
+        let text = file_of(&propose(&adopted(this_job()), &[("on", "on")]));
+        let forward = text.split("chain forward").nth(1).unwrap_or_default();
+        assert!(forward.contains("meta nfproto ipv6 fib saddr . iif oif missing drop"), "{forward}");
+        assert!(!forward.contains("ip6 saddr !="), "no baked prefix: {forward}");
+    }
+
     #[test]
     fn home_devices_send_out_only_from_home_addresses_and_unique_local_ipv6_never_crosses() {
         let text = file_of(&propose(&adopted(this_job()), &[("on", "on")]));
         let forward = text.split("chain forward").nth(1).unwrap_or_default();
         for expected in [
             "iifname \"br-wick\" oifname \"wlx020000000a90\" ip saddr != 10.77.0.0/24 drop",
-            "iifname \"br-wick\" oifname \"wlx020000000a90\" meta nfproto ipv6 drop",
+            "iifname \"br-wick\" oifname \"wlx020000000a90\" meta nfproto ipv6 fib saddr . iif oif missing drop",
             "oifname \"wlx020000000a90\" ip6 saddr fc00::/7 drop",
             "oifname \"wlx020000000a90\" ip6 daddr fc00::/7 drop",
             "iifname \"wlx020000000a90\" ip6 saddr fc00::/7 drop",
@@ -1916,7 +1937,10 @@ mod tests {
             forward.contains("iifname \"br-wick\" oifname \"wlx020000000a90\" ip saddr != { 10.77.0.0/24, 192.168.50.0/24 } drop"),
             "only the owner's road joins the home's own network; 192.168.60.0/24 (DHCP's), 0.0.0.0/1, table 100's and the uplink's road stay out, so their sources are dropped:\n{forward}"
         );
-        assert!(forward.contains("iifname \"br-wick\" oifname \"wlx020000000a90\" ip6 saddr != 3fff:50::/48 drop"), "{forward}");
+        assert!(
+            forward.contains("iifname \"br-wick\" oifname \"wlx020000000a90\" meta nfproto ipv6 fib saddr . iif oif missing drop"),
+            "{forward}"
+        );
         assert!(text.contains("3fff:50::/48 } drop"), "the network behind home never comes from the internet: {text}");
     }
 
