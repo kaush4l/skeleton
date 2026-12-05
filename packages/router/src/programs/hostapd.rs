@@ -21,6 +21,7 @@ use std::collections::BTreeMap;
 use wick_core::{Allow, Change, Command, Look};
 
 use crate::net::parse_mac;
+use crate::programs::service_manager::{self, Action};
 
 pub const READ_STATUS: Allow = Allow::Program { program: "hostapd_cli", args: &["-i", "*", "status"] };
 pub const READ_STATIONS: Allow = Allow::Program { program: "hostapd_cli", args: &["-i", "*", "all_sta"] };
@@ -100,7 +101,7 @@ pub fn unit_interface(access_point: &str) -> &str {
 /// this access point ([`unit_interface`]).
 pub fn restart(interface: &str) -> Command {
     let unit = unit_interface(interface);
-    Command::program_with("systemctl", vec!["restart".into(), format!("hostapd@{unit}.service")])
+    service_manager::systemd(Action::Restart, &format!("hostapd@{unit}.service"))
 }
 
 /// Switching the access point off: the radio stops sending.
@@ -117,12 +118,12 @@ pub const START: Change = Change::high(
 
 /// `systemctl stop hostapd@<interface>.service`
 pub fn stop(interface: &str) -> Command {
-    Command::program_with("systemctl", vec!["stop".into(), format!("hostapd@{interface}.service")])
+    service_manager::systemd(Action::Stop, &format!("hostapd@{interface}.service"))
 }
 
 /// `systemctl start hostapd@<interface>.service`
 pub fn start(interface: &str) -> Command {
-    Command::program_with("systemctl", vec!["start".into(), format!("hostapd@{interface}.service")])
+    service_manager::systemd(Action::Start, &format!("hostapd@{interface}.service"))
 }
 
 pub fn status(interface: &str) -> Look {

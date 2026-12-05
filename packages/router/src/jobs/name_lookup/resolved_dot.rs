@@ -60,6 +60,7 @@ use wick_core::{Allow, Answer, Answers, Change, Command, Look, Need, Plan, Probl
 use super::dnsmasq_common::{self as common, DnsmasqFacts, Own, ROOT_ANCHORS};
 use super::{forced, NameLookup, Seen, Server, Settings};
 use crate::net::DomainName;
+use crate::programs::service_manager::{self as manager, Action};
 use crate::programs::{dnsmasq, dnsmasq_build, nft};
 use crate::programs::{ip, iw, nmcli, resolvectl, timedatectl};
 
@@ -235,7 +236,7 @@ impl Way<NameLookup> for ResolvedDot {
                 (None, Some(_)) => step = step.run(Command::remove_file(ANCHORS_FILE)),
                 _ => {}
             }
-            let restart = || Command::program("systemctl", &["restart", "systemd-resolved.service"]);
+            let restart = || manager::systemd(Action::Restart, "systemd-resolved.service");
             steps.push(step.run(restart()).undo(restart()).notice("Name lookups stop for a second or two while the resolver restarts."));
         }
         steps.extend(common::shared_steps(new, ASK_THE_RESOLVER, &facts.dnsmasq, true));
@@ -256,7 +257,7 @@ impl Way<NameLookup> for ResolvedDot {
         if step.commands.is_empty() {
             return Vec::new();
         }
-        let restart = || Command::program("systemctl", &["restart", "systemd-resolved.service"]);
+        let restart = || manager::systemd(Action::Restart, "systemd-resolved.service");
         vec![step.run(restart()).undo(restart()).notice("Name lookups stop for a second or two while the resolver restarts.")]
     }
 }

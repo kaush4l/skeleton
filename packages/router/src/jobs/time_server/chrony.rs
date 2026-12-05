@@ -24,6 +24,7 @@ use wick_core::{Allow, Answer, Answers, Change, Command, Look, Need, Plan, Probl
 use super::{Seen, Settings, TimeServer};
 use crate::net::Cidr;
 use crate::programs::ip;
+use crate::programs::service_manager::{self as manager, Action};
 
 /// wick's drop-in in chrony's `confdir`, named once beside the program
 /// (the address pool reads it too, as a machine fact).
@@ -135,7 +136,7 @@ impl Way<TimeServer> for Chrony {
         } else {
             return Plan::empty();
         };
-        let restart = || Command::program("systemctl", &["restart", "chrony.service"]);
+        let restart = || manager::systemd(Action::Restart, "chrony.service");
         Plan::new(vec![Step::new(says)
             .run(command)
             .run(restart())

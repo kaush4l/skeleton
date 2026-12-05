@@ -1,0 +1,99 @@
+#!/bin/sh
+# shellcheck shell=sh
+# The root helper (wickd helper), under DD-WRT: the only part of wick-router
+# that runs as root.
+# The mirror of server/systemd/wick-helper.service.
+#
+# Put this file at /jffs/etc/config/wick-helper.startup (JFFS is the router's
+# persistent flash) and make it executable; DD-WRT runs a .startup file
+# once, when the router has finished starting.
+# DD-WRT calls it with no argument, which means start; by hand it also takes
+# stop, restart and status.
+#
+# Not yet tried on a router. What is [estimated] here: that .startup files
+# run in file-name order (wick-helper before wickd; wickd waits for the
+# socket anyway), that /etc/passwd keeps a wick line, the folder links, and
+# BusyBox su and logger being there.
+# See docs/dropin/dd-wrt.md, section 6.6.
+
+NAME=wick-helper
+PROG=/jffs/usr/local/bin/wickd
+RUN_FOLDER=/tmp/wick-run
+LOOP_PID="$RUN_FOLDER/$NAME.loop"
+CHILD_PID="$RUN_FOLDER/$NAME.pid"
+# The longest a stop waits for the program to finish (seconds).
+STOP_WAIT=5
+
+say() {
+	logger -t "$NAME" "$1"
+}
+
+alive() {
+	[ -f "$1" ] && kill -0 "$(cat "$1")" 2>/dev/null
+}
+
+# DD-WRT has no process supervisor, so a small loop plays procd's respawn:
+# when the program exits, start it again after 2 seconds.
+supervise() {
+	while :; do
+		"$@" &
+		echo $! > "$CHILD_PID"
+		wait $!
+		say "exited; starting again in 2 seconds"
+		sleep 2
+	done
+}
+
+# DD-WRT's /etc is in memory and made again at every boot, so wick's
+# settings folder is a link to JFFS, made each time. (State, /var/lib/wick,
+# stays in memory until the owner decides where it lives: docs/dropin/dd-
+# wrt.md.)
+persist() {
+	[ -e "$1" ] || { mkdir -p "$2" && ln -s "$2" "$1"; }
+}
+
+start() {
+	if alive "$LOOP_PID"; then
+		echo "$NAME is already running"
+		return 0
+	fi
+	persist /etc/wick /jffs/wick/settings
+	[ -d /run/wick ] || mkdir -p /run/wick
+	mkdir -p /var/lib
+	[ -d /var/lib/wick-helper ] || mkdir -m 0700 /var/lib/wick-helper
+	mkdir -p "$RUN_FOLDER"
+	supervise "$PROG" helper --socket /run/wick/helper.sock --group wick --state /var/lib/wick-helper >/dev/null 2>&1 &
+	echo $! > "$LOOP_PID"
+}
+
+stop() {
+	# The loop first, so it does not start the program again.
+	alive "$LOOP_PID" && kill "$(cat "$LOOP_PID")"
+	if alive "$CHILD_PID"; then
+		kill "$(cat "$CHILD_PID")"
+		waited=0
+		while alive "$CHILD_PID" && [ "$waited" -lt "$STOP_WAIT" ]; do
+			sleep 1
+			waited=$((waited + 1))
+		done
+		alive "$CHILD_PID" && kill -9 "$(cat "$CHILD_PID")"
+	fi
+	rm -f "$LOOP_PID" "$CHILD_PID"
+	return 0
+}
+
+case "${1:-start}" in
+start) start ;;
+stop) stop ;;
+restart)
+	stop
+	start
+	;;
+status)
+	if alive "$CHILD_PID"; then echo running; else echo stopped; fi
+	;;
+*)
+	echo "usage: $0 start|stop|restart|status" >&2
+	exit 2
+	;;
+esac
