@@ -8,12 +8,10 @@ use super::*;
 /// Everything the frame around a page needs.
 pub struct Frame<'a> {
     pub layout: &'a Layout,
-    pub layouts: &'a [Layout],
     /// The menu item this page belongs to, if any (its number in the
     /// layout): it is marked current, and its section is open.
     pub current: Option<usize>,
     pub machine: &'a str,
-    pub mode: Mode,
     pub csrf: &'a str,
     pub logged_in: bool,
     /// The login's role: which views the top nav shows (`views.rs`).
@@ -33,9 +31,20 @@ pub struct Frame<'a> {
     pub glance: Option<crate::look::Glance>,
 }
 
-/// A whole page: head, a skip link, header, menu, banners and body.
+/// A whole page: head, a skip link, header, menu, banners and body. A
+/// page a skin draws keeps the skin's own frame ([`skinned_page`]);
+/// every other page is drawn in the one shell ([`shell_page`]).
 pub fn page(title: &str, frame: &Frame, body: &Node<Action>) -> String {
-    let mut out = String::with_capacity(16 * 1024);
+    match Skin::of(frame.layout) {
+        Some(skin) => skinned_page(title, frame, body, skin),
+        None => shell_page(title, frame, body),
+    }
+}
+
+/// The head every page of the shell starts with: the theme, the two
+/// stylesheets (the look, then the shell's own), the keep countdown's
+/// script when a change waits for Keep.
+fn shell_head(title: &str, frame: &Frame) -> String {
     let mut theme = match frame.theme {
         "light" | "dark" => format!(" data-theme=\"{}\"", frame.theme),
         _ => String::new(),
@@ -43,59 +52,110 @@ pub fn page(title: &str, frame: &Frame, body: &Node<Action>) -> String {
     if !frame.glass {
         theme.push_str(" data-glass=\"off\"");
     }
-    // The layout's skin (A145, `look.rs`): a class every rule of its
-    // stylesheet starts with, and the stylesheet after wick's own.
-    // `data-skin` says a skin draws this page, so wick's own look stands
-    // aside (`html::stylesheet`); a page no skin draws has the class
-    // `wick`, which wick's own look is kept to; `data-layout` names the
-    // frame's shape.
-    let skin = Skin::of(frame.layout);
-    let skin_attributes =
-        skin.map_or_else(|| " class=\"wick\"".to_string(), |s| format!(" class=\"{}\" data-skin=\"{}\"", s.class(), s.name()));
-    out.push_str(&format!(
-        "<!doctype html><html lang=\"en\"{skin_attributes} data-layout=\"{}\"{theme}><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1, viewport-fit=cover\">{}<title>{} · wick-router</title><link rel=\"stylesheet\" href=\"{}\">",
-        shape_class(frame.layout.frame),
-        if skin.is_some() { String::new() } else { theme_color(Some(frame.theme)) },
+    let mut out = format!(
+        "<!doctype html><html lang=\"en\" class=\"wick\" data-layout=\"simple\"{theme}><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1, viewport-fit=cover\">{}<title>{} · wick-router</title><link rel=\"icon\" href=\"/favicon.svg\" type=\"image/svg+xml\"><link rel=\"stylesheet\" href=\"{}\"><link rel=\"stylesheet\" href=\"{}\">",
+        theme_color(Some(frame.theme)),
         escape(title),
-        crate::assets::asset_url("/style.css")
-    ));
-    if let Some(skin) = skin {
-        out.push_str(&format!("<link rel=\"stylesheet\" href=\"{}\">", crate::assets::asset_url(&skin.href())));
-    }
+        crate::assets::asset_url("/style.css"),
+        crate::assets::asset_url("/dash.css")
+    );
     if frame.countdown {
         out.push_str(&format!("<script src=\"{}\" defer></script>", crate::assets::asset_url("/keep.js")));
     }
-    out.push_str("</head><body><a class=\"skip\" href=\"#main\">Skip to the page</a>");
-    header(title, frame, &mut out);
-    let shape = frame.layout.frame;
-    // The menu comes before the page in every layout, so the keyboard and
-    // a screen reader meet it where the eye does (UI-22): Simple's rail
-    // sits left of the page at a desk, and is a sheet in the top layer
-    // below that. The skip link, the first stop, goes past it. On the
-    // status page (`home`) every section of it is open.
-    let home = if shape == Shape::Simple && frame.path == "/" { " home" } else { "" };
-    out.push_str(&format!("<div class=\"frame {}{home}\">", shape_class(shape)));
-    if !skin.is_some_and(Skin::menu_on_top) {
-        menu(frame, &mut out);
+    out.push_str("</head>");
+    out
+}
+
+/// The layout a page is drawn in: a skin (the old products' look) draws
+/// settings pages only (`/c/`, `/old/`); every view, Status and Learn are
+/// drawn in the one shell, with wick-router's own layout (Simple).
+pub fn layout_for<'a>(path: &str, layouts: &'a [Layout], chosen: &'a Layout) -> &'a Layout {
+    if ["/c/", "/old/"].iter().any(|p| path.starts_with(p)) {
+        return chosen;
     }
-    out.push_str("<main id=\"main\">");
+    let own = layouts.iter().find(|l| l.id == "simple").or_else(|| layouts.iter().find(|l| Skin::of(l).is_none()));
+    own.unwrap_or(chosen)
+}
+
+/// Development mode's one line: in the Developer view only, never over a
+/// family's page.
+pub fn dev_line(dev: bool, path: &str) -> Option<Node<Action>> {
+    let developer = crate::roles::view_of(path) == crate::roles::View::Developer;
+    (dev && developer).then(|| {
+        Node::row(vec![Node::badge("development mode", Status::Warning), Node::body("No login, no MCP token: simulated machine only.")])
+    })
+}
+
+/// A page in the one shell (the Dashboard's): the side nav of the views
+/// (a rail at a desk, a tab bar on a phone), then the page. The banners
+/// waiting for Keep come first; the rest go under the page's title. The
+/// simulated machine's note is for the Developer view only, one line.
+fn shell_page(title: &str, frame: &Frame, body: &Node<Action>) -> String {
+    let mut out = String::with_capacity(16 * 1024);
+    out.push_str(&shell_head(title, frame));
+    out.push_str("<body><a class=\"skip\" href=\"#main\">Skip to the page</a><div class=\"dash shell\">");
+    let logout = frame.logged_in.then_some(frame.csrf);
+    side_nav(frame.role, frame.path, logout, &mut out);
+    out.push_str("<main id=\"main\" class=\"dash-main page\">");
     let mut pen = Pen::new(frame.csrf);
-    pen.plain_controls = skin.is_some();
-    pen.toggle_pair = skin.is_some_and(Skin::toggle_as_pair);
     pen.ids.insert("main".into());
     let mut drawn = String::new();
     draw(body, &mut pen, &mut drawn);
     let (keep, mut notes) = banners(frame, &mut pen);
     out.push_str(&keep);
-    // The simulated machine says what it remembers and what it answers as recorded.
-    if frame.machine == "simulated" {
-        notes.push_str(&format!("<p class=\"muted\">{}</p>", escape(wick_router::simulated::WHAT_IT_PRETENDS)));
+    if frame.machine == "simulated" && crate::roles::view_of(frame.path) == crate::roles::View::Developer {
+        notes.push_str(&format!(
+            "<details class=\"dev-note\"><summary>Simulated machine</summary><p class=\"muted\">{}</p></details>",
+            escape(wick_router::simulated::WHAT_IT_PRETENDS)
+        ));
     }
     // The page's own title first, then what waits for the owner.
     let at = drawn.find("</h1>").map_or(0, |end| end + "</h1>".len());
     drawn.insert_str(at, &notes);
     out.push_str(&drawn);
-    if skin.is_some_and(Skin::has_help_column) {
+    out.push_str("</main></div></body></html>");
+    out
+}
+
+/// A page a skin draws (A145): the old product's frame, kept as its
+/// stylesheet was written for. Only settings pages reach it (`pages.rs`).
+fn skinned_page(title: &str, frame: &Frame, body: &Node<Action>, skin: Skin) -> String {
+    let mut out = String::with_capacity(16 * 1024);
+    let theme = match frame.theme {
+        "light" | "dark" => format!(" data-theme=\"{}\"", frame.theme),
+        _ => String::new(),
+    };
+    out.push_str(&format!(
+        "<!doctype html><html lang=\"en\" class=\"{}\" data-skin=\"{}\" data-layout=\"{}\"{theme}><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1, viewport-fit=cover\"><title>{} · wick-router</title><link rel=\"stylesheet\" href=\"{}\"><link rel=\"stylesheet\" href=\"{}\">",
+        skin.class(),
+        skin.name(),
+        shape_class(frame.layout.frame),
+        escape(title),
+        crate::assets::asset_url("/style.css"),
+        crate::assets::asset_url(&skin.href())
+    ));
+    if frame.countdown {
+        out.push_str(&format!("<script src=\"{}\" defer></script>", crate::assets::asset_url("/keep.js")));
+    }
+    out.push_str("</head><body><a class=\"skip\" href=\"#main\">Skip to the page</a>");
+    header(frame, &mut out);
+    out.push_str(&format!("<div class=\"frame {}\">", shape_class(frame.layout.frame)));
+    if !skin.menu_on_top() {
+        menu(frame, &mut out);
+    }
+    out.push_str("<main id=\"main\">");
+    let mut pen = Pen::new(frame.csrf);
+    pen.plain_controls = true;
+    pen.toggle_pair = skin.toggle_as_pair();
+    pen.ids.insert("main".into());
+    let mut drawn = String::new();
+    draw(body, &mut pen, &mut drawn);
+    let (keep, notes) = banners(frame, &mut pen);
+    out.push_str(&keep);
+    let at = drawn.find("</h1>").map_or(0, |end| end + "</h1>".len());
+    drawn.insert_str(at, &notes);
+    out.push_str(&drawn);
+    if skin.has_help_column() {
         crate::look::help_column(body, &mut out);
     }
     out.push_str("</main></div></body></html>");
@@ -178,10 +238,10 @@ pub fn bare_page_start(title: &str, theme: Option<&str>, extra_head: &str, bar: 
     );
     if let Some(role) = bar {
         out.push_str(&format!("<a class=\"skip\" href=\"#main\">Skip to the page</a><header class=\"top bare\"><a class=\"brand\" href=\"{}\"><span class=\"mark\" aria-hidden=\"true\"></span><span class=\"name\">wick-router</span></a><nav class=\"tools\" aria-label=\"Views\">", crate::roles::home_of(Some(role))));
-        let here = path_of_title(title);
-        for view in crate::roles::shown_to(Some(role)) {
-            let current = if here == Some(view) { " aria-current=\"page\"" } else { "" };
-            out.push_str(&format!("<a href=\"{}\" class=\"sign-{}\"{current}><span>{}</span></a>", view.path(), view.sign(), view.label()));
+        let here = if title == "Dashboard" { "/live" } else { "" };
+        for (path, label) in nav_entries(Some(role)) {
+            let current = if nav_current(path, here) { " aria-current=\"page\"" } else { "" };
+            out.push_str(&format!("<a href=\"{path}\"{current}><span>{label}</span></a>"));
         }
         out.push_str("</nav></header>");
     }
@@ -196,121 +256,16 @@ pub(super) fn shape_class(shape: Shape) -> &'static str {
     }
 }
 
-/// Which view a page drawn without the frame belongs to, by its title:
-/// only the Dashboard is such a page among the views.
-fn path_of_title(title: &str) -> Option<crate::roles::View> {
-    (title == "Dashboard").then_some(crate::roles::View::Dashboard)
-}
-
 /// Does this login get the menu of settings? Only an admin's: every item
 /// in it is a job's settings.
 fn admin_menu(frame: &Frame) -> bool {
     frame.logged_in && frame.role == Some(crate::roles::Role::Admin)
 }
 
-/// Is this page in the menu of settings rather than a view's own page (a
-/// job's page, a plan, an old menu item)? Then the Menu tab is current.
-fn settings_menu(frame: &Frame) -> bool {
-    let path = frame.path.split(['?', '#']).next().unwrap_or(frame.path);
-    admin_menu(frame)
-        && frame.layout.frame == Shape::Simple
-        && path != "/"
-        && crate::roles::View::ALL.iter().all(|v| v.path() != path)
-        && crate::roles::view_of(path) == crate::roles::View::Control
-}
-
-/// The top bar: the name, the mode the machine is in, the tools, and (when
-/// logged in) the layout and theme picker, folded under one button, and
-/// Log out.
-fn header(title: &str, frame: &Frame, out: &mut String) {
-    let mode = match frame.mode {
-        Mode::Observe => "<span class=\"badge neutral\">observe mode: nothing on the machine is changed</span>",
-        Mode::Apply => "<span class=\"badge warning\">apply mode</span>",
-    };
-    let machine = if frame.machine == "simulated" { "<span class=\"badge warning\">simulated machine</span>" } else { "" };
-    if Skin::of(frame.layout).is_some() {
-        skin_header(frame, mode, machine, out);
-        return;
-    }
-    // The page's own title, shown in the bar once the large title has
-    // scrolled away (style.css), so every screen says where it is. A tap on
-    // it goes back to the top. Screen readers have the h1; keyboards skip it.
-    out.push_str(&format!(
-        "<header class=\"top\"><a class=\"brand\" href=\"{}\"><span class=\"mark\" aria-hidden=\"true\"></span><span class=\"name\">wick-router</span></a><a class=\"page-title\" href=\"#main\" tabindex=\"-1\" aria-hidden=\"true\">{}</a>",
-        crate::roles::home_of(frame.role),
-        escape(title)
-    ));
-    if let Some(glance) = &frame.glance {
-        crate::look::draw_glance(glance, out);
-    }
-    // Each mode badge is one word where the bar is short of room (a phone,
-    // the one-row bar of a wide screen; style.css), its sentence kept for
-    // screen readers and in its title.
-    let badge = |status: &str, short: &str, long: &str| {
-        format!("<span class=\"badge {status}\" title=\"{long}\"><span class=\"short\" aria-hidden=\"true\">{short}</span><span class=\"long\">{long}</span></span>")
-    };
-    let mode = match frame.mode {
-        Mode::Observe => badge("neutral", "Observe", "observe mode: nothing on the machine is changed"),
-        Mode::Apply => badge("warning", "Apply", "apply mode"),
-    };
-    let machine = if frame.machine == "simulated" { badge("warning", "Simulated", "simulated machine") } else { String::new() };
-    // The one top nav: the views this login's role may see (`views.rs`),
-    // the one the page belongs to marked current.
-    out.push_str(&format!("<div class=\"modes\">{mode}{machine}</div><nav class=\"tools\" aria-label=\"Views\">"));
-    let here = crate::roles::view_of(frame.path);
-    for view in crate::roles::shown_to(frame.role) {
-        let current = if view == here && !settings_menu(frame) { " aria-current=\"page\"" } else { "" };
-        out.push_str(&format!("<a href=\"{}\" class=\"sign-{}\"{current}><span>{}</span></a>", view.path(), view.sign(), view.label()));
-    }
-    // Simple's menu of settings opens from a tab where it is not a rail
-    // beside the page (a popover: Escape and a tap outside close it, with
-    // no script). It is the admin's: on a page of settings (a job's page)
-    // it is the current tab.
-    if admin_menu(frame) && frame.layout.frame == Shape::Simple {
-        let current = if settings_menu(frame) { " aria-current=\"true\"" } else { "" };
-        out.push_str(&format!(
-            "<button type=\"button\" class=\"menu-tab sign-menu\" popovertarget=\"menu\"{current}><span>Menu</span></button>"
-        ));
-    }
-    out.push_str("</nav>");
-    // Layout and theme: a sheet in the top layer (a popover), so Escape and
-    // a tap outside close it and focus goes back to its button.
-    if frame.logged_in {
-        out.push_str(&format!(
-            "<div class=\"account\"><button type=\"button\" class=\"secondary display-tab\" popovertarget=\"layout-theme\"><span>Layout and theme</span></button><form method=\"post\" action=\"/prefs\" class=\"prefs\" id=\"layout-theme\" popover aria-label=\"Layout and theme\">{}<input type=\"hidden\" name=\"back\" value=\"{}\"><label>Layout <select name=\"layout\">",
-            csrf_field(frame.csrf),
-            escape(frame.path)
-        ));
-        for layout in frame.layouts {
-            let selected = if layout.id == frame.layout.id { " selected" } else { "" };
-            out.push_str(&format!("<option value=\"{}\"{selected}>{}</option>", escape(&layout.id), escape(&layout.title)));
-        }
-        out.push_str("</select></label><fieldset class=\"choice\"><legend>Theme</legend><div class=\"segmented\">");
-        for theme in ["auto", "light", "dark"] {
-            let checked = if theme == frame.theme { " checked" } else { "" };
-            out.push_str(&format!("<label><input type=\"radio\" name=\"theme\" value=\"{theme}\"{checked}><span>{theme}</span></label>"));
-        }
-        out.push_str("</div></fieldset><fieldset class=\"choice\"><legend>Glass</legend><div class=\"segmented\">");
-        for (glass, on) in [("on", true), ("off", false)] {
-            let checked = if frame.glass == on { " checked" } else { "" };
-            out.push_str(&format!("<label><input type=\"radio\" name=\"glass\" value=\"{glass}\"{checked}><span>{glass}</span></label>"));
-        }
-        // On a phone Log out is the sheet's last row (UX-49): it sends the
-        // bar's own log-out form, which a phone does not show.
-        out.push_str("</div></fieldset><button type=\"submit\" class=\"primary\">Use</button><button type=\"submit\" form=\"log-out\" class=\"secondary destructive log-out\">Log out</button></form>");
-        out.push_str(&format!(
-            "<form method=\"post\" action=\"/logout\" class=\"inline\" id=\"log-out\">{}<button type=\"submit\" class=\"secondary\">Log out</button></form></div>",
-            csrf_field(frame.csrf)
-        ));
-    }
-    out.push_str("</header>");
-}
-
 /// The top bar a skin draws (A145): the markup its stylesheet was written
-/// for, kept as it was: the badges and the tools straight in the bar, the
-/// layout and theme picker inline, and the menu inside it when the skin
-/// wants it there.
-fn skin_header(frame: &Frame, mode: &str, machine: &str, out: &mut String) {
+/// for: the router at a glance, the views, and Log out. The layout and
+/// theme are chosen on the Control page (Appearance), not here.
+fn header(frame: &Frame, out: &mut String) {
     out.push_str(&format!("<header class=\"top\"><a class=\"brand\" href=\"{}\">wick-router</a>", crate::roles::home_of(frame.role)));
     if let Some(glance) = &frame.glance {
         crate::look::draw_glance(glance, out);
@@ -318,27 +273,12 @@ fn skin_header(frame: &Frame, mode: &str, machine: &str, out: &mut String) {
     if Skin::of(frame.layout).is_some_and(Skin::menu_on_top) {
         menu(frame, out);
     }
-    out.push_str(&format!("{mode}{machine}<nav class=\"tools\" aria-label=\"Views\">"));
-    for view in crate::roles::shown_to(frame.role) {
-        let current = if crate::roles::view_of(frame.path) == view { " aria-current=\"page\"" } else { "" };
-        out.push_str(&format!("<a href=\"{}\"{current}>{}</a>", view.path(), view.label()));
+    out.push_str("<nav class=\"tools\" aria-label=\"Views\">");
+    for (path, label) in nav_entries(frame.role) {
+        let current = if nav_current(path, frame.path) { " aria-current=\"page\"" } else { "" };
+        out.push_str(&format!("<a href=\"{path}\"{current}>{label}</a>"));
     }
     if frame.logged_in {
-        out.push_str(&format!(
-            "<form method=\"post\" action=\"/prefs\" class=\"inline prefs\">{}<input type=\"hidden\" name=\"back\" value=\"{}\"><label>Layout <select name=\"layout\">",
-            csrf_field(frame.csrf),
-            escape(frame.path)
-        ));
-        for layout in frame.layouts {
-            let selected = if layout.id == frame.layout.id { " selected" } else { "" };
-            out.push_str(&format!("<option value=\"{}\"{selected}>{}</option>", escape(&layout.id), escape(&layout.title)));
-        }
-        out.push_str("</select></label><label>Theme <select name=\"theme\">");
-        for theme in ["auto", "light", "dark"] {
-            let selected = if theme == frame.theme { " selected" } else { "" };
-            out.push_str(&format!("<option value=\"{theme}\"{selected}>{theme}</option>"));
-        }
-        out.push_str("</select></label><button type=\"submit\" class=\"secondary\">Use</button></form>");
         out.push_str(&format!(
             "<form method=\"post\" action=\"/logout\" class=\"inline\">{}<button type=\"submit\" class=\"secondary\">Log out</button></form>",
             csrf_field(frame.csrf)
@@ -499,32 +439,64 @@ pub const KEEP_SCRIPT: &str = include_str!("../keep.js");
 /// once, that time is nearly up (UI-30): long enough to find Keep.
 pub const KEEP_WARNING_SECONDS: u64 = 20;
 
-/// The side nav of a page drawn as cards (the Dashboard): the brand, then a
-/// pill per view this role may see, each an icon and its label, `here`
-/// marked current. A rail at the left on a wide screen; the stylesheet
-/// moves it to a tab bar at the bottom of a phone.
-pub fn side_nav(role: Option<crate::roles::Role>, here: crate::roles::View, out: &mut String) {
+/// The entries of the one nav, in order: Dashboard, Status (the page of
+/// what waits and how the network has been), then Control, Learn and the
+/// add-ons' views this build has, each only when `role` may open it.
+pub fn nav_entries(role: Option<crate::roles::Role>) -> Vec<(&'static str, &'static str)> {
     use crate::roles::View;
+    let mut out = Vec::new();
+    for view in crate::roles::shown_to(role) {
+        out.push((view.path(), view.label()));
+        if view == View::Dashboard && role.is_some_and(|r| crate::roles::may(r, &actix_web::http::Method::GET, STATUS_PATH)) {
+            out.push((STATUS_PATH, "Status"));
+        }
+    }
+    out
+}
+
+/// The Status page's address: what waits for the owner, and how the
+/// network has been.
+pub const STATUS_PATH: &str = "/";
+
+/// Is the nav entry at `entry` the one the page at `path` belongs to?
+/// Status only on itself; a view on every page under it.
+pub fn nav_current(entry: &str, path: &str) -> bool {
+    let path = path.split(['?', '#']).next().unwrap_or(path);
+    if entry == STATUS_PATH || path == STATUS_PATH {
+        return entry == path;
+    }
+    crate::roles::view_of(path).path() == entry
+}
+
+/// The side nav of every page in the shell: the brand, then a pill per
+/// entry of [`nav_entries`], each an icon and its label, the one `path`
+/// belongs to marked current, and Log out at the foot when logged in. A
+/// rail at the left on a wide screen; the stylesheet moves it to a tab bar
+/// at the bottom of a phone (Log out is then on the Control page).
+pub fn side_nav(role: Option<crate::roles::Role>, path: &str, logout_csrf: Option<&str>, out: &mut String) {
     use icons::Icon;
-    let icon = |view: View| match view {
-        View::Dashboard => Icon::Grid,
-        View::Control => Icon::Sliders,
-        View::Learn => Icon::Book,
-        View::Home => Icon::House,
-        View::Developer => Icon::Code,
+    let icon = |entry: &str| match entry {
+        "/live" => Icon::Grid,
+        STATUS_PATH => Icon::Pulse,
+        "/control" => Icon::Sliders,
+        "/learn" => Icon::Book,
+        "/household" => Icon::House,
+        _ => Icon::Code,
     };
     out.push_str(&format!(
         "<nav class=\"dash-nav\" aria-label=\"Views\"><a class=\"dash-brand\" href=\"{}\"><span class=\"mark\" aria-hidden=\"true\"></span><span>wick-router</span></a><ul>",
         crate::roles::home_of(role)
     ));
-    for view in crate::roles::shown_to(role) {
-        let current = if view == here { " aria-current=\"page\"" } else { "" };
+    for (entry, label) in nav_entries(role) {
+        let current = if nav_current(entry, path) { " aria-current=\"page\"" } else { "" };
+        out.push_str(&format!("<li><a class=\"pill\" href=\"{entry}\"{current}>{}<span>{label}</span></a></li>", icon(entry).svg()));
+    }
+    out.push_str("</ul>");
+    if let Some(csrf) = logout_csrf {
         out.push_str(&format!(
-            "<li><a class=\"pill\" href=\"{}\"{current}>{}<span>{}</span></a></li>",
-            view.path(),
-            icon(view).svg(),
-            view.label()
+            "<form method=\"post\" action=\"/logout\" class=\"dash-logout\">{}<button type=\"submit\" class=\"secondary\">Log out</button></form>",
+            csrf_field(csrf)
         ));
     }
-    out.push_str("</ul></nav>");
+    out.push_str("</nav>");
 }

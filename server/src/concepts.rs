@@ -327,10 +327,8 @@ mod tests {
         for layout in &layouts {
             let frame = crate::html::Frame {
                 layout,
-                layouts: &layouts,
                 current: None,
                 machine: "simulated",
-                mode: crate::config::Mode::Observe,
                 csrf: "t",
                 logged_in: true,
                 role: Some(crate::roles::Role::Admin),

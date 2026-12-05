@@ -122,7 +122,16 @@ pub fn routes(config: &mut web::ServiceConfig) {
         .route("/live", web::get().to(show))
         .route("/api/live", web::get().to(json))
         .route("/live.js", web::get().to(script))
-        .route("/dash.css", web::get().to(dash_style));
+        .route("/dash.css", web::get().to(dash_style))
+        .route("/favicon.svg", web::get().to(favicon));
+}
+
+/// The mark as the tab's icon: a lit dot with two rings of signal.
+pub const FAVICON: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 32 32\"><rect width=\"32\" height=\"32\" rx=\"9\" fill=\"#a8325a\"/><g fill=\"none\" stroke=\"#fff\" stroke-width=\"2.2\" stroke-linecap=\"round\"><path d=\"M10 15a7 7 0 0 1 7 7\" opacity=\".9\"/><path d=\"M10 9a13 13 0 0 1 13 13\" opacity=\".6\"/></g><circle cx=\"10.5\" cy=\"21.5\" r=\"2.6\" fill=\"#fff\"/></svg>";
+
+/// `GET /favicon.svg`: the tab's icon, for every visitor.
+async fn favicon() -> HttpResponse {
+    HttpResponse::Ok().content_type("image/svg+xml").insert_header(("cache-control", "max-age=86400")).body(FAVICON)
 }
 
 /// What the live page keeps between two updates, to make the uplink's
@@ -164,6 +173,11 @@ pub struct Live {
     /// The Dashboard's cards, each a thing with its state in one line
     /// ([`cards`]): what the page draws and the script rewrites.
     pub cards: Vec<Card>,
+    /// What the health monitor saw in the last day, newest first: the
+    /// Status page's own list (`verdict.rs`).
+    pub incidents: Vec<crate::verdict::Incident>,
+    /// The line at the top: internet, ad block, who is online.
+    pub verdict: crate::verdict::Verdict,
 }
 
 /// What the blocklist turned away and how the health checks stand, each
@@ -262,6 +276,8 @@ pub struct Router {
     pub up: Option<String>,
     /// wickd's own resident memory.
     pub wickd: Option<String>,
+    /// How many processors share the load (a load of 4 on 4 cores is full).
+    pub cores: Option<usize>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
@@ -330,6 +346,10 @@ pub struct Sources {
     /// wickd's own resident memory, in kB.
     pub wickd_kb: Option<u64>,
     pub every: u64,
+    /// The health monitor's drops of the last day (`verdict.rs`).
+    pub incidents: Vec<crate::verdict::Incident>,
+    /// How many processors the router has.
+    pub cores: Option<usize>,
 }
 
 /// Read one update: the device list's job looks first (outside the
@@ -374,11 +394,18 @@ pub fn gather(wick: &Wick, memory: &Mutex<Memory>) -> Live {
             waiting: crate::pages::waiting_lines(&life, wick.now()),
             wickd_kb: crate::auto_check::own_memory_kb(),
             every,
+            incidents: Vec::new(),
+            cores: std::thread::available_parallelism().ok().map(std::num::NonZeroUsize::get),
         }
     };
-    let latency_ms = lock(&wick.health).answer_times().into_iter().find_map(|(_, times)| times.detail.latest().and_then(|s| s.value));
+    let (latency_ms, incidents) = {
+        let monitor = lock(&wick.health);
+        let day = monitor.rules().get(&wick_router::monitoring::drops::DAY_HOURS) * 3_600;
+        let latency = monitor.answer_times().into_iter().find_map(|(_, times)| times.detail.latest().and_then(|s| s.value));
+        (latency, crate::verdict::incidents(monitor.events(), crate::auto_check::unix_now(), day))
+    };
     let said = Arc::clone(&sources.said);
-    let mut live = read(Sources { latency_ms, ..sources }, wick.machine.as_ref(), &mut memory);
+    let mut live = read(Sources { latency_ms, incidents, ..sources }, wick.machine.as_ref(), &mut memory);
     live.asks = asked_since(&said, began, wick.now());
     live
 }
@@ -455,6 +482,7 @@ pub fn read(sources: Sources, machine: &dyn Machine, memory: &mut Memory) -> Liv
         temperature: number("hottest_temperature").filter(|r| matches!(r, Reading::MilliCelsius(_))).map(Reading::text),
         up: up.map(crate::look::up_words),
         wickd: sources.wickd_kb.map(|kb| Reading::Bytes(kb.saturating_mul(1024)).text()),
+        cores: sources.cores,
     };
 
     let shield = Shield {
@@ -478,8 +506,17 @@ pub fn read(sources: Sources, machine: &dyn Machine, memory: &mut Memory) -> Liv
         waiting,
         mode: sources.mode,
         cards: Vec::new(),
+        incidents: sources.incidents,
+        verdict: crate::verdict::Verdict::default(),
     };
     live.cards = cards(&live);
+    live.verdict = crate::verdict::verdict(&crate::verdict::Facts {
+        internet_good: live.internet.good,
+        answers: live.internet.latency.is_some(),
+        blocked: live.shield.blocked.as_deref(),
+        devices: live.house.count,
+        incidents: &live.incidents,
+    });
     live
 }
 
@@ -760,21 +797,23 @@ pub enum Tile {
 }
 
 impl Tile {
+    /// Its title: what it is in plain words, the expert term beside a
+    /// metaphor, so a power user finds the uplink and a family the way in.
     pub fn title(self) -> &'static str {
         match self {
-            Tile::WayIn => "Way in",
+            Tile::WayIn => "Way in (uplink)",
             Tile::Speed => "Speed now",
-            Tile::Ping => "Ping",
-            Tile::Signal => "Signal",
+            Tile::Ping => "Answer time (ping)",
+            Tile::Signal => "Router's own signal",
             Tile::Devices => "Devices online",
-            Tile::Wifi => "Wi-Fi out",
-            Tile::Wired => "Wired out",
+            Tile::Wifi => "On Wi-Fi",
+            Tile::Wired => "On a cable",
             Tile::AdBlock => "Ad block",
             Tile::BlockedToday => "Blocked today",
             Tile::TopBlocked => "Top blocked",
             Tile::Health => "Health checks",
             Tile::Waiting => "Waiting for you",
-            Tile::Load => "Load",
+            Tile::Load => "Router's work (load)",
             Tile::Temperature => "Temperature",
             Tile::Mode => "Mode",
         }
@@ -810,33 +849,29 @@ impl Tile {
     }
 
     /// Where the card's one button goes, and what it says to a screen
-    /// reader. Only a link to the controls or a page: a change is made
-    /// there, through its plan, never from the Dashboard.
-    pub fn opens(self) -> Option<(&'static str, &'static str)> {
+    /// reader (each name is its own, so a list of links reads well). Only a
+    /// link to the controls or a page: a change is made there, through its
+    /// plan, never from the Dashboard. Every card leads somewhere.
+    pub fn opens(self) -> (&'static str, &'static str) {
         match self {
-            Tile::WayIn => Some(("/control#section-internet", "Internet controls")),
-            Tile::Devices => Some(("/control#section-devices", "Devices controls")),
-            Tile::Wifi | Tile::Wired => Some(("/control#section-home", "Home network controls")),
-            Tile::AdBlock => Some(("/control#section-privacy", "Ad block controls")),
-            Tile::Health => Some(("/c/health-checks", "Health checks")),
-            Tile::Waiting => Some(("/", "What waits for you")),
-            Tile::Mode => Some(("/control#section-router", "System controls")),
-            _ => None,
+            Tile::WayIn => ("/control#section-internet", "Internet controls"),
+            Tile::Speed => ("/graphs", "Live speed of each connection"),
+            Tile::Ping | Tile::Health => ("/c/health-checks", "Health checks"),
+            Tile::Signal => ("/#section-monitor", "How the network has been"),
+            Tile::Devices => ("/control#section-devices", "Devices controls"),
+            Tile::Wifi => ("/control#section-home", "Wi-Fi controls"),
+            Tile::Wired => ("/control#section-home", "Wired port controls"),
+            Tile::AdBlock => ("/c/blocklist", "Ad block lists"),
+            Tile::BlockedToday => ("/c/blocklist#section-report", "Ad block counting"),
+            Tile::TopBlocked => ("/c/blocklist#section-report", "Names blocked most"),
+            Tile::Waiting => ("/", "Status: what waits for you"),
+            Tile::Load | Tile::Temperature => ("/#section-auto-check", "Router check-up"),
+            Tile::Mode => ("/control#section-mode", "Mode: look-only or apply"),
         }
     }
 }
 
-/// A card's state, shown by its icon tile and its colour, and always also
-/// in its words: on (lit, an accent tile and a full bar), off (muted), warn
-/// (amber), fault (red).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Lit {
-    On,
-    Off,
-    Warn,
-    Fault,
-}
+pub use crate::verdict::Lit;
 
 /// One card of one update.
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -924,11 +959,11 @@ fn card(tile: Tile, lit: Lit, line: String, level: Option<u8>) -> Card {
 /// Every card of one update, from what it read, section by section. Pure:
 /// the same update gives the same cards (a test reads them).
 pub fn cards(live: &Live) -> Vec<Card> {
-    let mut out = internet_cards(&live.internet);
+    let mut out = internet_cards(live);
     out.extend(house_cards(&live.house));
     out.extend(shield_cards(&live.shield));
     out.push(match live.waiting.count {
-        0 => card(Tile::Waiting, Lit::Off, "Nothing waits for you".into(), None),
+        0 => card(Tile::Waiting, Lit::On, "Nothing to decide".into(), None),
         _ => card(Tile::Waiting, Lit::Warn, live.waiting.line.clone(), None),
     });
     out.extend(router_cards(&live.router, &live.mode));
@@ -938,26 +973,41 @@ pub fn cards(live: &Live) -> Vec<Card> {
     out
 }
 
-/// The way in: up or down, speed, ping and (on Wi-Fi) the signal.
-fn internet_cards(i: &Internet) -> Vec<Card> {
+/// Is a drop of `kind` (its word) going on now, as the monitor sees it?
+fn going_on(live: &Live, kind: &str) -> bool {
+    live.incidents.iter().any(|i| i.ongoing() && i.kind == kind)
+}
+
+/// The way in: up or down, speed, ping and (on Wi-Fi) the signal. A drop
+/// the monitor sees now colours the card it is about, whatever the last
+/// reading said, so the cards never contradict the Status page.
+fn internet_cards(live: &Live) -> Vec<Card> {
+    let i = &live.internet;
+    let outage = going_on(live, "outage");
     let mut out = vec![match i.good {
+        _ if outage => card(Tile::WayIn, Lit::Fault, "Down now: see Status".into(), None),
         Some(true) => card(Tile::WayIn, Lit::On, format!("Up · {}", i.uplink.as_deref().unwrap_or("the way in")), None),
         Some(false) => card(Tile::WayIn, Lit::Fault, format!("Down · {}", i.says.as_deref().unwrap_or("no answer")), None),
-        None => card(Tile::WayIn, Lit::Off, "Not checked yet".into(), None),
+        None if i.latency.is_some() => card(Tile::WayIn, Lit::On, "Up: health checks answer".into(), None),
+        None => card(Tile::WayIn, Lit::Off, "Not checked: add a health check".into(), None),
     }];
     out.push(match (&i.down, &i.up) {
         (Some(down), Some(up)) => card(Tile::Speed, Lit::On, format!("↓ {down} · ↑ {up}"), None),
-        _ => card(Tile::Speed, Lit::Off, "Speed from the next update".into(), None),
+        _ => card(Tile::Speed, Lit::Off, "Measured from the next update".into(), None),
     });
+    let slow = going_on(live, "slowdown");
     out.push(match i.latency.as_deref().and_then(|l| lead_number(l).map(|ms| (l, ms))) {
+        Some((l, _)) if slow => card(Tile::Ping, Lit::Warn, format!("{l} now · slower than usual lately"), None),
         Some((l, ms)) if ms < 150.0 => card(Tile::Ping, Lit::On, format!("{l} · quick"), None),
         Some((l, ms)) if ms < 400.0 => card(Tile::Ping, Lit::Warn, format!("{l} · slow"), None),
         Some((l, _)) => card(Tile::Ping, Lit::Fault, format!("{l} · very slow"), None),
-        None => card(Tile::Ping, Lit::Off, "No check armed".into(), None),
+        None => card(Tile::Ping, Lit::Off, "No health check set up".into(), None),
     });
     if let Some((s, dbm)) = i.signal.as_deref().and_then(|s| lead_number(s).map(|d| (s, d))) {
         let level = Some(level_of(dbm, -95.0, -40.0));
+        let dropped = going_on(live, "signal drop") || going_on(live, "link rate drop");
         out.push(match dbm {
+            _ if dropped => card(Tile::Signal, Lit::Warn, format!("Weaker than usual · {s}"), level),
             d if d >= -67.0 => card(Tile::Signal, Lit::On, format!("Strong · {s}"), level),
             d if d >= -80.0 => card(Tile::Signal, Lit::Warn, format!("Fair · {s}"), level),
             _ => card(Tile::Signal, Lit::Fault, format!("Weak · {s}"), level),
@@ -985,47 +1035,57 @@ fn house_cards(h: &House) -> Vec<Card> {
     out
 }
 
-/// Ad block and the health checks.
+/// Ad block and the health checks. Ad block off is a warning: it is the
+/// most important privacy fact on the page.
 fn shield_cards(b: &Shield) -> Vec<Card> {
     let mut out = Vec::new();
     out.push(match b.blocked.as_deref().filter(|n| lead_number(n).is_some_and(|n| n > 0.0)) {
-        Some(n) => card(Tile::AdBlock, Lit::On, format!("Blocking · {n} names"), None),
-        None => card(Tile::AdBlock, Lit::Off, "Off".into(), None),
+        Some(n) => card(Tile::AdBlock, Lit::On, format!("On · {n} names blocked"), None),
+        None => card(Tile::AdBlock, Lit::Warn, "Off: ads and trackers get through".into(), None),
     });
     out.push(match &b.turned_away {
         Some(n) => card(Tile::BlockedToday, Lit::On, format!("{n} turned away"), None),
-        None => card(Tile::BlockedToday, Lit::Off, "Not counting".into(), None),
+        None => card(Tile::BlockedToday, Lit::Off, "Not counted: switch counting on".into(), None),
     });
     out.push(match b.top.first() {
         Some((name, times)) => card(Tile::TopBlocked, Lit::On, format!("{name} · {times}"), None),
-        None => card(Tile::TopBlocked, Lit::Off, "None yet".into(), None),
+        None => card(Tile::TopBlocked, Lit::Off, "Nothing counted yet".into(), None),
     });
 
     let down = b.checks_down.as_deref().and_then(lead_number).unwrap_or(0.0);
     out.push(match (&b.checks_up, &b.checks_down) {
         (up, Some(d)) if down > 0.0 => card(Tile::Health, Lit::Fault, format!("{d} down · {} up", up.as_deref().unwrap_or("0")), None),
         (Some(up), _) => card(Tile::Health, Lit::On, format!("All {up} up"), None),
-        _ => card(Tile::Health, Lit::Off, "No check armed".into(), None),
+        _ => card(Tile::Health, Lit::Off, "None set up yet".into(), None),
     });
     out
+}
+
+/// How busy the router is, for each of its processors: 0.7 a core is
+/// calm, up to 1 busy, above that work waits. With the cores not known,
+/// one core is assumed (the strictest).
+fn load_state(load: f64, cores: Option<usize>) -> (Lit, &'static str, f64) {
+    let per_core = load / cores.unwrap_or(1).max(1) as f64;
+    let (lit, word) = if per_core < 0.7 {
+        (Lit::On, "Calm")
+    } else if per_core <= 1.0 {
+        (Lit::Warn, "Busy")
+    } else {
+        (Lit::Fault, "Overloaded")
+    };
+    (lit, word, per_core)
 }
 
 /// The router itself: load, temperature and the mode.
 fn router_cards(r: &Router, mode: &str) -> Vec<Card> {
     let mut out = Vec::new();
-    let memory = r.memory.as_deref().map(|m| format!(" · memory {m}")).unwrap_or_default();
-    out.push(match r.busy.as_deref().and_then(|b| lead_number(b).map(|n| (b, n))) {
-        Some((b, n)) => {
-            let lit = if n < 1.5 {
-                Lit::On
-            } else if n < 3.0 {
-                Lit::Warn
-            } else {
-                Lit::Fault
-            };
-            card(Tile::Load, lit, format!("{b}{memory}"), Some(level_of(n, 0.0, 2.0)))
+    out.push(match r.busy.as_deref().and_then(lead_number) {
+        Some(n) => {
+            let (lit, word, per_core) = load_state(n, r.cores);
+            let cores = r.cores.map(|c| format!(" on {c} cores")).unwrap_or_default();
+            card(Tile::Load, lit, format!("{word} · {n:.2}{cores}"), Some(level_of(per_core, 0.0, 1.0)))
         }
-        None => card(Tile::Load, Lit::Off, "Not read".into(), None),
+        None => card(Tile::Load, Lit::Off, "Not read yet".into(), None),
     });
     out.push(match r.temperature.as_deref().and_then(|t| lead_number(t).map(|c| (t, c))) {
         Some((t, c)) => {
@@ -1038,36 +1098,36 @@ fn router_cards(r: &Router, mode: &str) -> Vec<Card> {
             };
             card(Tile::Temperature, lit, format!("{t} · {word}"), Some(level_of(c, 20.0, 90.0)))
         }
-        None => card(Tile::Temperature, Lit::Off, "No sensor read".into(), None),
+        None => card(Tile::Temperature, Lit::Off, "This router has no sensor".into(), None),
     });
-    let on_for = r.up.as_deref().map(|u| format!(" · on for {}", u.split(" (").next().unwrap_or(u))).unwrap_or_default();
     out.push(match mode {
-        "apply" => card(Tile::Mode, Lit::On, format!("Apply mode{on_for}"), None),
-        _ => card(Tile::Mode, Lit::Off, format!("Observe mode{on_for}"), None),
+        "apply" => card(Tile::Mode, Lit::On, "Apply: plans change the router".into(), None),
+        _ => card(Tile::Mode, Lit::Off, "Look-only: plans are made, not run".into(), None),
     });
     out
 }
 
-/// The whole page, drawn from one update: a side nav of the views this
-/// role may see, then the groups of cards. Every card carries
-/// `data-tile`, and the script rewrites its state and line in place; the
-/// device rows are rebuilt from the list. Without the script it is a
-/// snapshot and says so.
+/// The whole page, drawn from one update: the shell's side nav, the
+/// verdict line and the recent problems, a legend of the colours, then the
+/// groups of cards. Every card carries `data-tile`, and the script
+/// rewrites its state and line in place; the device rows are rebuilt from
+/// the list. Without the script it is a snapshot and says so.
 pub fn page(live: &Live, theme: Option<&str>, role: Option<crate::roles::Role>) -> String {
     let script = format!(
-        "<link rel=\"stylesheet\" href=\"{}\"><script src=\"{}\" defer></script>",
+        "<link rel=\"icon\" href=\"/favicon.svg\" type=\"image/svg+xml\"><link rel=\"stylesheet\" href=\"{}\"><script src=\"{}\" defer></script>",
         crate::assets::asset_url("/dash.css"),
         crate::assets::asset_url("/live.js")
     );
     let mut out = crate::html::bare_page_start("Dashboard", theme, &script, None);
-    out.push_str("<a class=\"skip\" href=\"#main\">Skip to the page</a><div class=\"dash\">");
-    crate::html::side_nav(role, crate::roles::View::Dashboard, &mut out);
+    out.push_str("<a class=\"skip\" href=\"#main\">Skip to the page</a><div class=\"dash shell\">");
+    crate::html::side_nav(role, "/live", None, &mut out);
     let _ = write!(
         out,
         "<main id=\"main\" class=\"live dash-main\" data-every=\"{}\"><header class=\"dash-head\"><h1>Dashboard</h1><p class=\"live-note\" id=\"live-note\">A snapshot read at <span data-live=\"at\">{}</span>. Reload the page to read again.</p><p class=\"sr-only\" id=\"live-state\" role=\"status\"></p></header>",
         live.every,
         escape(&live.at)
     );
+    draw_verdict(live, role, &mut out);
     for group in Group::ALL {
         let _ = write!(
             out,
@@ -1083,39 +1143,126 @@ pub fn page(live: &Live, theme: Option<&str>, role: Option<crate::roles::Role>) 
     // "Learn more" is drawn only when the Learn add-on is built in: without
     // it /learn is a 404 (UI-3).
     let learn = if crate::roles::View::Learn.built() {
-        format!(" · <a href=\"{}\">Learn more</a>", crate::roles::LEARN_DASHBOARD)
+        format!(" · <a href=\"{}\">How to read the Dashboard</a>", crate::roles::LEARN_DASHBOARD)
     } else {
         String::new()
     };
     let _ = write!(
         out,
-        "<footer class=\"dash-foot\"><span data-live=\"asks\">{}</span> questions asked{learn}</footer></main></div></body></html>",
+        "<footer class=\"dash-foot\"><span data-live=\"asks\">{}</span> readings from the router this update{learn}</footer></main></div></body></html>",
         live.asks
     );
     out
 }
 
+/// The word a colour stands for, so a state is never told by colour alone.
+pub fn lit_word(lit: Lit) -> &'static str {
+    match lit {
+        Lit::On => "OK",
+        Lit::Warn => "Needs a look",
+        Lit::Fault => "Problem",
+        Lit::Off => "Off or not known",
+    }
+}
+
+fn lit_name(lit: Lit) -> &'static str {
+    match lit {
+        Lit::On => "on",
+        Lit::Off => "off",
+        Lit::Warn => "warn",
+        Lit::Fault => "fault",
+    }
+}
+
+/// The verdict: one line (internet, ad block, who is online, problems of
+/// the last day), each part a link; it is the page's one polite live
+/// region, and the script rewrites it only when its words change. Then
+/// the problems the monitor saw (the Status page's own list), and the
+/// colours' legend.
+fn draw_verdict(live: &Live, role: Option<crate::roles::Role>, out: &mut String) {
+    let v = &live.verdict;
+    let allowed = |path: &str| role.is_some_and(|r| crate::roles::may(r, &actix_web::http::Method::GET, path));
+    let _ = write!(
+        out,
+        "<section class=\"verdict\" data-lit=\"{}\" aria-labelledby=\"verdict-title\"><h2 class=\"sr-only\" id=\"verdict-title\">In one line</h2><p class=\"verdict-line\" id=\"verdict-line\" role=\"status\" aria-live=\"polite\" data-line=\"{}\">",
+        lit_name(v.lit),
+        escape(&v.line)
+    );
+    for part in &v.parts {
+        let word = lit_word(part.lit);
+        if allowed(part.href) {
+            let _ = write!(
+                out,
+                "<a class=\"chip\" data-lit=\"{}\" href=\"{}\" title=\"{word}\">{}</a>",
+                lit_name(part.lit),
+                part.href,
+                escape(&part.words)
+            );
+        } else {
+            let _ = write!(out, "<span class=\"chip\" data-lit=\"{}\" title=\"{word}\">{}</span>", lit_name(part.lit), escape(&part.words));
+        }
+    }
+    out.push_str("</p><ol class=\"incidents\" id=\"incidents\" aria-label=\"Problems in the last day\">");
+    for incident in live.incidents.iter().take(crate::verdict::INCIDENTS_SHOWN) {
+        draw_incident(incident, out);
+    }
+    out.push_str("</ol>");
+    if allowed(crate::html::STATUS_PATH) {
+        out.push_str("<p class=\"dash-links\"><a href=\"/#section-monitor\">Every problem, with the timeline, on Status</a></p>");
+    }
+    out.push_str("<p class=\"legend\" aria-label=\"What the colours mean\">");
+    for lit in [Lit::On, Lit::Warn, Lit::Fault, Lit::Off] {
+        let _ = write!(out, "<span class=\"key\" data-lit=\"{}\">{}</span>", lit_name(lit), lit_word(lit));
+    }
+    out.push_str("</p></section>");
+}
+
+/// One problem: going on or over, what and when (the time in UTC, which
+/// the script shows in the reader's own time), and what was read.
+fn draw_incident(i: &crate::verdict::Incident, out: &mut String) {
+    let (lit, state) = if i.ongoing() { ("fault", "Going on") } else { ("warn", "Over") };
+    let stamp = |at: u64| wick_router::journal::utc_timestamp(std::time::UNIX_EPOCH + Duration::from_secs(at));
+    let time = |at: u64| {
+        let full = stamp(at);
+        let short = full.get(11..16).unwrap_or(&full).to_string();
+        format!("<time datetime=\"{}\" data-local>{short} UTC</time>", escape(&full))
+    };
+    let when = match i.ended {
+        Some(end) => format!("from {} to {}", time(i.started), time(end)),
+        None => format!("since {}", time(i.started)),
+    };
+    let _ = write!(
+        out,
+        "<li data-lit=\"{lit}\"><span class=\"chip\" data-lit=\"{lit}\">{state}</span> <span>{} of {} {when}: {}</span></li>",
+        escape(i.kind),
+        escape(&i.what),
+        escape(&i.says)
+    );
+}
+
 /// One card: its face (icon tile, title and state line), which the script
 /// turns into a button that opens the card in place (without the script it
-/// is plain text, not a button that does nothing), its one link if it has one this role may follow, its
-/// level bar, and what it shows opened. The server draws the opened part
-/// visible, so the page without the script still shows it; the script
-/// folds every card and opens one at a time.
+/// is plain text, not a button that does nothing), its one link (to a page
+/// this role may open), its level bar, and what it shows opened. The
+/// server draws the opened part visible, so the page without the script
+/// still shows it; the script folds every card and opens one at a time.
 fn draw_card(card: &Card, live: &Live, role: Option<crate::roles::Role>, out: &mut String) {
     let tile = card.tile;
     let name = serde_json::to_value(tile).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default();
-    let lit = serde_json::to_value(card.lit).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default();
+    let lit = lit_name(card.lit);
     let level = card.level.map(|l| l.to_string()).unwrap_or_default();
     let _ = write!(
         out,
-        "<article class=\"tile\" data-tile=\"{name}\" data-lit=\"{lit}\" data-level=\"{level}\" aria-labelledby=\"tile-{name}\"><div class=\"tile-face\" data-controls=\"more-{name}\"><span class=\"tile-icon\">{}</span><span class=\"tile-text\"><span class=\"tile-title\" id=\"tile-{name}\">{}</span><span class=\"tile-line\">{}</span></span></div>",
+        "<article class=\"tile\" data-tile=\"{name}\" data-lit=\"{lit}\" data-level=\"{level}\" aria-labelledby=\"tile-{name}\"><div class=\"tile-face\" data-controls=\"more-{name}\"><span class=\"tile-icon\">{}</span><span class=\"tile-text\"><span class=\"tile-title\" id=\"tile-{name}\">{}</span><span class=\"tile-line\">{}</span><span class=\"sr-only tile-state\"> ({})</span></span></div>",
         tile.icon().svg(),
         tile.title(),
-        escape(&card.line)
+        escape(&card.line),
+        lit_word(card.lit)
     );
     let allowed = |path: &str| role.is_some_and(|r| crate::roles::may(r, &actix_web::http::Method::GET, path));
-    let opens = tile.opens().filter(|(href, _)| allowed(href));
-    if let Some((href, label)) = opens {
+    let (href, label) = tile.opens();
+    let opens = allowed(href);
+    if opens {
         let _ = write!(out, "<a class=\"tile-act\" href=\"{href}\" aria-label=\"{label}\" title=\"{label}\">{}</a>", Icon::Chevron.svg());
     }
     out.push_str("<span class=\"tile-level\" aria-hidden=\"true\"></span>");
@@ -1125,16 +1272,17 @@ fn draw_card(card: &Card, live: &Live, role: Option<crate::roles::Role>, out: &m
     } else {
         draw_details(&card.more, out);
     }
-    if let Some((href, label)) = opens {
+    if opens {
         let _ = write!(out, "<p class=\"dash-links\"><a href=\"{href}\">Open {label}</a></p>");
     }
     out.push_str("</div></article>");
 }
 
-/// An opened card's lines, as a list of terms and values.
+/// An opened card's lines, as a list of terms and values; with none, it
+/// says the card's page has the rest.
 fn draw_details(more: &[Detail], out: &mut String) {
     if more.is_empty() {
-        out.push_str("<dl class=\"tile-dl\"><dt>Nothing more</dt><dd>known yet</dd></dl>");
+        out.push_str("<p class=\"live-empty\">Its page below has the rest.</p><dl class=\"tile-dl\" hidden></dl>");
         return;
     }
     out.push_str("<dl class=\"tile-dl\">");
@@ -1155,17 +1303,14 @@ fn draw_devices(live: &Live, out: &mut String) {
         out.push_str("<p class=\"live-empty\" id=\"live-empty\">No device is at home now.</p>");
     }
     let more = if live.more > 0 { format!("{} more, quieter, on the Devices page.", live.more) } else { String::new() };
-    let _ = write!(
-        out,
-        "<p class=\"dash-links\"><span data-live=\"more\">{more}</span> <a href=\"/graphs\">Live speed of each connection</a></p>"
-    );
+    let _ = write!(out, "<p class=\"dash-links\"><span data-live=\"more\">{more}</span></p>");
 }
 
 /// A row's speed when no station list counts the device.
 const CABLE_WORDS: &str = "on a cable: its speed is on Usage";
 
 /// A row's speed before two updates were read.
-const NEXT_WORDS: &str = "speed from the next update";
+const NEXT_WORDS: &str = "speed: measured at the next update";
 
 /// One device's row: its name, its speed now, then the rest small.
 fn draw_row(row: &Row, out: &mut String) {
@@ -1289,6 +1434,8 @@ mod tests {
             waiting: vec!["Wi-Fi asks to change its channel.".into()],
             wickd_kb: Some(6_000),
             every: 2,
+            incidents: Vec::new(),
+            cores: Some(4),
         }
     }
 
@@ -1322,12 +1469,16 @@ mod tests {
         assert!(!html.contains("style=\"") && !html.contains("<script>"), "the content security policy allows neither");
         assert!(html.contains("A snapshot read at"), "without the script it says it is a snapshot");
         assert!(html.contains("ads.example · 41"), "the top blocked name: {html}");
-        assert!(html.contains("Observe mode"), "the mode: {html}");
-        for area in ["internet", "devices", "privacy", "router"] {
+        assert!(html.contains("Look-only: plans are made, not run"), "the mode: {html}");
+        for area in ["internet", "devices", "home", "mode"] {
             assert!(html.contains(&format!("href=\"/control#section-{area}\"")), "each group links to its control: {area}");
         }
+        for tile in &live.cards {
+            assert!(html.contains(&format!("href=\"{}\"", tile.tile.opens().0)), "every card leads somewhere: {:?}", tile.tile);
+        }
+        assert!(html.contains("data-line=\"Internet OK · Ad block off · 1 device online\""), "the verdict: {html}");
         assert!(!html.contains("One way in"), "explanations live in Learn");
-        assert_eq!(html.contains("Learn more"), cfg!(feature = "learn"), "the link only where /learn exists");
+        assert_eq!(html.contains("How to read the Dashboard"), cfg!(feature = "learn"), "the link only where /learn exists");
         assert!(html.contains("aria-label=\"Views\"") && html.contains("aria-current=\"page\""), "the side nav: {html}");
         let developer = page(&live, None, Some(crate::roles::Role::Developer));
         assert!(!developer.contains("href=\"/control#"), "no button to a place this role may not open");
@@ -1339,16 +1490,19 @@ mod tests {
         live.internet = Internet { good: Some(false), says: Some("no answer from 1.1.1.1".into()), ..Internet::default() };
         live.router.temperature = Some("88.0 °C".into());
         live.router.busy = Some("2.10".into());
+        live.router.cores = Some(3);
         live.shield.checks_up = Some("2".into());
         live.shield.checks_down = Some("1".into());
         let cards = cards(&live);
         let of = |tile: Tile| cards.iter().find(|c| c.tile == tile).cloned().unwrap_or_else(|| panic!("{tile:?} in {cards:?}"));
         assert_eq!((of(Tile::WayIn).lit, of(Tile::WayIn).line.as_str()), (Lit::Fault, "Down · no answer from 1.1.1.1"));
         assert_eq!((of(Tile::Temperature).lit, of(Tile::Temperature).line.as_str()), (Lit::Fault, "88.0 °C · hot"));
-        assert_eq!((of(Tile::Load).lit, of(Tile::Load).level), (Lit::Warn, Some(10)));
+        assert_eq!((of(Tile::Load).lit, of(Tile::Load).level), (Lit::Warn, Some(7)), "2.1 on 3 cores is busy, not an alarm");
+        assert_eq!(load_state(2.1, Some(16)).0, Lit::On, "the same load on 16 cores is calm");
+        assert_eq!(load_state(2.1, None).0, Lit::Fault, "cores not known: one is assumed");
         assert_eq!(of(Tile::Health).line, "1 down · 2 up");
-        assert_eq!((of(Tile::AdBlock).lit, of(Tile::AdBlock).line.as_str()), (Lit::Off, "Off"));
-        assert_eq!((of(Tile::Mode).lit, of(Tile::Mode).line.as_str()), (Lit::Off, "Observe mode"));
+        assert_eq!((of(Tile::AdBlock).lit, of(Tile::AdBlock).line.as_str()), (Lit::Warn, "Off: ads and trackers get through"));
+        assert_eq!((of(Tile::Mode).lit, of(Tile::Mode).line.as_str()), (Lit::Off, "Look-only: plans are made, not run"));
         assert!(!cards.iter().any(|c| c.tile == Tile::Signal), "no signal card on a cable");
         for card in &cards {
             assert!(!card.line.is_empty(), "every card says its state: {card:?}");
@@ -1490,8 +1644,9 @@ mod tests {
         let json = serde_json::to_string(&live).unwrap_or_default();
         eprintln!("live: {} bytes of JSON, {} of page, {took:?} to read and draw", json.len(), html.len());
         // 2,048 before cards opened in place (2026-12-04); each card's
-        // detail lines added about 200 bytes on the recorded board.
-        assert!(json.len() < 2_560, "{json}");
+        // detail lines added about 200 bytes on the recorded board; the
+        // verdict line and its parts about 400 more (2026-12-05).
+        assert!(json.len() < 3_072, "{json}");
     }
 
     /// UI-5: a house of 13 devices (a phone each, a laptop, a TV, a few
@@ -1541,12 +1696,14 @@ mod tests {
         assert!(!html.contains("aria-expanded") && !html.contains("<button"), "no button the script has not made");
         assert!(html.contains("class=\"tile-face\" data-controls=\"more-devices\""), "{html}");
         assert!(html.contains("id=\"live-note\">") && html.contains("id=\"live-state\" role=\"status\""), "the note is not announced");
-        assert_eq!(html.matches("role=\"status\"").count(), 1, "one live region, for changes of state only");
+        assert!(html.contains("id=\"verdict-line\" role=\"status\" aria-live=\"polite\""), "the verdict is the polite summary");
+        assert_eq!(html.matches("role=\"status\"").count(), 2, "the verdict, and the quiet one for the update's own state");
         let (style, dash) = (html.find("/style.css?v=").unwrap_or(usize::MAX), html.find("/dash.css?v=").unwrap_or(0));
         assert!(style < dash, "the Dashboard's look after wick's own");
         assert!(html.contains("name=\"theme-color\" content=\"#000000\" media=\"(prefers-color-scheme: dark)\""), "{html}");
         let script = SCRIPT;
-        assert!(script.contains("announce('on'") && script.contains("announce('failed'"), "state changes are spoken, once each");
+        assert!(script.contains("announce('login'") && script.contains("announce('failed'"), "state changes are spoken, once each");
+        assert!(script.contains("verdict.dataset.line !== v.line"), "the verdict is rewritten only when its words change");
     }
 
     /// The colour of a `#rrggbb` as its relative luminance (WCAG 2.2).

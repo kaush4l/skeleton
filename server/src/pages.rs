@@ -160,6 +160,7 @@ pub fn routes(config: &mut web::ServiceConfig) {
         .route("/login", web::post().to(login))
         .route("/logout", web::post().to(logout))
         .route("/prefs", web::post().to(prefs))
+        .route("/admin/appearance", web::post().to(prefs))
         .route("/style.css", web::get().to(style))
         .route("/keep.js", web::get().to(script));
 }
@@ -291,16 +292,11 @@ fn draw(wick: &Wick, asked: &Asked, title: &str, here: &Here, body: Node<Action>
         Here::Item { layout: id, .. } => layouts.iter().find(|l| &l.id == id),
         _ => None,
     };
-    let layout = own.or_else(|| layout_named(wick, asked.layout.clone()))?;
+    let layout = crate::html::layout_for(&asked.path, layouts, own.or_else(|| layout_named(wick, asked.layout.clone()))?);
     let theme = asked.theme.clone().filter(|t| ["auto", "light", "dark"].contains(&t.as_str())).unwrap_or_else(|| "auto".into());
     let title_of = |job: &str| wick.about(job).map(|a| a.title).unwrap_or("a job");
     let mut banners = Vec::new();
-    if wick.guard.dev() {
-        banners.push(Node::card(vec![Node::row(vec![
-            Node::badge("development mode", Status::Warning),
-            Node::body("Login and the MCP token are switched off (--dev). This only works with the simulated machine."),
-        ])]));
-    }
+    banners.extend(crate::html::dev_line(wick.guard.dev(), &asked.path));
     // The lifecycle is held only to read the banners' facts; the journal's
     // tail and the drawing come after it is let go, so other pages do not
     // wait for this one to be drawn (research RQ-H2).
@@ -330,7 +326,7 @@ fn draw(wick: &Wick, asked: &Asked, title: &str, here: &Here, body: Node<Action>
             banners.push(schedule_banner(note, life.standing().note_is_news()));
         }
     }
-    let (machine, mode) = (life.machine_name(), life.mode());
+    let machine = life.machine_name();
     // A skinned frame shows the router at a glance (`look.rs`); only an
     // owner sees it. Its ways are taken now, its reads made after the
     // lifecycle is let go.
@@ -361,10 +357,8 @@ fn draw(wick: &Wick, asked: &Asked, title: &str, here: &Here, body: Node<Action>
     let glance = glance_ways.map(|ways| crate::look::glance_with(&ways, wick.machine.as_ref()));
     let frame = Frame {
         layout,
-        layouts,
         current,
         machine,
-        mode,
         csrf: visitor.csrf(),
         logged_in,
         role: visitor.role(),
@@ -479,7 +473,7 @@ pub(crate) async fn nothing_here(req: HttpRequest, wick: web::Data<Wick>) -> Htt
 /// `every_post_route_is_named_in_allowed_methods` reads their source so the
 /// two cannot drift apart.
 pub(crate) fn allowed_methods(path: &str) -> &'static str {
-    const POST_ONLY: [&str; 9] = [
+    const POST_ONLY: [&str; 12] = [
         "/keep",
         "/undo",
         "/logout",
@@ -489,6 +483,9 @@ pub(crate) fn allowed_methods(path: &str) -> &'static str {
         "/admin/revoke",
         "/admin/sign-out-everywhere",
         "/admin/auto-check",
+        "/admin/appearance",
+        "/admin/apply-mode",
+        "/admin/observe-mode",
     ];
     const PAGE_AND_POST: [&str; 4] = ["/login", "/backups", "/tunnel/new-end", crate::gate::IMPORT_PATH];
     let second = path.strip_prefix("/plans/").and_then(|rest| rest.split_once('/')).map(|(_, step)| step);
@@ -1817,7 +1814,8 @@ async fn prefs(req: HttpRequest, wick: web::Data<Wick>, form: Form) -> HttpRespo
         return message_with(&wick, &req, StatusCode::BAD_REQUEST, "Not changed", &says).await;
     }
     let mut response = HttpResponse::SeeOther();
-    response.insert_header((header::LOCATION, back_to(&value("back"))));
+    let back = if req.path() == "/admin/appearance" { "/control#section-appearance".to_string() } else { back_to(&value("back")) };
+    response.insert_header((header::LOCATION, back));
     let lasting = |name: &str, value: &str| format!("{}; Max-Age={}", set_cookie(name, value, "/"), PREFS_DAYS * 24 * 3600);
     if !layout.is_empty() {
         response.append_header((header::SET_COOKIE, lasting("wick_layout", &layout)));
@@ -1913,22 +1911,28 @@ mod tests {
     }
 
     /// The judge's check, on what is drawn, not on the JSON: open every
-    /// menu item of every layout, draw the menu (and, for an old page that
-    /// held several jobs, that page), follow nothing else, and every job's
-    /// page must be linked from somewhere.
+    /// menu item of every layout a skin draws, draw the menu (and, for an
+    /// old page that held several jobs, that page), follow nothing else,
+    /// and every job's page must be linked from somewhere. The shell draws
+    /// no menu of settings: there the Control page reaches every job.
     #[test]
     fn every_job_is_reachable_from_the_drawn_menus_of_every_layout() {
         let mut t = start("reach");
         let layouts = t.life.layouts().to_vec();
-        for layout in &layouts {
+        let pages: Vec<wick_core::About> = t.life.concepts().iter().map(|c| c.about()).collect();
+        let look = crate::views::Appearance { theme: "auto".into(), glass: true, layout: "simple".into(), layouts: &layouts };
+        let mut control = String::new();
+        html::node(&crate::views::control_screen(&pages, Some(false), "", &look), "t", &mut control);
+        let from_control: Vec<String> = links(&control).iter().filter_map(|l| job_of(l)).collect();
+        let missing: Vec<&str> = registry::all_ids().into_iter().filter(|id| !from_control.iter().any(|r| r == id)).collect();
+        assert!(missing.is_empty(), "the Control page reaches no {missing:?}");
+        for layout in layouts.iter().filter(|l| crate::look::Skin::of(l).is_some()) {
             let mut reached: Vec<String> = Vec::new();
             for (number, section, page) in layout.items() {
                 let frame = Frame {
                     layout,
-                    layouts: &layouts,
                     current: Some(number),
                     machine: "simulated",
-                    mode: Mode::Observe,
                     csrf: "t",
                     logged_in: true,
                     role: Some(crate::roles::Role::Admin),
@@ -2312,10 +2316,8 @@ mod tests {
             for (number, section, page) in layout.items().filter(|(_, _, p)| p.is_place()) {
                 let frame = Frame {
                     layout,
-                    layouts: &layouts,
                     current: Some(number),
                     machine: "simulated",
-                    mode: Mode::Observe,
                     csrf: "t",
                     logged_in: true,
                     role: Some(crate::roles::Role::Admin),

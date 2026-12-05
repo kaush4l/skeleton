@@ -59,18 +59,6 @@ impl View {
         }
     }
 
-    /// The sign a phone's tab draws over the word (`sign-<name>` in the
-    /// stylesheet).
-    pub fn sign(self) -> &'static str {
-        match self {
-            View::Dashboard => "live",
-            View::Control => "status",
-            View::Learn => "guide",
-            View::Home => "home",
-            View::Developer => "state",
-        }
-    }
-
     /// Is this view in this build? Dashboard and Control are the base;
     /// each other view is its add-on's (Cargo features, `addons.rs`).
     pub fn built(self) -> bool {
@@ -115,7 +103,8 @@ pub fn view_of(path: &str) -> View {
 /// Addresses every login may use whatever its role: the files every page
 /// loads, and logging out, the layout and theme picker.
 fn for_every_login(path: &str) -> bool {
-    matches!(path, "/style.css" | "/dash.css" | "/keep.js" | "/live.js" | "/login" | "/logout" | "/prefs") || path.starts_with("/skins/")
+    matches!(path, "/style.css" | "/dash.css" | "/favicon.svg" | "/keep.js" | "/live.js" | "/login" | "/logout" | "/prefs")
+        || path.starts_with("/skins/")
 }
 
 /// The views `role` may see, in the nav's order: only those this build

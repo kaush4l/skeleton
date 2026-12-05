@@ -587,9 +587,10 @@ fn each_layout_draws_its_skin_and_the_frame_pieces_it_needs() {
         assert!(menu < header_end, "the menu is drawn in the top bar");
         assert!(!side.contains("<details open><summary>"), "no section starts open over the page");
         assert!(!side.contains("help-column"));
-        for drawn in [tabs, side, simple] {
+        for drawn in [tabs, side] {
             assert_eq!(drawn.matches("<nav class=\"menu").count(), 1, "one menu");
         }
+        assert!(simple.contains("<nav class=\"dash-nav\"") && !simple.contains("<nav class=\"menu"), "Simple is the shell: {simple}");
         assert!(!simple.contains("skin-") && !simple.contains("class=\"glance\"") && !simple.contains("/skins/"), "{simple}");
         let css = call_service(&app, get("/skins/dark-bar.css").insert_header(("cookie", cookie.as_str())).to_request()).await;
         assert_eq!(css.status(), StatusCode::OK);
@@ -1214,9 +1215,9 @@ fn a_session_cookie_from_another_address_is_told_to_log_in_again_and_journaled_o
     let _ = std::fs::remove_dir_all(folder);
 }
 
-/// UX-36: glass is the visitor's choice in Layout and theme: on or off, kept
-/// in a cookie as the theme is; an unknown value is refused with a word; off,
-/// the page says so on <html> and the sheet shows it chosen.
+/// UX-36: glass is the visitor's choice in Control's Appearance: on or off,
+/// kept in a cookie as the theme is; an unknown value is refused with a
+/// word; off, the page says so on <html> and Appearance shows it chosen.
 #[test]
 fn glass_is_chosen_on_or_off_and_an_unknown_value_is_refused() {
     let (wick, folder) = wick("glass");
@@ -1239,13 +1240,15 @@ fn glass_is_chosen_on_or_off_and_an_unknown_value_is_refused() {
         assert_eq!(off.status(), StatusCode::SEE_OTHER);
         let set: Vec<String> = off.headers().get_all("set-cookie").filter_map(|v| v.to_str().ok()).map(str::to_string).collect();
         assert!(set.iter().any(|c| c.starts_with("wick_glass=off;")), "{set:?}");
-        let page =
-            call_service(&app, get("/").insert_header(("cookie", format!("{cookie}; wick_glass=off; wick_layout=simple"))).to_request())
-                .await;
+        let page = call_service(
+            &app,
+            get("/control").insert_header(("cookie", format!("{cookie}; wick_glass=off; wick_layout=simple"))).to_request(),
+        )
+        .await;
         let html =
             actix_web::body::to_bytes(page.into_body()).await.map(|b| String::from_utf8_lossy(b.as_ref()).into_owned()).unwrap_or_default();
         assert!(html.contains(" data-glass=\"off\""), "the page is solid");
-        assert!(html.contains("<input type=\"radio\" name=\"glass\" value=\"off\" checked>"), "and the sheet shows it chosen");
+        assert!(html.contains("<input type=\"radio\" name=\"glass\" value=\"off\" checked>"), "and Appearance shows it chosen");
     });
     let _ = std::fs::remove_dir_all(folder);
 }

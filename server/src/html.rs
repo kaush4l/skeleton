@@ -41,7 +41,6 @@ use wick_core::field::{number_words, LONGEST_LIST_LINE};
 use wick_core::{Action, ColumnKind, ColumnName, Field, FieldKind, Gap, Level, Node, Status, TextRole};
 use wick_router::layout::{Frame as Shape, Layout, Page, Part};
 
-use crate::config::Mode;
 use crate::look::Skin;
 
 mod frame;
@@ -874,10 +873,8 @@ mod tests {
         let layouts = wick_router::layout::built_in(&wick_router::registry::all_ids()).unwrap_or_default();
         let frame = Frame {
             layout: &layouts[0],
-            layouts: &layouts,
             current: None,
             machine: "simulated",
-            mode: Mode::Observe,
             csrf: "t",
             logged_in: true,
             role: Some(crate::roles::Role::Admin),
@@ -955,10 +952,8 @@ mod tests {
         for layout in &layouts {
             let frame = Frame {
                 layout,
-                layouts: &layouts,
                 current: None,
                 machine: "simulated",
-                mode: Mode::Observe,
                 csrf: "t",
                 logged_in: true,
                 role: Some(crate::roles::Role::Admin),
@@ -977,15 +972,10 @@ mod tests {
             let marked = if Skin::of(layout).is_some() {
                 "<a href=\"/learn\" aria-current=\"page\">Learn</a>"
             } else {
-                "<a href=\"/learn\" class=\"sign-guide\" aria-current=\"page\"><span>Learn</span></a>"
+                "<a class=\"pill\" href=\"/learn\" aria-current=\"page\">"
             };
-            assert!(out.contains(marked), "the view in use is marked");
-            if Skin::of(layout).is_some() {
-                assert!(out.contains("<option value=\"dark\" selected>dark</option>"), "a skin keeps the plain list");
-                assert!(!out.contains("class=\"modes\""), "a skin keeps the top bar it was drawn for");
-            } else {
-                assert!(out.contains("<input type=\"radio\" name=\"theme\" value=\"dark\" checked>"), "the theme in use is chosen");
-            }
+            assert!(out.contains(marked), "the view in use is marked: {out}");
+            assert!(!out.contains("action=\"/prefs\""), "the layout and theme are chosen on Control, not in the bar");
         }
     }
 
@@ -1278,10 +1268,8 @@ mod tests {
         let layout = layouts.iter().find(|l| l.frame == Shape::Simple).unwrap_or(&layouts[0]);
         Frame {
             layout,
-            layouts,
             current: Some(1),
             machine: "simulated",
-            mode: Mode::Observe,
             csrf: "t",
             logged_in: true,
             role: Some(crate::roles::Role::Admin),
@@ -1292,26 +1280,6 @@ mod tests {
             path,
             glance: None,
         }
-    }
-
-    /// UX-2: wherever you are, the bar says which page this is and a tab
-    /// opens the menu (a popover: Escape and a tap outside close it, with no
-    /// script); from 1024 px the menu is a sticky rail at the left.
-    #[test]
-    fn every_screen_says_where_you_are_and_opens_the_menu() {
-        let layouts = wick_router::layout::built_in(&wick_router::registry::all_ids()).unwrap_or_default();
-        let frame = simple_frame(&layouts, "/c/wireless-network");
-        let out = page("Wireless network", &frame, &Node::column(vec![Node::title("Wireless network")]));
-        assert!(out.contains("<a class=\"page-title\" href=\"#main\" tabindex=\"-1\" aria-hidden=\"true\">Wireless network</a>"), "{out}");
-        assert!(out.contains("popovertarget=\"menu\""), "a tab opens the menu: {out}");
-        assert!(out.contains("<nav class=\"menu simple\" aria-label=\"Menu\" id=\"menu\" popover>"), "{out}");
-        let rail = rules_for(".frame.simple > nav.menu.simple");
-        for wanted in ["position: sticky", "top: var(--sticky-top)", "display: block"] {
-            assert!(rail.contains(wanted), "the menu rail has {wanted}: {rail}");
-        }
-        // The rail's column only where there is a rail (a page with no
-        // menu, such as the live speeds, keeps the whole width: UX-24).
-        assert!(rules_for(".frame.simple:has(> nav.menu.simple)").contains("grid-template-columns: var(--sidebar) minmax(0,1fr)"));
     }
 
     /// UX-26, UX-39: a change waiting for Keep is one line of its own,
@@ -1326,7 +1294,7 @@ mod tests {
         frame.banners =
             vec![Node::card(vec![Node::body("development mode")]), wick_core::screen::keep_banner(89, 90, "Gatekeeper", "gatekeeper")];
         let out = page("Wireless network", &frame, &Node::column(vec![Node::title("Wireless network")]));
-        assert!(out.contains("<main id=\"main\"><aside class=\"banners keep\" aria-label=\"Waiting for Keep\" data-of=\"90\"><section class=\"card\"><div class=\"row gap-sm\"><p>Keep the change to Gatekeeper? 89 s left</p>"), "{out}");
+        assert!(out.contains("<main id=\"main\" class=\"dash-main page\"><aside class=\"banners keep\" aria-label=\"Waiting for Keep\" data-of=\"90\"><section class=\"card\"><div class=\"row gap-sm\"><p>Keep the change to Gatekeeper? 89 s left</p>"), "{out}");
         assert!(out.contains("</h1><aside class=\"banners\" aria-label=\"Waiting for you\"><section class=\"card\"><p>development mode</p></section></aside>"), "{out}");
         let line = rules_for("aside.keep");
         assert!(
@@ -1385,68 +1353,6 @@ mod tests {
         }
     }
 
-    /// UI-14: one thing, one name. The gatekeeper's presets are "Hardening
-    /// presets" on their page, so Simple's menu says the same.
-    #[test]
-    fn simples_menu_calls_the_presets_what_their_page_does() {
-        let layouts = wick_router::layout::built_in(&wick_router::registry::all_ids()).unwrap_or_default();
-        let out = page("Status", &simple_frame(&layouts, "/"), &Node::column(vec![Node::title("Status")]));
-        assert!(out.contains(">Hardening presets</a>") && !out.contains("Safety rules ("), "{out}");
-    }
-
-    /// UI-22: the keyboard meets things in the order the eye does. At a
-    /// desk Simple's rail is left of the page, so it comes before `main` in
-    /// the page, right after the bar; the skip link is the first stop.
-    #[test]
-    fn the_menu_comes_before_the_page_it_sits_beside() {
-        let layouts = wick_router::layout::built_in(&wick_router::registry::all_ids()).unwrap_or_default();
-        let out =
-            page("Wireless network", &simple_frame(&layouts, "/c/wireless-network"), &Node::column(vec![Node::title("Wireless network")]));
-        let (Some(skip), Some(menu), Some(main)) = (out.find("class=\"skip\""), out.find("<nav class=\"menu simple\""), out.find("<main"))
-        else {
-            panic!("a skip link, a menu and a page: {out}");
-        };
-        assert!(skip < menu && menu < main, "skip link, then the menu, then the page: {out}");
-        // A narrow browser with no popovers draws the sheet in place: under the page, as before.
-        assert!(rules_for(".frame.simple > nav.menu.simple").contains("order: 1"), "the in-place menu stays last");
-    }
-
-    /// UX-14, UI-15: layout and theme is a sheet in the top layer (a
-    /// popover: Escape and a tap outside close it, focus goes back to its
-    /// button, no script), dimming the page; on a phone it rises over the
-    /// tab bar with a handle.
-    #[test]
-    fn the_layout_and_theme_sheet_is_a_popover_that_dims_the_page() {
-        let layouts = wick_router::layout::built_in(&wick_router::registry::all_ids()).unwrap_or_default();
-        let out = page("Status", &simple_frame(&layouts, "/"), &Node::column(vec![Node::title("Status")]));
-        assert!(
-            out.contains("<button type=\"button\" class=\"secondary display-tab\" popovertarget=\"layout-theme\"><span>Layout and theme</span></button>"),
-            "{out}"
-        );
-        assert!(
-            out.contains(
-                "<form method=\"post\" action=\"/prefs\" class=\"prefs\" id=\"layout-theme\" popover aria-label=\"Layout and theme\">"
-            ),
-            "{out}"
-        );
-        assert!(!out.contains("<details class=\"display\">"));
-        assert!(rules_for("form.prefs::backdrop").contains("var(--scrim"));
-        let sheet = rules_for("form.prefs[popover]").replace(' ', "");
-        for part in [
-            "position:fixed",
-            "inset:auto8pxcalc(8px+env(safe-area-inset-bottom))",
-            "border-radius:var(--radius-sheet)",
-            "var(--sheet-fill)",
-        ] {
-            assert!(sheet.contains(part), "{part} in {sheet}");
-        }
-        let handle = rules_for("form.prefs[popover]::after").replace(' ', "");
-        assert!(handle.contains("width:36px") && handle.contains("height:5px"), "{handle}");
-        assert!(theme::LIGHT.css().contains("--scrim:0.32;") && theme::DARK.css().contains("--scrim:0.5;"));
-        assert!(rules_for(":root").replace(' ', "").contains("--sheet-fill:rgb(var(--surface-rgb)/var(--sheet-alpha))"));
-        assert!(rules_for("nav.menu.simple[popover]").contains("var(--sheet-fill)"), "the menu's sheet is the same sheet");
-    }
-
     /// UX-13: a sheet leaves by the way it came (150 ms, kept in the top
     /// layer until it is gone); on a phone it rises from below with the
     /// bouncy spring; a select's list drops below its button when it fits
@@ -1470,41 +1376,6 @@ mod tests {
         for part in ["position-try-order: normal", "transform-origin: center", "scale: .98"] {
             assert!(list.contains(part), "{part}: {list}");
         }
-    }
-
-    /// UX-15: on a phone every tab is a sign over a word, 56 px, and a
-    /// page no tool owns lights the Menu tab: one tab is always current.
-    #[cfg(all(feature = "learn", feature = "household", feature = "developer"))]
-    #[test]
-    fn every_tab_has_a_sign_and_one_tab_is_current() {
-        let layouts = wick_router::layout::built_in(&wick_router::registry::all_ids()).unwrap_or_default();
-        let tools = |path: &str| {
-            let out = page("A page", &simple_frame(&layouts, path), &Node::column(vec![Node::title("A page")]));
-            out.split("<nav class=\"tools\"").nth(1).and_then(|t| t.split("</nav>").next()).unwrap_or("").to_string()
-        };
-        let job = tools("/c/wireless-network");
-        assert!(job.contains("<button type=\"button\" class=\"menu-tab sign-menu\" popovertarget=\"menu\" aria-current=\"true\"><span>Menu</span></button>"), "{job}");
-        assert_eq!(job.matches("aria-current").count(), 1, "{job}");
-        let status = tools("/");
-        assert!(status.contains("<a href=\"/control\" class=\"sign-status\" aria-current=\"page\"><span>Control</span></a>"), "{status}");
-        assert_eq!(status.matches("aria-current").count(), 1, "{status}");
-        let tab = rules_for("nav.tools :is(a, .menu-tab)").replace(' ', "");
-        for part in ["min-height:56px", "flex-direction:column", "font-size:var(--caption)", "font-weight:500", "white-space:nowrap"] {
-            assert!(tab.contains(part), "{part} in {tab}");
-        }
-        let sign = rules_for("nav.tools :is(a, .menu-tab)::before").replace(' ', "");
-        assert!(sign.contains("width:24px") && sign.contains("height:24px") && sign.contains("mask:var(--sign)"), "{sign}");
-        for name in ["status", "live", "guide", "home", "state", "menu"] {
-            assert!(rules_for(&format!("nav.tools .sign-{name}")).contains("--sign:"), "a sign for {name}");
-        }
-        assert!(rules_for("nav.tools .menu-tab[aria-current]").contains("var(--lens)"));
-        // K-73: a view's word fits a phone's tab under its sign whole: nine
-        // letters at most (views.rs checks each), and all four fit.
-        assert!(status.contains("<a href=\"/dev\" class=\"sign-state\"><span>Developer</span></a>"), "{status}");
-        assert!(
-            rules_for("nav.tools :is(a, .menu-tab)").contains("flex-basis: auto"),
-            "on the narrowest phones a tab is as wide as its word"
-        );
     }
 
     /// UX-16: names and their values (what, expert term, now) read as a
@@ -1821,31 +1692,67 @@ mod tests {
     #[test]
     fn the_simulated_machine_says_what_it_remembers() {
         let layouts = wick_router::layout::built_in(&wick_router::registry::all_ids()).unwrap_or_default();
-        let mut frame = simple_frame(&layouts, "/c/wireless-network");
-        let body = Node::column(vec![Node::title("Wireless network")]);
+        let mut frame = simple_frame(&layouts, "/dev");
+        let body = Node::column(vec![Node::title("Developer")]);
         let line = format!("<p class=\"muted\">{}</p>", escape(wick_router::simulated::WHAT_IT_PRETENDS));
-        assert!(page("Wireless network", &frame, &body).contains(&format!("</h1>{line}")));
+        assert!(page("Developer", &frame, &body)
+            .contains(&format!("</h1><details class=\"dev-note\"><summary>Simulated machine</summary>{line}")));
+        frame.path = "/c/wireless-network";
+        assert!(!page("Wireless network", &frame, &body).contains("The simulated machine remembers"), "never over a family's page");
+        frame.path = "/dev";
         frame.machine = "local";
-        assert!(!page("Wireless network", &frame, &body).contains("The simulated machine remembers"));
+        assert!(!page("Developer", &frame, &body).contains("The simulated machine remembers"));
     }
 
-    /// UX-5: the bar floats with the same gap all round, its ends on the
-    /// cards' edges, and never cuts a tool: where room is short a mode badge
-    /// is one word, its sentence kept for screen readers and in its title.
+    /// The UX report's S1: one shell for every view. Each page of the shell
+    /// has the one side nav (Dashboard, Status, Control, Learn and the
+    /// add-ons built), the page's entry marked, Log out at its foot, and none
+    /// of the old chrome (tabs, a layout select, mode badges).
+    #[cfg(all(feature = "learn", feature = "household", feature = "developer"))]
     #[test]
-    fn the_bar_floats_and_never_cuts_a_tool() {
+    fn every_view_is_drawn_in_the_one_shell() {
         let layouts = wick_router::layout::built_in(&wick_router::registry::all_ids()).unwrap_or_default();
-        let out = page("Status", &simple_frame(&layouts, "/"), &Node::column(vec![Node::title("Status")]));
-        assert!(
-            out.contains("<span class=\"badge neutral\" title=\"observe mode: nothing on the machine is changed\"><span class=\"short\" aria-hidden=\"true\">Observe</span><span class=\"long\">observe mode: nothing on the machine is changed</span></span>"),
-            "{out}"
-        );
-        assert!(out.contains("<span class=\"short\" aria-hidden=\"true\">Simulated</span>"));
-        let bar = rules_for("header.top");
-        for wanted in ["width: min(calc(100% - 20px),calc(var(--content) + 28px))", "padding-inline: 13px", "margin: 10px auto 0"] {
-            assert!(bar.contains(wanted), "the bar has {wanted}: {bar}");
+        for (path, entry) in [
+            ("/", "/"),
+            ("/control", "/control"),
+            ("/c/blocklist", "/control"),
+            ("/guide/glossary", "/learn"),
+            ("/household", "/household"),
+            ("/state/leases", "/dev"),
+        ] {
+            let out = page("A page", &simple_frame(&layouts, path), &Node::column(vec![Node::title("A page")]));
+            assert!(out.contains("<div class=\"dash shell\"><nav class=\"dash-nav\" aria-label=\"Views\">"), "{path}: {out}");
+            assert!(out.contains(&format!("<a class=\"pill\" href=\"{entry}\" aria-current=\"page\">")), "{path} marks {entry}: {out}");
+            assert_eq!(out.matches("aria-current=\"page\"").count(), 1, "{path}: one entry is current");
+            for gone in ["class=\"tabbar\"", "name=\"layout\"", "class=\"modes\"", "Not in wick-router (", "popovertarget"] {
+                assert!(!out.contains(gone), "{path} has no {gone}");
+            }
+            assert!(out.contains("action=\"/logout\" class=\"dash-logout\""), "{path}: Log out at the nav's foot");
+            assert!(out.contains("/dash.css?v="), "{path}: the shell's stylesheet");
         }
-        assert!(rules_for("nav.tools").contains("overflow: visible"), "the tools never scroll");
+        let labels: Vec<&str> = nav_entries(Some(crate::roles::Role::Admin)).into_iter().map(|(_, l)| l).collect();
+        assert_eq!(labels, ["Dashboard", "Status", "Control", "Learn", "Home", "Developer"]);
+    }
+
+    /// Development mode is one line, and only in the Developer view.
+    #[test]
+    fn development_mode_is_one_line_in_the_developer_view_only() {
+        assert!(dev_line(true, "/dev").is_some() && dev_line(true, "/state/leases").is_some());
+        assert!(dev_line(true, "/live").is_none() && dev_line(true, "/control").is_none() && dev_line(true, "/").is_none());
+        assert!(dev_line(false, "/dev").is_none());
+    }
+
+    /// A skin (the old products' look) draws settings pages only; the views
+    /// are drawn in the shell, with wick-router's own layout.
+    #[test]
+    fn a_skin_draws_settings_pages_only() {
+        let layouts = wick_router::layout::built_in(&wick_router::registry::all_ids()).unwrap_or_default();
+        let Some(tabs) = layouts.iter().find(|l| l.id == "tabs") else { panic!("the tabs layout") };
+        assert_eq!(layout_for("/c/blocklist", &layouts, tabs).id, "tabs");
+        assert_eq!(layout_for("/old/tabs/3", &layouts, tabs).id, "tabs");
+        for view in ["/", "/control", "/learn", "/guide/course", "/household", "/dev"] {
+            assert_eq!(layout_for(view, &layouts, tabs).id, "simple", "{view}");
+        }
     }
 
     /// UX-29, UX-30: the bar's title is as wide as its words (24 characters
@@ -2074,18 +1981,6 @@ mod tests {
         assert!(out.contains("id=\"f-deep\""), "{out}");
     }
 
-    /// The views are the one top nav: four tabs, all on a phone's bar;
-    /// the state's own tables' pages light Developer, the view they are in.
-    #[cfg(feature = "developer")]
-    #[test]
-    fn the_state_lights_the_developer_view() {
-        let layouts = wick_router::layout::built_in(&wick_router::registry::all_ids()).unwrap_or_default();
-        let out = page("Address leases", &simple_frame(&layouts, "/state/leases"), &Node::column(vec![Node::title("Address leases")]));
-        assert!(out.contains("<a href=\"/dev\" class=\"sign-state\" aria-current=\"page\"><span>Developer</span></a>"), "{out}");
-        assert!(out.contains("class=\"menu-tab sign-menu\" popovertarget=\"menu\"><span>Menu</span>"), "Menu is not lit: {out}");
-        assert!(!out.contains("class=\"more"), "no view is pushed into the menu");
-    }
-
     /// A word for a screen reader only stands beside what the eye reads,
     /// inline and hidden from sight (the state view's "not counted").
     #[test]
@@ -2122,21 +2017,6 @@ mod tests {
         assert!(css.contains("animation: tab-thins linear both;animation-timeline: scroll(root)"));
     }
 
-    /// UX-49: on a phone Log out is the sheet's last row, sending the bar's
-    /// own log-out form; the bar keeps one button.
-    #[test]
-    fn a_phone_logs_out_from_the_sheet() {
-        let layouts = wick_router::layout::built_in(&wick_router::registry::all_ids()).unwrap_or_default();
-        let out = page("Status", &simple_frame(&layouts, "/"), &Node::column(vec![Node::title("Status")]));
-        assert!(
-            out.contains("<button type=\"submit\" form=\"log-out\" class=\"secondary destructive log-out\">Log out</button></form>"),
-            "{out}"
-        );
-        assert!(out.contains("<form method=\"post\" action=\"/logout\" class=\"inline\" id=\"log-out\">"), "{out}");
-        assert!(minify(STYLE).contains("@media (max-width: 719px){.account>form#log-out{display: none}}"));
-        assert!(minify(STYLE).contains("@media (min-width: 720px){form.prefs button.log-out{display: none}}"));
-    }
-
     /// K-36: a column's expert word is left out when its plain name already
     /// says it; a word of its own stays.
     #[test]
@@ -2159,8 +2039,9 @@ mod tests {
     fn a_frameless_owners_page_has_the_bar() {
         let owners = bare_page_start("Live speed", None, "", Some(crate::roles::Role::Admin));
         assert!(owners.contains("<header class=\"top bare\"><a class=\"brand\" href=\"/live\">"), "{owners}");
-        assert!(owners.contains("<a href=\"/learn\" class=\"sign-guide\"><span>Learn</span></a>"), "{owners}");
-        assert!(owners.contains("<a href=\"/dev\" class=\"sign-state\"><span>Developer</span></a></nav></header>"), "{owners}");
+        assert!(owners.contains("<a href=\"/\"><span>Status</span></a>"), "{owners}");
+        assert!(owners.contains("<a href=\"/learn\"><span>Learn</span></a>"), "{owners}");
+        assert!(owners.contains("<a href=\"/dev\"><span>Developer</span></a></nav></header>"), "{owners}");
         assert!(!bare_page_start("Log in", None, "", None).contains("<header"), "the login has no bar");
     }
 
