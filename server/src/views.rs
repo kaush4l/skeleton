@@ -80,7 +80,8 @@ pub const LEARN: crate::addons::AddOn = crate::addons::AddOn {
             .route("/learn", web::get().to(learn))
             .route("/guide", web::get().to(|| async { moved("/learn") }))
             .route("/guide/course", web::get().to(|| async { moved("/learn/course") }))
-            .route("/guide/{page}", web::get().to(crate::pages::guide_page));
+            .route("/guide/glossary", web::get().to(|| async { moved("/learn/glossary") }))
+            .route("/guide/{page}", web::get().to(crate::book::guide_page));
         crate::book::routes(config);
         crate::concepts::routes(config);
         crate::places::routes(config);

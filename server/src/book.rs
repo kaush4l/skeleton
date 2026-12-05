@@ -370,6 +370,27 @@ async fn chapter_page(req: HttpRequest, wick: web::Data<Wick>, chapter: web::Pat
     }
 }
 
+/// `GET /guide/{page}`: a job's reference chapter (every option), with a
+/// link to the section of the book that teaches it at its top; any other
+/// guide page as the guide draws it. A job's panel links here.
+#[cfg(feature = "learn")]
+pub async fn guide_page(req: HttpRequest, wick: web::Data<Wick>, page: web::Path<String>) -> HttpResponse {
+    let Some(about) = wick.pages.iter().find(|a| a.id == page.as_str() && !a.guide.is_empty()) else {
+        return crate::pages::guide_page(req, wick, page).await;
+    };
+    let title = format!("{}: the guide", about.title);
+    let lesson = lesson_for(about.id).map(|to| format!("[Learn about this: its lesson in the book]({to})\n")).unwrap_or_default();
+    let body = Node::column(vec![
+        Node::title(title.clone()),
+        Node::card(vec![
+            Node::row(vec![Node::muted(about.expert), Node::link(format!("Open the {} page", about.title), Action::open(about.id))]),
+            Node::Markdown { text: lesson },
+            Node::Markdown { text: about.guide.to_string() },
+        ]),
+    ]);
+    crate::pages::show(&wick, &req, &title, None, body).await
+}
+
 /// The book's "no such page" answer.
 #[cfg(feature = "learn")]
 async fn not_found(wick: &web::Data<Wick>, req: &HttpRequest) -> HttpResponse {
@@ -419,7 +440,7 @@ async fn glossary_page(req: HttpRequest, wick: web::Data<Wick>) -> HttpResponse 
 /// A lesson's file names in a text, made into this server's addresses.
 #[cfg(feature = "learn")]
 fn course_links(text: &str) -> String {
-    let mut out = text.replace("](../../GLOSSARY.md)", "](/learn/glossary)");
+    let mut out = text.replace("[`GLOSSARY.md`](../../GLOSSARY.md)", "[the glossary](/learn/glossary)");
     for (name, _) in COURSE {
         out = out.replace(&format!("]({name}.md)"), &format!("](/learn/course/{name})"));
     }

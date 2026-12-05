@@ -288,7 +288,7 @@ fn each_role_sees_only_its_views() {
         for path in ["/live", "/dev", "/state", "/", "/control", "/c/blocklist", "/api/jobs"] {
             assert_eq!(status(path, household.clone()).await.0, StatusCode::FORBIDDEN, "household: {path}");
         }
-        for path in ["/learn", "/guide/glossary", "/concepts"] {
+        for path in ["/learn", "/learn/glossary", "/concepts"] {
             assert_eq!(status(path, household.clone()).await.0, StatusCode::OK, "household: {path}");
         }
         let developer = format!("{SESSION_COOKIE}={developer}");

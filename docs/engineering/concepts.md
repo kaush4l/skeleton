@@ -244,7 +244,7 @@ sends a ping and a name lookup: `read` means "changes nothing", not "sends nothi
 **The routes.** `/` overview: what waits, the journal (the Control view); `/control` every setting and action by area, `/admin` sends there, `/household` the Home view, `/dev` the Developer console (`views.rs`); `/c/{job}` a job (GET draws, POST proposes); `/plans/{plan}`
 and `/plans/{plan}/apply`, `/plans/{plan}/confirm` (the password again, by GET), `/plans/{plan}/approve`, `/plans/{plan}/decline`; `/keep`,
 `/undo`; `/old/{layout}` and `/old/{layout}/{number}` an old product's menu and its pages;
-`/learn` the Learn view (`/guide` sends there) and `/guide/{page}` the manual; `/learn/{chapter}` a chapter of the book, `/learn/glossary` its glossary, `/learn/course` and `/learn/course/{lesson}` the course (`/guide/course` sends there), `/learn/about/{concept}` on to the section that teaches a job (`book.rs`); `/concepts` every job on one page; `/lifecycle` the
+`/learn` the Learn view (`/guide` sends there) and `/guide/{page}` the manual; `/learn/{chapter}` a chapter of the book, `/learn/glossary` its glossary (`/guide/glossary` sends there), `/learn/course` and `/learn/course/{lesson}` the course (`/guide/course` sends there), `/learn/about/{concept}` on to the section that teaches a job (`book.rs`); `/concepts` every job on one page; `/lifecycle` the
 stages; `/state` and `/state/{table}` the state view; `/graphs`; `/live`, its numbers `/api/live` its script `/live.js` and its stylesheet `/dash.css`; `/backups` and `/backups/{name}`; `/import/dd-wrt` the DD-WRT import;
 `/tunnel/new-end` a new tunnel end; `/admin/password`, `/admin/token`, `/admin/revoke`,
 `/admin/sign-out-everywhere`, `/admin/auto-check`; `/api/jobs`, `/api/jobs/{id}` and

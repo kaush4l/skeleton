@@ -16,11 +16,15 @@ pub fn markdown(text: &str) -> String {
     let mut table_rows: Vec<Vec<String>> = Vec::new();
     let mut code: Option<String> = None;
     // A ```svg block is one of the book's diagrams (Learn add-on only).
+    #[cfg(feature = "learn")]
     let mut drawing = false;
     for line in text.lines() {
         if let Some(block) = &mut code {
             if line.trim_start().starts_with("```") {
+                #[cfg(feature = "learn")]
                 out.push_str(&code_block(block, drawing));
+                #[cfg(not(feature = "learn"))]
+                out.push_str(&format!("<pre><code>{}</code></pre>", escape(block)));
                 code = None;
             } else {
                 block.push_str(line);
@@ -59,7 +63,10 @@ pub fn markdown(text: &str) -> String {
         close_table(&mut table_rows, &mut out);
         if trimmed.starts_with("```") {
             close_paragraph(&mut paragraph, &mut out);
-            drawing = trimmed == "```svg";
+            #[cfg(feature = "learn")]
+            {
+                drawing = trimmed == "```svg";
+            }
             code = Some(String::new());
         } else if let Some((level, title)) = heading(trimmed) {
             close_paragraph(&mut paragraph, &mut out);
@@ -80,14 +87,13 @@ pub fn markdown(text: &str) -> String {
 
 /// A fenced block: a diagram when it is one and passes the allowlist
 /// (`svg.rs`, Learn add-on only), else the text as code.
+#[cfg(feature = "learn")]
 fn code_block(block: &str, drawing: bool) -> String {
-    #[cfg(feature = "learn")]
     if drawing {
         if let Some(svg) = super::svg::safe_svg(block) {
             return format!("<figure class=\"diagram-wrap\">{svg}</figure>");
         }
     }
-    let _ = drawing;
     format!("<pre><code>{}</code></pre>", escape(block))
 }
 
