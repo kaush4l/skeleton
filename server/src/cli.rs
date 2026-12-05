@@ -18,6 +18,8 @@
 //! wickd wake MAC BROADCAST            send one Wake-on-LAN packet (a plan's step)
 //! wickd usage-snapshot MONTHS         add the link counters to their history
 //!                                     (a plan's step, usually a timetable line's)
+//! wickd verify-release FILE SIG [--installed X.Y.Z] [--target TRIPLE] [--allow-older]
+//!       [--key FILE]                  check a release's signature before installing it
 //! wickd blocklist-summary             the blocklist's downloads and files, counted
 //!                                     (a look; round-4 S-1)
 //! wickd blocklist-build WHAT          build (or put back) the blocklist's files
@@ -93,8 +95,25 @@ pub enum Command {
     /// a process of its own (`wick_router::registry::JOB_COMMANDS`): its
     /// words, the command's name first.
     ForAJob(Vec<String>),
+    /// Check a release file against its signature file and the pinned key,
+    /// installing nothing (`wick_router::release`).
+    VerifyRelease(VerifyRelease),
     Version,
     Help,
+}
+
+/// `wickd verify-release`'s words.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VerifyRelease {
+    pub file: PathBuf,
+    pub signature: PathBuf,
+    /// The installed version; the running wickd's when not given.
+    pub installed: Option<String>,
+    pub target: Option<String>,
+    pub allow_older: bool,
+    /// A key file to trust instead of the pinned key (for the owner's own
+    /// checks; the installer never passes it).
+    pub key: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -190,6 +209,18 @@ wickd: router software you can read.
       forget lines older than MONTHS. The Usage page's plan runs it, usually
       from a timetable line once a day.
 
+  wickd verify-release FILE SIG [--installed X.Y.Z] [--target TRIPLE]
+        [--allow-older] [--key FILE]
+      Check a release (a package or bundle, opaque bytes) against its
+      minisign signature file SIG and the release key wickd trusts: the
+      key built into this wickd, else the root-owned /etc/wick/release.pub.
+      It refuses a file that is unsigned, signed with another key, cut short
+      or changed, for another target (when --target is given), or older than
+      --installed (default: this wickd's own version) unless --allow-older.
+      Exit 0 and one line when it is good; it installs nothing. --key FILE
+      trusts that key file instead (for your own checks; the installer must
+      not pass it). docs/release-signing.md has the format and the steps.
+
   wickd blocklist-summary
       Print, for each list the Blocklist page downloaded, its size, names,
       refused lines and fingerprint, and the same for the files dnsmasq
@@ -244,6 +275,7 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
         Some("--version") | Some("-V") | Some("version") if args.len() == 1 => return Ok(Command::Version),
         Some("wake") => return wake(&args[1..]),
         Some("usage-snapshot") => return usage_snapshot(&args[1..]),
+        Some("verify-release") => return verify_release(&args[1..]),
         Some(word) if wick_router::registry::JOB_COMMANDS.iter().any(|(name, _)| *name == word) => {
             return Ok(Command::ForAJob(args.to_vec()))
         }
@@ -326,6 +358,33 @@ fn usage_snapshot(words: &[String]) -> Result<Command, String> {
     }
 }
 
+/// `wickd verify-release FILE SIG [options]`: two files, then options.
+fn verify_release(words: &[String]) -> Result<Command, String> {
+    let mut files = Vec::new();
+    let (mut installed, mut target, mut key, mut allow_older) = (None, None, None, false);
+    let mut words = words.iter();
+    while let Some(word) = words.next() {
+        let mut value = |name: &str| words.next().cloned().ok_or_else(|| format!("{name} needs a value after it."));
+        match word.as_str() {
+            "--installed" => installed = Some(value("--installed")?),
+            "--target" => target = Some(value("--target")?),
+            "--key" => key = Some(PathBuf::from(value("--key")?)),
+            "--allow-older" => allow_older = true,
+            other if other.starts_with("--") => {
+                return Err(format!("I do not know \"{other}\" for wickd verify-release. Try wickd --help."))
+            }
+            file => files.push(PathBuf::from(file)),
+        }
+    }
+    match <[PathBuf; 2]>::try_from(files) {
+        Ok([file, signature]) => Ok(Command::VerifyRelease(VerifyRelease { file, signature, installed, target, allow_older, key })),
+        Err(_) => {
+            Err("wickd verify-release takes the release file and its signature file: wickd verify-release wick.tar.xz wick.tar.xz.minisig"
+                .into())
+        }
+    }
+}
+
 /// `wickd reset [--settings DIR] [--state DIR]`.
 fn reset(words: &[String]) -> Result<Command, String> {
     let (mut settings, mut state) = (None, None);
@@ -402,6 +461,24 @@ mod tests {
 
     fn words(line: &str) -> Vec<String> {
         line.split_whitespace().map(String::from).collect()
+    }
+
+    #[test]
+    fn verify_release_takes_two_files_and_options() {
+        let want = VerifyRelease {
+            file: "r.tar".into(),
+            signature: "r.tar.minisig".into(),
+            installed: Some("0.1.0".into()),
+            target: Some("mipsel-unknown-linux-musl".into()),
+            allow_older: true,
+            key: None,
+        };
+        let line = "verify-release r.tar --installed 0.1.0 r.tar.minisig --target mipsel-unknown-linux-musl --allow-older";
+        assert_eq!(parse(&words(line)), Ok(Command::VerifyRelease(want)));
+        assert!(parse(&words("verify-release r.tar")).is_err());
+        assert!(parse(&words("verify-release a b c")).is_err());
+        assert!(parse(&words("verify-release a b --force")).is_err());
+        assert!(parse(&words("verify-release a b --installed")).is_err());
     }
 
     #[test]

@@ -192,6 +192,7 @@ fn main() {
             let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
             wickd_program::take_snapshot(months, now).map(|said| print!("{said}"))
         }
+        Ok(Command::VerifyRelease(wish)) => verify_release(&wish),
         Ok(Command::ForAJob(words)) => wick_router::registry::run_job_command(&words).map(|said| print!("{said}")),
         Err(why) => Err(why),
     };
@@ -200,6 +201,26 @@ fn main() {
         // `wickd check` promises 2 for "could not run" to its scripts.
         std::process::exit(if args.first().is_some_and(|a| a == "check") { 2 } else { 1 });
     }
+}
+
+/// `wickd verify-release`: the check, one line when it passes. Installs
+/// nothing; the package installer calls the same check first.
+fn verify_release(wish: &cli::VerifyRelease) -> Result<(), String> {
+    use wick_router::release;
+    let key = match &wish.key {
+        Some(file) => release::read_key_file(file, false),
+        None => release::pinned_key(),
+    }
+    .map_err(|why| why.to_string())?;
+    let running = env!("CARGO_PKG_VERSION");
+    let expect = release::Expect {
+        installed: wish.installed.as_deref().unwrap_or(running),
+        allow_older: wish.allow_older,
+        target: wish.target.as_deref(),
+    };
+    let said = release::verify_file(&wish.file, &wish.signature, &key, &expect).map_err(|why| why.to_string())?;
+    println!("{said}");
+    Ok(())
 }
 
 fn settings_folder(given: Option<PathBuf>, machine: MachineKind) -> PathBuf {

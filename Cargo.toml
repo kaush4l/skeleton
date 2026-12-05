@@ -52,6 +52,13 @@ blake2 = { version = "=0.11.0", default-features = false }
 # and then; the tables only cost size), no zeroize (the private key is
 # kept in wick's own type, which never prints or stores itself).
 x25519-dalek = { version = "=3.0.0", default-features = false }
+# Ed25519 (RFC 8032) to check a release's signature before anything is
+# installed (packages/router/src/release.rs; docs/release-signing.md). The
+# dalek project's audited pure-Rust crate, the same project as x25519-dalek
+# above (A27). It was already in the build for MIPS (rustls-rustcrypto uses
+# it), so it adds no new crate; default features off: no precomputed tables
+# (one signature is checked per release, the tables only cost size).
+ed25519-dalek = { version = "=3.0.0", default-features = false }
 # QR codes (ISO/IEC 18004) for a new tunnel end's one-time config, drawn
 # as SVG on the server so a phone's WireGuard app can scan it with no
 # script on the page. kennytm's qrcode, the most used Rust QR encoder, pure

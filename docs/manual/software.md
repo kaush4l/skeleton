@@ -338,7 +338,8 @@ will update itself only like this (docs/standard.md M-05, M-06):
 1. **A pinned key.** An Ed25519 public key (RFC 8032) is built into wickd
    (`programs::wickd::RELEASE_SIGNING_KEY`); it is empty today, which is why
    "Update wickd itself" is refused. Changing the key needs a new wickd
-   installed by hand.
+   installed by hand. The check is built (`wickd verify-release`, minisign's
+   format; docs/release-signing.md); the fetch and the swap are not.
 2. **A signed release.** A release is the board binary and a detached
    signature over its SHA-256, its version and its target, so a signature
    cannot be moved to another file, an older version or another board.
