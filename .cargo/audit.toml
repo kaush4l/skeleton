@@ -1,0 +1,8 @@
+# cargo audit's settings; the same entries are in deny.toml (keep together).
+[advisories]
+ignore = [
+    # paste is unmaintained. It is a build-time proc-macro under
+    # rustls-rustcrypto 0.1.0-pre.0, which only the MIPS build uses; no code
+    # of it is in the binary and no fixed version exists. See deny.toml.
+    "RUSTSEC-2024-0436",
+]

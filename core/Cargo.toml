@@ -3,6 +3,7 @@ name = "wick-core"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish = false
 rust-version.workspace = true
 description = "The shape every router job shares: the Job and Way traits, declarations and impact, the view tree, theme tokens, plans and the apply-keep-undo rules. No input or output."
 

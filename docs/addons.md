@@ -171,6 +171,18 @@ self-signed certificate's key (`server/src/tls/graviola.rs`,
 is the same on both. The provider is a pre-release; it also brings RSA,
 Ed25519 and P-384 code.
 
+**What the supply-chain tools say about it (2026-12-04).** `deny.toml`
+checks the mipsel graph (and x86-64 and arm64 musl) so the provider is
+covered. `cargo deny check` and `cargo audit` find no advisory against
+`rustls-rustcrypto 0.1.0-pre.0` or its RustCrypto crates, and their
+licences are on the allow-list. They do report one notice: its dependency
+`paste` is unmaintained (RUSTSEC-2024-0436, no fix exists). `paste` is a
+build-time macro, so none of its code is in the binary, and only the MIPS
+build reaches it. It is ignored by id in `deny.toml` and
+`.cargo/audit.toml`, with that reason; remove the entry when the provider
+drops `paste`. The pre-release status itself is not something the tools
+can see: the README's "not for production" warning still stands.
+
 **Toolchain.** `mipsel-unknown-linux-musl` is tier 3 (no prebuilt std), so
 cargo builds the standard library itself (`-Zbuild-std`), and
 `RUSTC_BOOTSTRAP=1` lets the gate's own compiler take that flag. The
