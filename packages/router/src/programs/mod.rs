@@ -52,6 +52,9 @@
 //! - [`date`]: the clock as text: UTC now, and the local weekday and time.
 //! - [`journalctl`]: the newest lines of the system log. JSON lines.
 //! - [`proc`]: the kernel's `/proc/uptime`, `/proc/loadavg`, `/proc/meminfo`.
+//! - [`service_manager`]: not a reader: how a named service is started,
+//!   stopped and switched on at boot under systemd, OpenWrt's procd or DD-WRT
+//!   (the one seam, A33), and which of the three a router has.
 //! - [`systemctl`]: one unit's state, and the loaded timers. Text.
 //! - [`wickd`]: wickd itself as a program a plan runs: its version, a
 //!   Wake-on-LAN packet, the daily snapshot of the link counters.
@@ -83,6 +86,7 @@ pub mod od;
 pub mod proc;
 pub mod resolvectl;
 pub mod rsyslog;
+pub mod service_manager;
 pub mod ss;
 pub mod sshd;
 pub mod stat;

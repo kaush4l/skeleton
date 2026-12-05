@@ -70,6 +70,7 @@ use std::net::{IpAddr, Ipv4Addr};
 use wick_core::{Allow, Answer, Answers, Change, Command, Look, Step};
 
 use crate::net::{is_interface_name, mac_text, parse_mac, Cidr, DomainName, HostName, Mac};
+use crate::programs::service_manager::{self, Action};
 use crate::programs::{ip, iw, nmcli, systemctl};
 
 pub const READ_LEASES: Allow = Allow::File { path: "/var/lib/NetworkManager/dnsmasq-*.leases" };
@@ -288,12 +289,12 @@ pub const DISABLE_POOL_UNIT: Change = Change::high(
 
 /// `systemctl enable --now wick-dnsmasq@<bridge>.service`
 pub fn enable_pool_unit(bridge: &str) -> Command {
-    Command::program_with("systemctl", vec!["enable".into(), "--now".into(), pool_unit(bridge)])
+    service_manager::systemd(Action::EnableNow, &pool_unit(bridge))
 }
 
 /// `systemctl disable --now wick-dnsmasq@<bridge>.service`
 pub fn disable_pool_unit(bridge: &str) -> Command {
-    Command::program_with("systemctl", vec!["disable".into(), "--now".into(), pool_unit(bridge)])
+    service_manager::systemd(Action::DisableNow, &pool_unit(bridge))
 }
 
 /// `wick-dnsmasq@<bridge>.service`
@@ -324,7 +325,7 @@ pub fn pool_unit_state(bridge: &str) -> Look {
 
 /// `systemctl restart wick-dnsmasq@<bridge>.service`
 pub fn restart_pool_unit(bridge: &str) -> Command {
-    Command::program_with("systemctl", vec!["restart".into(), pool_unit(bridge)])
+    service_manager::systemd(Action::Restart, &pool_unit(bridge))
 }
 
 /// The lease file of NetworkManager's pool on `interface`.

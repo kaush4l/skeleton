@@ -38,6 +38,7 @@ use crate::networks::{self, OtherNetwork};
 use crate::programs::dnsmasq::{self, SharedHome};
 use crate::programs::dnsmasq_build::{self, Build};
 use crate::programs::nft::{self, TableState};
+use crate::programs::service_manager::{self as manager, Action};
 use crate::programs::{hostapd, hostname, ip, nmcli, resolvectl, timedatectl};
 
 /// What every dnsmasq way of this job changes after its own drop-in line:
@@ -423,7 +424,7 @@ pub fn time_text() -> String {
 /// drop-in when `needed` and it is not there as written, take it away when
 /// not needed and it is there; restart timesyncd either way (low impact).
 pub fn clock_steps(needed: bool, facts: &DnsmasqFacts) -> Vec<Step> {
-    let restart = || Command::program("systemctl", &["restart", "systemd-timesyncd.service"]);
+    let restart = || manager::systemd(Action::Restart, "systemd-timesyncd.service");
     let text = time_text();
     match (needed, facts.time_file.as_deref()) {
         (true, now) if now != Some(text.as_str()) => vec![Step::new("Give the clock time servers by address, so it can be set without a name lookup")

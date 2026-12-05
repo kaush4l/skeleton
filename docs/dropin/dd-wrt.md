@@ -311,13 +311,103 @@ column is the work list for (a2) [estimated, each to be built and tested].
 | backup | gpg, plain | `gpg`, `install` | `gnupg2` package or plain; BusyBox `install` [estimated] |
 | schedules | systemd-timers; wickd-clock | `systemctl`, `timedatectl` | wickd-clock as is (needs only `date`); a `crond` way optional |
 | admin-access | wickd | `sshd` (OpenSSH) | **new** dropbear way (OpenWrt's SSH server), or the `openssh-server` package |
-| wickd itself | systemd units, root helper | systemd | procd init scripts for the helper, the two boot stages and wickd; the helper's `ReadWritePaths` sandbox becomes procd's jail options [estimated] |
+| wickd itself | systemd units, root helper | systemd | procd init scripts for the helper, the two boot stages and wickd (written, untried: 6.6); the helper's `ReadWritePaths` sandbox becomes procd's jail options [estimated] |
 
 **Count:** of the 29 jobs in this table, about 9 need a new way, about 14 need an adapted way (a
 path, a service seam), and 6 work as they are (road-map, road-rules, traffic-shaping, usage's
 link counters, schedules' own clock, board) [estimated from the table]. The one piece many jobs share is a
-**service-manager seam**: today ways call `systemctl` directly; on procd they need
-`/etc/init.d/<name> start|stop|restart`. That seam belongs in `programs/` (A33), one file.
+**service-manager seam** (built, in part: 6.6): ways used to call `systemctl` directly; on procd they
+need `/etc/init.d/<name> start|stop|restart`. The seam is `packages/router/src/programs/service_manager.rs`
+(A33, one file). It knows systemd, procd and DD-WRT, and finds which one a router has by looking
+for files. What is still to do is in 6.6.
+
+### 6.6 The service-manager seam and the init scripts
+
+**The seam** (`programs/service_manager.rs`). One file names how a service is started, stopped,
+restarted, reloaded and switched on at boot, for each init system:
+
+| Action | systemd | procd (OpenWrt) | DD-WRT |
+|---|---|---|---|
+| start / stop | `systemctl start\|stop <unit>` | `/etc/init.d/<name> start\|stop` | `startservice <name>` / `stopservice <name>` |
+| restart | `systemctl restart <unit>` | `/etc/init.d/<name> restart` | `service <name> restart` |
+| reload | `systemctl reload <unit>` | `/etc/init.d/<name> reload` | none: refused with a sentence |
+| enable, disable (at boot) | `systemctl enable\|disable <unit>` | `/etc/init.d/<name> enable\|disable` | none: its startup scripts in `/jffs/etc/config` run at boot, so a service is switched on by putting its script there; refused with a sentence |
+| enable now, disable now | `systemctl enable\|disable --now` | two calls: `enable` then `start`, `disable` then `stop` | as above |
+| is it running | `systemctl show -p ActiveState` | `ubus call service list '{"name":"<name>"}'` | cannot tell (never read as "no") |
+
+Procd's own `status` and `enabled` words exit non-zero for "stopped" and "not enabled", which the
+machine reports as a failure, so "stopped" and "could not ask" would look alike; that is why
+procd is asked through `ubus`, which exits 0 and prints `{}` for a service it does not hold.
+
+**Finding the manager** is `probe`, which is given a way to ask "is this file there": OpenWrt if
+`/sbin/procd` or `/etc/openwrt_release` exists; DD-WRT if `/usr/sbin/nvram` exists and so does
+`/etc/dd-wrt_version` or `/tmp/loginprompt`; otherwise systemd (the board). `linux::service_manager(root)`
+gives it a real folder, so a test can build a made-up root. **The DD-WRT marker files are
+[estimated]**: nobody has looked at a router for them yet.
+
+A service name that would be part of a path or an argument is checked first: letters, digits and
+`- _ . @`, not empty, not starting with `-` or `.`. `../../bin/sh` is refused, not run.
+
+**Callers moved onto the seam** (they call `service_manager::systemd(Action, unit)`, which gives the
+exact text they always gave, so nothing on the board changes): hostapd's restart, stop and start;
+the address pool's dnsmasq enable, disable and restart (`programs/dnsmasq.rs`) and its restart and
+reload in the job; rsyslog's restart; the wireless job's restart; the time server's chrony restart;
+name lookup's resolved and timesyncd restarts; the schedules job's timer enable, disable and restart.
+
+**Callers left, and why** (still `systemctl` by name):
+
+- *Which manager to use.* The moved callers always pick systemd, because a way does not yet learn
+  its manager (it would be a fact each job reads, then passes in). That, and the OpenWrt names
+  (`hostapd`, not `hostapd@wlp3s0.service`), is the next piece.
+- *The allowances.* Each way declares `Allow::Program { program: "systemctl", args: [...] }`
+  (`programs/hostapd.rs`, `programs/dnsmasq.rs`, `programs/rsyslog.rs`, `programs/sshd.rs`, and the
+  jobs'), and a program name is matched whole, so a procd way declares
+  `/etc/init.d/<name>` per service. Declarations are constants shared by many jobs; changing them
+  is more than a safe edit here.
+- *Reads of a unit's state:* `systemctl::active_state` and `running`, used by monitoring, the pool,
+  chrony, the home network, the guest network, the health checks and the software job. The seam has
+  the question for procd (`Manager::state`, `running`); the readers still ask systemd's.
+- *Not service verbs:* `systemctl daemon-reload` and `list-units --type=timer` (the schedules job),
+  `systemctl reboot` (the system job), `try-reload-or-restart ssh.service` (`programs/sshd.rs`).
+- *The installer:* `server/src/install.rs`, `install/links.rs`, `install/uninstall.rs` and the mask
+  check in `boot.rs` use `/usr/bin/systemctl` with absolute paths and systemd's mask (a unit linked
+  to `/dev/null`), which has no twin on the other two.
+
+**The init scripts** (`init/openwrt/`, `init/dd-wrt/`; POSIX `sh`). Each mirrors one of the
+systemd units in `server/systemd/` and says which in its first lines.
+
+| What | systemd unit | OpenWrt (procd), `/etc/init.d/` | DD-WRT, `/jffs/etc/config/` |
+|---|---|---|---|
+| root helper | `wick-helper.service` | `wick-helper`, START=17 (before the firewall, 19, and the network, 20). A procd instance, respawns after 2 s. Makes `/run/wick` and `/var/lib/wick-helper` | `wick-helper.startup`, run at start. A small loop restarts it after 2 s. Links `/etc/wick` to `/jffs/wick/settings` (DD-WRT's `/etc` is made again at every boot) |
+| boot stage 1: the firewall the owner kept | `wick-apply-kept.service` | `wick-apply-kept`, START=18. Runs to the end as user `wick` before the next script starts | `wick-apply-kept.firewall`, run each time DD-WRT builds its firewall |
+| boot stage 2: roads and queues | `wick-apply-kept-network.service` | `wick-apply-kept-network`, START=30 | `wick-apply-kept-network.wanup`, run each time the connection comes up |
+| wickd | `wickd.service` | `wickd`, START=95. A procd instance as user `wick`, respawns after 5 s, 75 s to stop | `wickd.startup`. A loop restarts it after 5 s; stop waits up to 75 s |
+
+Both stages do nothing without `/etc/wick/wickd.json`, wait up to 10 s for the helper's socket, stop
+a run past the unit's time limit (60 s, 300 s), and log a failure without stopping the boot. wickd
+waits up to 20 s for the socket. Each script refuses to run if the user `wick` does not exist.
+The first guard (`wick-first-guard.service`) has no script yet.
+
+**What is tested here:** each script is read by `sh -n` and, when installed, `shellcheck`
+(`server/tests/init_scripts.rs`); the test also checks that each names the unit it mirrors, runs the
+same stage, and uses the same socket and folders. No script has been run.
+
+**Untested until the owner runs it on the router:**
+
+- Everything a script does on a router: procd's params (`user`, `respawn`, `term_timeout`,
+  `no_new_privs`; an older procd may ignore the last two), BusyBox `su -s` and `timeout` for the
+  stages, that `su -c exec` keeps the program as one process on DD-WRT.
+- That DD-WRT runs `.startup`, `.firewall` and `.wanup` files in the order and at the moments
+  assumed, and that a `.firewall` run may come before the helper is up.
+- The user `wick`: nothing here makes it, and `wickd install` is systemd's. DD-WRT rebuilds
+  `/etc/passwd` at every boot, so the user has to be added again each time (open).
+- The unit sandboxes (`ProtectSystem`, `CapabilityBoundingSet`, `SystemCallFilter`, ...) have no copy
+  yet. procd's jail options could take part of them; which folders to allow is not worked out.
+- Where state lives. `/var` is memory on both OpenWrt and DD-WRT, so `/var/lib/wick` (the journal,
+  undo record, backups) is lost at reboot, while writing it to flash wears the flash. wickd's paths
+  are fixed in code today; this needs an owner decision.
+- Binary paths: `/usr/local/bin/wickd` on OpenWrt, `/jffs/usr/local/bin/wickd` on DD-WRT (its root
+  is read-only).
 
 ---
 
@@ -573,7 +663,7 @@ Rust binary built with Rust's own musl targets, so OpenWrt's compiler is not use
 - **D-A146a** The drop-in base is OpenWrt's (kernel, device support, images, sysupgrade,
   recovery) with wick owning the networking (5, option a2); netifd/UCI ways may come later.
 - **D-A146b** A service-manager seam in `programs/` (systemd or procd), so ways stop calling
-  `systemctl` directly.
+  `systemctl` directly. Built in part (6.6).
 - **D-A146c** First targets: x86_64 generic, then the Netgear R7800, then the DL-WRX36; MIPS
   routers are outside the gates while Rust's MIPS targets are tier 3.
 - **D-A146d** `wickd install` is the one-step install every route calls (2).

@@ -92,6 +92,7 @@ use super::{
 use crate::net::{is_interface_name, parse_mac};
 use crate::programs::hostapd::{self as cli, Version, FIXED_SINCE, GUEST_SUFFIX};
 use crate::programs::iw::{self, BandAbilities};
+use crate::programs::service_manager::{self as manager, Action};
 use crate::programs::wpa::Passphrase;
 use crate::programs::{ip, nft};
 
@@ -516,8 +517,8 @@ impl Way<WirelessNetwork> for Hostapd {
             steps.push(
                 Step::new(format!("Write the new Wi-Fi settings to {path} and restart the access point"))
                     .run(write)
-                    .run(Command::program("systemctl", &["restart", &service]))
-                    .undo(Command::program("systemctl", &["restart", &service]))
+                    .run(manager::systemd(Action::Restart, &service))
+                    .undo(manager::systemd(Action::Restart, &service))
                     .notice(notice(old, new, seen.radio.as_ref())),
             );
         } else if !sending {

@@ -66,6 +66,7 @@ use wick_core::{Allow, Answer, Answers, Change, Command, Look, Need, Plan, Probl
 use super::options::{self, DhcpOption};
 use super::{nm_shared, AddressPool, Fixed, Seen, Settings};
 use crate::net::{is_interface_name, Cidr};
+use crate::programs::service_manager::{self as manager, Action};
 use crate::programs::{chrony, dnsmasq, hostname, ip, nmcli, systemctl};
 
 /// The home bridge this way serves, when the settings name none.
@@ -411,16 +412,16 @@ impl Way<AddressPool> for Dnsmasq {
                 step = step.run(Command::write_file(&hosts_path(interface), hosts));
             }
             let step = step
-                .run(Command::program("systemctl", &["restart", &service]))
-                .undo(Command::program("systemctl", &["restart", &service]))
+                .run(manager::systemd(Action::Restart, &service))
+                .undo(manager::systemd(Action::Restart, &service))
                 .notice("The pool restarts: devices asking for an address now wait a few seconds; devices that have one keep it.");
             return Plan::new(vec![step]);
         }
         if hosts_changes {
             let step = Step::new(format!("Write the fixed addresses for {interface} and have dnsmasq re-read them"))
                 .run(Command::write_file(&hosts_path(interface), hosts))
-                .run(Command::program("systemctl", &["reload", &service]))
-                .undo(Command::program("systemctl", &["reload", &service]));
+                .run(manager::systemd(Action::Reload, &service))
+                .undo(manager::systemd(Action::Reload, &service));
             return Plan::new(vec![step]);
         }
         Plan::empty()

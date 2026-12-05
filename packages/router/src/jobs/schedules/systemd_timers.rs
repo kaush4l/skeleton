@@ -46,6 +46,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use wick_core::{Allow, Answer, Answers, Change, Command, Look, Need, Plan, Problem, Step, Thing, Way, WayAbout};
 
 use super::{see_common, timetable_text, Edge, Entry, EntryName, Schedules, Seen, Settings, END_SUFFIX, TIMETABLE};
+use crate::programs::service_manager::{self as manager, Action};
 use crate::programs::{date, systemctl, timedatectl};
 
 /// The folder systemd reads units written by hand (`systemd.unit(5)`).
@@ -310,8 +311,8 @@ impl Way<Schedules> for SystemdTimers {
         if !stop.is_empty() {
             let mut step = Step::new("Stop the timers of lines you removed");
             for timer in &stop {
-                step = step.run(Command::program("systemctl", &["disable", "--now", timer]));
-                step = step.undo(Command::program("systemctl", &["enable", "--now", timer]));
+                step = step.run(manager::systemd(Action::DisableNow, timer));
+                step = step.undo(manager::systemd(Action::EnableNow, timer));
             }
             steps.push(step.notice("Those lines no longer run. A window that already started stays as it is until you change that page."));
         }
@@ -325,18 +326,18 @@ impl Way<Schedules> for SystemdTimers {
             }
             step = step.run(Command::program("systemctl", &["daemon-reload"])).undo(Command::program("systemctl", &["daemon-reload"]));
             for timer in &changed_timers {
-                step = step.undo(Command::program("systemctl", &["restart", timer]));
+                step = step.undo(manager::systemd(Action::Restart, timer));
             }
             steps.push(step);
         }
         if !new_timers.is_empty() || !changed_timers.is_empty() || !stopped_timers.is_empty() {
             let mut step = Step::new("Start the timers");
             for timer in new_timers.iter().chain(&stopped_timers) {
-                step = step.run(Command::program("systemctl", &["enable", "--now", timer]));
-                step = step.undo(Command::program("systemctl", &["disable", "--now", timer]));
+                step = step.run(manager::systemd(Action::EnableNow, timer));
+                step = step.undo(manager::systemd(Action::DisableNow, timer));
             }
             for timer in &changed_timers {
-                step = step.run(Command::program("systemctl", &["restart", timer]));
+                step = step.run(manager::systemd(Action::Restart, timer));
             }
             steps.push(step.notice(
                 "From now on systemd fires these at their times, and wickd makes each approved change; each run is written in the journal.",

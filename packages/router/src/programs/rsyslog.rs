@@ -31,6 +31,7 @@ use serde::{Deserialize, Serialize};
 use wick_core::{Allow, Change, Command, Look};
 
 use crate::net::DomainName;
+use crate::programs::service_manager::{self, Action};
 
 /// wick's drop-in ("60" sorts after Ubuntu's `50-default.conf`).
 pub const DROP_IN: &str = "/etc/rsyslog.d/60-wick-remote.conf";
@@ -80,7 +81,7 @@ pub fn check() -> Command {
 }
 
 pub fn restart() -> Command {
-    Command::program("systemctl", &["restart", "rsyslog.service"])
+    service_manager::systemd(Action::Restart, "rsyslog.service")
 }
 
 /// Where the copy goes: an address or a name, a port, UDP or TCP.

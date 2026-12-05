@@ -229,6 +229,13 @@ pub struct Linux {
     answer_limit: usize,
 }
 
+/// Which init system the machine under `root` has (`/` on the router; a
+/// made-up folder in a test): the files the probe looks for are looked for
+/// inside it.
+pub fn service_manager(root: &Path) -> crate::programs::service_manager::Manager {
+    crate::programs::service_manager::probe(|path| root.join(path.trim_start_matches('/')).exists())
+}
+
 impl Linux {
     pub fn new(powers: Powers, time_limit: Duration, answer_limit: usize) -> Linux {
         Linux { powers, time_limit, answer_limit }
@@ -554,6 +561,23 @@ mod tests {
         reads: &[Allow::Program { program: "ls", args: &["…"] }, Allow::File { path: "/nonexistent/*" }],
         changes: &[Change::high(Allow::File { path: "/etc/hostapd/*.conf" }, "sets the radio")],
     };
+
+    #[test]
+    fn the_init_system_is_found_under_the_root_it_is_given() {
+        use crate::programs::service_manager::Manager;
+        let root = std::env::temp_dir().join(format!("wick-service-manager-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(service_manager(&root), Manager::Systemd, "an empty root is the board");
+        std::fs::create_dir_all(root.join("etc")).unwrap_or_else(|e| panic!("{e}"));
+        std::fs::write(root.join("etc/openwrt_release"), "DISTRIB_ID='OpenWrt'\n").unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(service_manager(&root), Manager::Procd);
+        std::fs::remove_file(root.join("etc/openwrt_release")).unwrap_or_else(|e| panic!("{e}"));
+        std::fs::create_dir_all(root.join("usr/sbin")).unwrap_or_else(|e| panic!("{e}"));
+        std::fs::write(root.join("usr/sbin/nvram"), "").unwrap_or_else(|e| panic!("{e}"));
+        std::fs::write(root.join("etc/dd-wrt_version"), "r1\n").unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(service_manager(&root), Manager::DdWrt);
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     fn linux(limit: Duration) -> Linux {
         Linux::new(Powers::Own, limit, 1024 * 1024)
