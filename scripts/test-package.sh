@@ -112,7 +112,14 @@ for f in "$here"/scripts/package.sh "$here"/scripts/test-package.sh "$here"/pack
 	"$here"/packaging/dd-wrt/wick-0-user.startup; do
 	lint_script "$f"
 done
-command -v shellcheck >/dev/null 2>&1 || echo "NOTE: shellcheck is not installed: only sh -n ran"
+if ! command -v shellcheck >/dev/null 2>&1; then
+	# WICK_REQUIRE_SHELLCHECK=1 (CI) makes a missing shellcheck a failure, not a note.
+	if [ "${WICK_REQUIRE_SHELLCHECK:-0}" = "1" ]; then
+		fail "shellcheck is not installed and WICK_REQUIRE_SHELLCHECK=1"
+	else
+		echo "NOT CHECKED: shellcheck is not installed: only sh -n ran"
+	fi
+fi
 
 # --- Making the packages.
 fake="$tmp/fake/wickd"
@@ -150,6 +157,8 @@ check_ipk() {
 	expect_text "$d/control/control" '^Version: [0-9]' "$2: control has a version"
 	expect_text "$d/control/conffiles" '^/etc/wick/wickd.json$' "$2: conffiles keeps the owner's settings"
 	expect_mode "$d/data/usr/local/bin/wickd" 755 "$2: wickd is 0755"
+	expect_mode "$d/data/etc/hotplug.d/iface/90-wick-apply-kept-network" 644 "$2: the hotplug hook is 0644 (it is sourced)"
+	if cmp -s "$d/data/etc/hotplug.d/iface/90-wick-apply-kept-network" "$here/init/openwrt/hotplug-iface-wick-apply-kept-network"; then ok "$2: the hotplug hook is the one in init/openwrt"; else fail "$2: the hotplug hook differs from init/openwrt"; fi
 	for s in wick-helper wick-apply-kept wick-apply-kept-network wickd; do
 		expect_mode "$d/data/etc/init.d/$s" 755 "$2: init script $s is 0755"
 		if cmp -s "$d/data/etc/init.d/$s" "$here/init/openwrt/$s"; then ok "$2: $s is the one in init/openwrt"; else fail "$2: $s differs from init/openwrt"; fi
@@ -194,6 +203,10 @@ dry_run_ipk() {
 	expect_file "$root/etc/wick" "$1 install: the settings folder exists"
 	expect_file "$root/var/lib/wick-helper" "$1 install: the helper's state folder exists"
 	expect_mode "$root/var/lib/wick-helper" 700 "$1 install: the helper's state folder is 0700"
+	expect_mode "$root/etc/wick" 700 "$1 install: the settings folder is 0700"
+	expect_mode "$root/var/lib/wick" 700 "$1 install: the state folder is 0700"
+	expect_text "$tmp/calls" '^chown wick:wick .*/etc/wick' "$1 install: the settings folder is given to wick"
+	expect_file "$root/etc/hotplug.d/iface/90-wick-apply-kept-network" "$1 install: the hotplug hook is laid down"
 	calls_are "$1 install" "wick-helper enable|wick-apply-kept enable|wick-apply-kept-network enable|wickd enable|wick-helper restart|wickd restart|"
 	no_forbidden "$1 install"
 
@@ -309,6 +322,9 @@ dry_run_ddwrt() {
 		expect_mode "$root/jffs/etc/config/$s" 755 "$1 install: $s is on /jffs, 0755"
 	done
 	expect_file "$root/jffs/wick/settings" "$1 install: the settings folder exists"
+	expect_mode "$root/jffs/wick/settings" 700 "$1 install: the settings folder is 0700"
+	expect_text "$tmp/calls" '^chown wick:wick .*jffs/wick/settings' "$1 install: the settings folder is given to wick"
+	expect_file "$root/jffs/wick/account" "$1 install: the account is kept on /jffs"
 	expect_text "$root/etc/passwd" '^wick:x:1100:1100:' "$1 install: the user wick was added"
 	expect_text "$root/etc/group" '^wick:x:1100:' "$1 install: the group wick was added"
 	calls_are "$1 install" "wick-helper start|wickd start|"
@@ -338,6 +354,12 @@ dry_run_ddwrt() {
 	WICK_PURGE=1 sh "$b/uninstall.sh" > /dev/null
 	expect_gone "$root/jffs/wick" "$1 purge: the settings are erased"
 
+	# A signature with no installed wickd to check it: refused, nothing changed.
+	wipe "$root"
+	mkdir -p "$root"
+	if WICK_SIGNATURE=/nonexistent WICK_PACKAGE=/nonexistent sh "$b/install.sh" > /dev/null 2>&1; then fail "$1 install: a signature with no installed wickd to check it should be refused"; else ok "$1 install: a signature with no installed wickd to check it is refused"; fi
+	expect_gone "$root/jffs/usr/local/bin/wickd" "$1 install: the refused install changed nothing"
+
 	# Under a folder with no WICK_SVC_CMD, the scripts call no service at all.
 	unset WICK_SVC_CMD
 	wipe "$root"
@@ -358,6 +380,15 @@ check_user_script() {
 	n=$(grep -c '^wick:' "$root/etc/passwd")
 	if [ "$n" = 1 ]; then ok "wick-0-user.startup: one user line after two runs"; else fail "wick-0-user.startup: $n lines"; fi
 	if [ "$(WICK_ROOT="$root" sh "$here/packaging/dd-wrt/wick-0-user.startup" status)" = present ]; then ok "wick-0-user.startup: status says present"; else fail "wick-0-user.startup: status"; fi
+	# DD-WRT builds /etc/passwd again at boot: the account comes back with the same numbers.
+	first=$(grep '^wick:' "$root/etc/passwd")
+	printf 'root:x:0:0:root:/tmp/root:/bin/sh\nnobody:x:65534:65534:nobody:/var:/bin/false\n' > "$root/etc/passwd"
+	printf 'root:x:0:\n' > "$root/etc/group"
+	WICK_ROOT="$root" sh "$here/packaging/dd-wrt/wick-0-user.startup" start
+	if [ "$(grep '^wick:' "$root/etc/passwd")" = "$first" ]; then ok "wick-0-user.startup: the account is the same after a rebuilt /etc/passwd"; else fail "wick-0-user.startup: the account changed after a rebuilt /etc/passwd"; fi
+	# Another user with the saved number: it fails loudly, adds nothing.
+	printf 'root:x:0:0:root:/tmp/root:/bin/sh\nother:x:1100:1100:o:/:/bin/false\n' > "$root/etc/passwd"
+	if WICK_ROOT="$root" sh "$here/packaging/dd-wrt/wick-0-user.startup" start 2>/dev/null; then fail "wick-0-user.startup: a taken number should fail"; else ok "wick-0-user.startup: a taken number fails"; fi
 	no_forbidden "wick-0-user.startup"
 }
 

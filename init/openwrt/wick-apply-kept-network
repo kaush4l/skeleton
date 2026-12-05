@@ -5,30 +5,49 @@
 # through the root helper, and puts back nothing unless /etc/wick/wickd.json
 # exists and says "mode": "apply" (wickd decides that, not this script).
 #
-# It is not a daemon, so it does not use procd's instances: start() runs it
-# to the end before the next boot script starts, which is what the unit's
-# Type=oneshot with Before= and After= gives. A failure is logged and never
-# stops the boot: the first guard already guards the router.
+# "Once the network is up" is not a place in the boot order (START=30 only comes
+# after the network script has started, not after an address and a route
+# exist). So start() runs the stage only when a default route is already there,
+# and says so when not; the hook /etc/hotplug.d/iface/90-wick-apply-kept-network
+# (hotplug-iface-wick-apply-kept-network in this folder) runs it on the first
+# interface that comes up with a default route, once per boot. "run" is that
+# call: /etc/init.d/wick-apply-kept-network run.
+#
+# It is not a daemon, so it does not use procd's instances. A failure is logged and never
+# stops the boot. The run has umask 077, like wickd.
 #
 # Not yet tried on a router. The run is made as the user wick with BusyBox
-# su (-s picks a shell, because wick may have no login shell) [estimated]; the
+# su (-s picks a shell, because wick may have no login shell), and the
+# moment hotplug's ifup comes after the route is installed [estimated]; the
 # unit's sandbox has no copy here (see wick-helper in this folder).
 START=30
 STOP=90
+EXTRA_COMMANDS="run"
+EXTRA_HELP="	run	Run the stage now, once per boot (the hotplug hook calls this)"
 
 PROG=/usr/local/bin/wickd
 SETTINGS=/etc/wick
 HELPER_SOCKET=/run/wick/helper.sock
 # The unit's TimeoutStartSec.
 LIMIT=300
+# Made when the stage has run well this boot; the lock is held while it runs.
+DONE=/var/run/wick-apply-kept-network.done
+LOCK=/var/run/wick-apply-kept-network.lock
 
-start() {
+network_is_up() {
+	[ -n "$(ip route show default 2>/dev/null)" ] || [ -n "$(ip -6 route show default 2>/dev/null)" ]
+}
+
+run() {
 	# Without wickd.json there is no owner yet: nothing to put back.
 	[ -e "$SETTINGS/wickd.json" ] || return 0
+	[ -e "$DONE" ] && return 0
 	if ! grep -q '^wick:' /etc/passwd; then
-		logger -t wick-apply-kept-network "the user wick does not exist: run 'wickd install' first"
+		logger -t wick-apply-kept-network "the user wick does not exist: install the wick-router package again (docs/install.md)"
 		return 1
 	fi
+	# One run at a time: hotplug can fire for several interfaces together.
+	mkdir "$LOCK" 2>/dev/null || return 0
 	tries=0
 	while [ ! -S "$HELPER_SOCKET" ] && [ "$tries" -lt 10 ]; do
 		sleep 1
@@ -36,13 +55,28 @@ start() {
 	done
 	if [ ! -S "$HELPER_SOCKET" ]; then
 		logger -t wick-apply-kept-network "the helper's socket $HELPER_SOCKET is not there after 10 seconds"
+		rmdir "$LOCK"
 		return 1
 	fi
 	# timeout is BusyBox's: it stops a run that goes past LIMIT seconds.
-	if ! timeout "$LIMIT" su -s /bin/sh wick -c "exec $PROG apply-kept --stage after-network --settings $SETTINGS --helper $HELPER_SOCKET"; then
-		logger -t wick-apply-kept-network "apply-kept --stage after-network did not finish cleanly: see the journal"
-		return 1
+	if timeout "$LIMIT" su -s /bin/sh wick -c "umask 077; exec $PROG apply-kept --stage after-network --settings $SETTINGS --helper $HELPER_SOCKET"; then
+		: > "$DONE"
+		rmdir "$LOCK"
+		return 0
 	fi
+	logger -t wick-apply-kept-network "apply-kept --stage after-network did not finish cleanly: see the journal"
+	rmdir "$LOCK"
+	return 1
+}
+
+start() {
+	if network_is_up; then
+		run
+	else
+		logger -t wick-apply-kept-network "no default route yet: the hotplug hook runs this stage when an interface comes up"
+	fi
+	# Never stops the boot.
+	return 0
 }
 
 # Nothing keeps running, so there is nothing to stop.

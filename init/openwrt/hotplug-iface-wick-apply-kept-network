@@ -1,0 +1,20 @@
+#!/bin/sh
+# shellcheck shell=sh
+# Run wick's second boot stage once the network is up: the mirror of the
+# ordering in server/systemd/wick-apply-kept-network.service (After=network-online).
+#
+# Put this file at /etc/hotplug.d/iface/90-wick-apply-kept-network (the package
+# does; hotplug sources it, so it needs no execute bit). netifd calls it with
+# ACTION and INTERFACE set each time an interface changes. The stage runs when
+# an interface has come up and a default route exists; the init script keeps it
+# to once per boot, and a call that finds no default route yet does nothing, so
+# the next interface that comes up tries again.
+#
+# Not yet tried on a router: that ifup comes after the route is installed is
+# [estimated].
+[ "$ACTION" = "ifup" ] || exit 0
+[ "$INTERFACE" = "loopback" ] && exit 0
+[ -x /etc/init.d/wick-apply-kept-network ] || exit 0
+[ -n "$(ip route show default 2>/dev/null)" ] || [ -n "$(ip -6 route show default 2>/dev/null)" ] || exit 0
+# In the background: hotplug waits for its scripts, and the stage can take minutes.
+/etc/init.d/wick-apply-kept-network run >/dev/null 2>&1 &

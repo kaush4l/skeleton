@@ -49,9 +49,16 @@ of flash may not have it; the gate's budget for the binary is in `scripts/check.
 **Signatures.** Nothing is signed yet, and the packages say so by having no signature.
 `scripts/package.sh` has one place for it: when `WICK_SIGN_HOOK` names a program, it is run
 as `HOOK <package-file>` after each package is written, and may leave a `<file>.sig` beside
-it. A later lane brings the signing and the checking on the router; until then the checksum
-file is the only check, and it proves only that the file was not damaged on the way, not who
-made it.
+it. On the router, DD-WRT's `install.sh` and `upgrade.sh` call `verify_release` (in `lib.sh`): with
+`WICK_SIGNATURE=<file> WICK_PACKAGE=<the signed .tar.gz>` the wickd already installed runs
+`wickd verify-release PACKAGE SIGNATURE --installed <its version> --target <the bundle's target>`
+([release-signing.md](release-signing.md); no `--key`, the key is the one built into wickd) and the script stops if
+it says no. A first install has no installed wickd to ask, so it is refused when a signature is
+given; check the bundle on another machine first. Without `WICK_SIGNATURE` the script prints
+"NOT VERIFIED". No release key is built in yet, so today every release is refused: leave
+`WICK_SIGNATURE` out. opkg checks nothing of this kind beyond its own feed signing, which this
+`.ipk` does not use. Until a key exists, the checksum file is the only check, and it proves only
+that the file was not damaged on the way, not who made it.
 
 ## OpenWrt
 
@@ -65,9 +72,13 @@ ssh root@192.168.1.1 opkg install /tmp/wick-router_0.1.0_mipsel_24kc.ipk
 ```
 
 The package's script then adds the user and group `wick` (numbers from 1100, written
-straight into `/etc/passwd` and `/etc/group`; OpenWrt has no `useradd`), switches the four
-services on at boot (`wick-helper` at 17, `wick-apply-kept` at 18, `wick-apply-kept-network`
-at 30, `wickd` at 95), and starts the helper and wickd. Look at it:
+straight into `/etc/passwd` and `/etc/group`; OpenWrt has no `useradd`), makes `/etc/wick` and
+`/var/lib/wick` (0700, owned by `wick`; the helper's init script makes them again at every boot, because
+`/var` is memory), switches the four services on at boot (`wick-helper` at 17, `wick-apply-kept` at 18,
+`wick-apply-kept-network` at 30, `wickd` at 95), and starts the helper and wickd. The second boot stage
+runs when a default route exists: from its init script if the route is already there, otherwise from the
+hook `/etc/hotplug.d/iface/90-wick-apply-kept-network` on the first interface that comes up with one. At
+shutdown wickd stops before the helper (STOP 5 and 10). Look at it:
 
 ```sh
 /etc/init.d/wickd status
@@ -110,7 +121,11 @@ cd wick-router-0.1.0-dd-wrt-mipsel_24kc && sh install.sh
 `install.sh` copies `wickd` to `/jffs/usr/local/bin`, the scripts to `/jffs/etc/config`
 (`wick-0-user.startup`, `wick-helper.startup`, `wickd.startup`, `wick-apply-kept.firewall`,
 `wick-apply-kept-network.wanup`), adds the user, and starts the helper and wickd. DD-WRT runs
-those scripts at each boot by itself. Settings and state live under `/jffs/wick`.
+those scripts at each boot by itself. Settings live under `/jffs/wick/settings` (0700, owned by `wick`).
+DD-WRT builds `/etc/passwd` again at every boot, so the account (its numbers) is kept in
+`/jffs/wick/account` and added back at each start; if it cannot be, the script fails with a message and
+`sh /jffs/etc/config/wick-helper.startup status` says "failed: ...". A program that ends within 10 seconds,
+five times in a row, is not restarted again.
 
 Upgrade: unpack the newer bundle and run its `sh upgrade.sh`. wickd and the helper are
 stopped, the files are replaced (each copied under a new name first, so a full flash never
@@ -148,7 +163,11 @@ temporary folder:
   the package does not ship) and which argument its scripts get on an upgrade; the scripts
   take `upgrade` as "do not stop" and anything else as a remove [estimated];
 - the init scripts themselves (see [dropin/dd-wrt.md](dropin/dd-wrt.md), 6.6), BusyBox `su`
-  and `timeout`, procd's parameters;
+  and `timeout`, procd's parameters, that `service_stopped` is called by this procd, that
+  `/proc/<pid>/cmdline` and `su -c exec` give the tracking the scripts assume, and that hotplug's
+  `ifup` comes after the default route is installed;
+- `wickd install` is systemd's and is not used on either router: the packages are the install path, and
+  the scripts' messages say so;
 - that `/usr/local/bin` is on the right filesystem with room (OpenWrt keeps `/usr` in the
   read-only image on squashfs routers, but the overlay holds new files);
 - on DD-WRT: that `.startup`, `.firewall` and `.wanup` files run in the order and at the

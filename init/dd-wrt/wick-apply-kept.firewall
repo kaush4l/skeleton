@@ -5,53 +5,87 @@
 # The mirror of server/systemd/wick-apply-kept.service.
 #
 # Put this file at /jffs/etc/config/wick-apply-kept.firewall (JFFS is the
-# router's
-# persistent flash) and make it executable; DD-WRT runs a .firewall file
-# each time it builds its firewall (at boot, and again whenever the firewall
-# restarts), so the owner's tables are put back each time.
+# router's persistent flash) and make it executable; DD-WRT runs a .firewall
+# file each time it builds its firewall (at boot, and again whenever the
+# firewall restarts), so the owner's tables are put back each time.
 # DD-WRT calls it with no argument, which means start; by hand it also takes
 # stop, restart and status.
 #
+# It is not a daemon: it runs to the end as the user wick with umask 077,
+# through the root helper. When the helper's socket is not there yet (the
+# helper's own startup script may run after this one), it does not give up: it
+# waits up to 180 seconds in the background, one waiter at a time (a lock
+# folder), then runs, so the boot is not held and the kept firewall is still
+# put back. The socket counts as ready when it is there and the helper's
+# process is alive (a socket from an earlier run is removed by the helper's
+# start). A failure is logged and never stops the boot (DD-WRT has no first
+# guard of wick's: its own firewall guards the router).
+#
 # Not yet tried on a router. What is [estimated] here: that a .firewall file
-# runs where the helper may not be up yet (hence the wait of up to 10
-# seconds), that DD-WRT's own firewall build leaves nftables tables alone,
-# and BusyBox su and timeout being there.
+# runs where the helper may not be up yet, that DD-WRT's own firewall build
+# leaves nftables tables alone, and BusyBox su and timeout being there.
 # See docs/dropin/dd-wrt.md, section 6.6.
 
 NAME=wick-apply-kept
 PROG=/jffs/usr/local/bin/wickd
+USER_SCRIPT=/jffs/etc/config/wick-0-user.startup
 SETTINGS=/etc/wick
 HELPER_SOCKET=/run/wick/helper.sock
+HELPER_PID=/tmp/wick-run/wick-helper.pid
+RUN_FOLDER=/tmp/wick-run
+LOCK="$RUN_FOLDER/$NAME.waiting"
 # The unit's TimeoutStartSec.
 LIMIT=60
+# The longest the background wait for the helper goes (seconds).
+WAIT_LONG=180
 
 say() {
 	logger -t "$NAME" "$1"
 }
 
-# It is not a daemon: it runs to the end and exits. A failure is logged and
-# never stops the boot (DD-WRT has no first guard of wick's: its own
-# firewall guards the router).
+helper_ready() {
+	[ -S "$HELPER_SOCKET" ] && [ -f "$HELPER_PID" ] && kill -0 "$(cat "$HELPER_PID")" 2>/dev/null
+}
+
+run_stage() {
+	if ! timeout "$LIMIT" su -s /bin/sh wick -c "umask 077; exec $PROG apply-kept --stage before-network --settings $SETTINGS --helper $HELPER_SOCKET"; then
+		say "apply-kept --stage before-network did not finish cleanly: see the journal"
+		return 1
+	fi
+}
+
 start() {
 	# Without wickd.json there is no owner yet: nothing to put back.
 	[ -e "$SETTINGS/wickd.json" ] || return 0
 	if ! grep -q '^wick:' /etc/passwd; then
-		say "the user wick does not exist"
-		return 1
+		[ -x "$USER_SCRIPT" ] && "$USER_SCRIPT" start
+		if ! grep -q '^wick:' /etc/passwd; then
+			say "the user wick does not exist and could not be added: install the wick-router bundle again (docs/install.md)"
+			return 1
+		fi
 	fi
-	tries=0
-	while [ ! -S "$HELPER_SOCKET" ] && [ "$tries" -lt 10 ]; do
-		sleep 1
-		tries=$((tries + 1))
-	done
-	if [ ! -S "$HELPER_SOCKET" ]; then
-		say "the helper's socket $HELPER_SOCKET is not there after 10 seconds"
-		return 1
+	if helper_ready; then
+		run_stage
+		return
 	fi
-	if ! timeout "$LIMIT" su -s /bin/sh wick -c "exec $PROG apply-kept --stage before-network --settings $SETTINGS --helper $HELPER_SOCKET"; then
-		say "apply-kept --stage before-network did not finish cleanly: see the journal"
-		return 1
+	mkdir -p "$RUN_FOLDER"
+	if ! mkdir "$LOCK" 2>/dev/null; then
+		say "already waiting for the helper's socket"
+		return 0
 	fi
+	(
+		tries=0
+		while ! helper_ready && [ "$tries" -lt "$WAIT_LONG" ]; do
+			sleep 1
+			tries=$((tries + 1))
+		done
+		if helper_ready; then
+			run_stage
+		else
+			say "the helper's socket $HELPER_SOCKET is not ready after $WAIT_LONG seconds: the kept firewall was not put back"
+		fi
+		rmdir "$LOCK"
+	) >/dev/null 2>&1 &
 }
 
 case "${1:-start}" in

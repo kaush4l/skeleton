@@ -13,14 +13,16 @@
 #   4. the board binary     cargo build --release --locked -p wickd --target aarch64-unknown-linux-musl,
 #                           the base (its size against the budget below) and full (its size
 #                           said); no home folder named in either
-#   4b. the MIPS binary     the base for mipsel-unknown-linux-musl (tier 3: build-std on this
+#   4b. the MIPS binary     (WICK_REQUIRE_MIPS=1 fails when zig or rust-src is missing)
+#                           the base for mipsel-unknown-linux-musl (tier 3: build-std on this
 #                           compiler, linked by zig through scripts/zig-mipsel-cc.sh): static
 #                           MIPS32 little-endian, under the same budget. Runs when zig is
 #                           installed and says plainly when it is not
 #   4c. the packages        scripts/package.sh makes the OpenWrt .ipk and the DD-WRT bundle
 #                           from the MIPS binary of 4b and the aarch64 binary of 4, and
 #                           scripts/test-package.sh checks them off the device: contents,
-#                           modes, sh -n, shellcheck (when installed), and a dry run of
+#                           modes, sh -n, shellcheck (when installed; WICK_REQUIRE_SHELLCHECK=1
+#                           fails when it is not), and a dry run of
 #                           install, upgrade and uninstall in a temporary folder. The MIPS
 #                           packages are NOT CHECKED when 4b was not
 #   5. supply chain         cargo deny check (advisories, licences, bans, sources)
@@ -188,10 +190,19 @@ say "4b. the MIPS binary ($MIPS_TARGET)"
 # prebuilt standard library, so cargo builds it (-Zbuild-std; RUSTC_BOOTSTRAP
 # lets the pinned compiler take that flag, which is only for this step), and
 # zig links it: its musl, start-up files and unwinder, no cross toolchain.
+# WICK_REQUIRE_MIPS=1 (CI) makes a missing zig or rust-src a failure, not a NOT CHECKED.
 if ! command -v zig >/dev/null 2>&1; then
     echo "NOT CHECKED: zig not installed (docs/addons.md, \"MIPS\")."
+    if [ "${WICK_REQUIRE_MIPS:-0}" = "1" ]; then
+        echo "The MIPS build is required here (WICK_REQUIRE_MIPS=1) and could not run."
+        exit 1
+    fi
 elif ! rustup component list --installed 2>/dev/null | grep -q '^rust-src'; then
     echo "NOT CHECKED: the rust-src component is not installed (rustup component add rust-src)."
+    if [ "${WICK_REQUIRE_MIPS:-0}" = "1" ]; then
+        echo "The MIPS build is required here (WICK_REQUIRE_MIPS=1) and could not run."
+        exit 1
+    fi
 else
     RUSTC_BOOTSTRAP=1 cargo build -Zbuild-std=std,panic_unwind --release --locked -p wickd \
         --no-default-features --features base --target "$MIPS_TARGET" \

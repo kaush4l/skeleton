@@ -6,9 +6,11 @@
 [ "${IPKG_NO_SCRIPT:-}" = "1" ] && exit 0
 
 ensure_user
+# The settings and the state: 0700, owned by wick (wickd runs as wick). /var is memory
+# on OpenWrt, so the wick-helper init script makes /var/lib/wick again at every boot too.
 mkdir -p "$ROOT/etc/wick" "$ROOT/var/lib/wick" "$ROOT/var/lib/wick-helper"
-chmod 0700 "$ROOT/var/lib/wick-helper"
-chown "$USER_NAME" "$ROOT/etc/wick" "$ROOT/var/lib/wick" 2>/dev/null || say "could not give /etc/wick and /var/lib/wick to $USER_NAME"
+chmod 0700 "$ROOT/var/lib/wick-helper" "$ROOT/etc/wick" "$ROOT/var/lib/wick"
+chown "$USER_NAME:$USER_NAME" "$ROOT/etc/wick" "$ROOT/var/lib/wick" || say "could not give /etc/wick and /var/lib/wick to $USER_NAME"
 
 for s in $SERVICES; do
 	enable_service "$s"

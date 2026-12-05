@@ -214,7 +214,7 @@ RUSTC_BOOTSTRAP=1 cargo build -Zbuild-std=std,panic_unwind \
   --config "target.mipsel-unknown-linux-musl.rustflags = ['-C', 'target-feature=+crt-static', '-C', 'link-self-contained=no']"
 ```
 
-Result: `target/mipsel-unknown-linux-musl/release/wickd`, **11,141,772 bytes** (with the gate's path remap; 11,147,404 without)
+Result: `target/mipsel-unknown-linux-musl/release/wickd`, **about 11.1 MB** (the gate prints the exact size)
 (under the 12,000,000 budget; a cold build takes about 2.5 minutes, a
 repeat about a minute). `file` says: ELF 32-bit LSB executable, MIPS,
 MIPS32 rel2 version 1 (SYSV), statically linked, stripped. The ELF's

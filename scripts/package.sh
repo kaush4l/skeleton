@@ -119,16 +119,20 @@ make_ipk() {
 	name="wick-router_${version}_${arch}.ipk"
 	root="$work/ipk"
 	rm -rf "$root"
-	mkdir -p "$root/data/usr/local/bin" "$root/data/etc/init.d" "$root/control"
+	mkdir -p "$root/data/usr/local/bin" "$root/data/etc/init.d" "$root/data/etc/hotplug.d/iface" "$root/control"
 	cp "$binary" "$root/data/usr/local/bin/wickd"
 	chmod 0755 "$root/data/usr/local/bin/wickd"
 	for s in wick-helper wick-apply-kept wick-apply-kept-network wickd; do
 		cp "$here/init/openwrt/$s" "$root/data/etc/init.d/$s"
 		chmod 0755 "$root/data/etc/init.d/$s"
 	done
-	chmod 0755 "$root/data/usr" "$root/data/usr/local" "$root/data/usr/local/bin" "$root/data/etc" "$root/data/etc/init.d"
+	# hotplug sources this file, so it needs no execute bit.
+	cp "$here/init/openwrt/hotplug-iface-wick-apply-kept-network" "$root/data/etc/hotplug.d/iface/90-wick-apply-kept-network"
+	chmod 0644 "$root/data/etc/hotplug.d/iface/90-wick-apply-kept-network"
+	chmod 0755 "$root/data/usr" "$root/data/usr/local" "$root/data/usr/local/bin" "$root/data/etc" "$root/data/etc/init.d" \
+		"$root/data/etc/hotplug.d" "$root/data/etc/hotplug.d/iface"
 
-	installed=$(($(size_of "$binary") + $(cat "$root"/data/etc/init.d/* | wc -c | tr -d ' ')))
+	installed=$(($(size_of "$binary") + $(cat "$root"/data/etc/init.d/* "$root"/data/etc/hotplug.d/iface/* | wc -c | tr -d ' ')))
 	{
 		echo "Package: wick-router"
 		echo "Version: $version"
@@ -194,7 +198,13 @@ make_dd_wrt() {
 	done
 	cp "$here/packaging/dd-wrt/lib.sh" "$root/$top/lib.sh"
 	chmod 0644 "$root/$top/lib.sh"
-	printf '%s\n%s\n' "$version" "$arch" > "$root/$top/VERSION"
+	case "$arch" in
+	mips*) target=mipsel-unknown-linux-musl ;;
+	aarch64*) target=aarch64-unknown-linux-musl ;;
+	*) target=unknown ;;
+	esac
+	# The version, the processor, and the Rust target (verify-release's --target).
+	printf '%s\n%s\n%s\n' "$version" "$arch" "$target" > "$root/$top/VERSION"
 	chmod 0644 "$root/$top/VERSION"
 	chmod 0755 "$root/$top" "$root/$top/files" "$root/$top/files/jffs" "$root/$top/files/jffs/usr" \
 		"$root/$top/files/jffs/usr/local" "$root/$top/files/jffs/usr/local/bin" \

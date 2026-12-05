@@ -380,12 +380,23 @@ systemd units in `server/systemd/` and says which in its first lines.
 |---|---|---|---|
 | root helper | `wick-helper.service` | `wick-helper`, START=17 (before the firewall, 19, and the network, 20). A procd instance, respawns after 2 s. Makes `/run/wick` and `/var/lib/wick-helper` | `wick-helper.startup`, run at start. A small loop restarts it after 2 s. Links `/etc/wick` to `/jffs/wick/settings` (DD-WRT's `/etc` is made again at every boot) |
 | boot stage 1: the firewall the owner kept | `wick-apply-kept.service` | `wick-apply-kept`, START=18. Runs to the end as user `wick` before the next script starts | `wick-apply-kept.firewall`, run each time DD-WRT builds its firewall |
-| boot stage 2: roads and queues | `wick-apply-kept-network.service` | `wick-apply-kept-network`, START=30 | `wick-apply-kept-network.wanup`, run each time the connection comes up |
+| boot stage 2: roads and queues | `wick-apply-kept-network.service` | `wick-apply-kept-network`, START=30, and the hotplug hook `hotplug-iface-wick-apply-kept-network` | `wick-apply-kept-network.wanup`, run each time the connection comes up |
 | wickd | `wickd.service` | `wickd`, START=95. A procd instance as user `wick`, respawns after 5 s, 75 s to stop | `wickd.startup`. A loop restarts it after 5 s; stop waits up to 75 s |
 
-Both stages do nothing without `/etc/wick/wickd.json`, wait up to 10 s for the helper's socket, stop
-a run past the unit's time limit (60 s, 300 s), and log a failure without stopping the boot. wickd
-waits up to 20 s for the socket. Each script refuses to run if the user `wick` does not exist.
+Both stages do nothing without `/etc/wick/wickd.json`, stop a run past the unit's time limit (60 s,
+300 s), run as `wick` with `umask 077` (the unit's `UMask=0077`), and log a failure without stopping the
+boot. On OpenWrt the first stage waits up to 10 s for the helper's socket by design (it must finish before
+the network starts). On DD-WRT both stages wait for the socket in the background, up to 180 s, one waiter at
+a time, so the kept firewall is still put back when the helper's startup script runs after the `.firewall`
+file. wickd waits up to 20 s for the socket inside its own supervised command, not in `start`, so the boot
+goes on. The helper makes `/etc/wick` and `/var/lib/wick` (0700, owned by `wick`; `/var` is memory, so the
+second is made at every boot), and removes a socket from an earlier run when it starts (and when it stops),
+so "the socket is there" means "this helper made it". On OpenWrt wickd has `STOP=5` and the helper
+`STOP=10`: a lower number stops first, so wickd's 75 s drain ends before the helper goes. OpenWrt's second
+stage is not "after START=30": its init script runs it only when a default route exists, and
+`/etc/hotplug.d/iface/90-wick-apply-kept-network` runs it once per boot on the first interface that comes
+up with a default route. The DD-WRT loops give up after 5 runs in a row that end within 10 s, say so (system
+log, output, `status` prints "failed: ..."), and clear the tracked process id when the program ends.
 The first guard (`wick-first-guard.service`) has no script yet.
 
 **What is tested here:** each script is read by `sh -n` and, when installed, `shellcheck`
@@ -399,8 +410,12 @@ same stage, and uses the same socket and folders. No script has been run.
   stages, that `su -c exec` keeps the program as one process on DD-WRT.
 - That DD-WRT runs `.startup`, `.firewall` and `.wanup` files in the order and at the moments
   assumed, and that a `.firewall` run may come before the helper is up.
-- The user `wick`: nothing here makes it, and `wickd install` is systemd's. DD-WRT rebuilds
-  `/etc/passwd` at every boot, so the user has to be added again each time (open).
+- The user `wick`. The packages make it (docs/install.md): OpenWrt's package writes the account into
+  `/etc/passwd` and `/etc/group`; on DD-WRT `wick-0-user.startup` keeps the account in
+  `/jffs/wick/account` and adds it back at each start (DD-WRT rebuilds `/etc/passwd` at every boot), and
+  every DD-WRT script runs it when the user is missing, so file-name order does not matter. `wickd install`
+  is systemd's and is not used here: the scripts' messages point at the package. A DD-WRT script whose user
+  cannot be made fails with a message instead of looping.
 - The unit sandboxes (`ProtectSystem`, `CapabilityBoundingSet`, `SystemCallFilter`, ...) have no copy
   yet. procd's jail options could take part of them; which folders to allow is not worked out.
 - Where state lives. `/var` is memory on both OpenWrt and DD-WRT, so `/var/lib/wick` (the journal,
