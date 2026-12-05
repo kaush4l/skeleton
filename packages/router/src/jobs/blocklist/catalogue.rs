@@ -30,6 +30,10 @@ pub struct List {
     /// The form key of its toggle: `list_stevenblack`.
     pub key: &'static str,
     pub title: &'static str,
+    /// What it blocks, as the form names it ("Ads and trackers (large
+    /// list)"): the keeper's own name stays in [`List::title`], in the
+    /// detail.
+    pub plain: &'static str,
     /// What it blocks, for the Shield view.
     pub kind: Kind,
     /// Who keeps it.
@@ -121,6 +125,7 @@ pub const STEVENBLACK: List = List {
     id: "stevenblack",
     key: "list_stevenblack",
     title: "StevenBlack unified hosts (ads and malware)",
+    plain: "Ads, trackers and malware (large list)",
     kind: Kind::Ads,
     maintainer: "Steven Black (github.com/StevenBlack/hosts)",
     licence: "MIT for the repository; it merges lists that keep their own terms, some of them for non-commercial use only",
@@ -137,6 +142,7 @@ pub const OISD_SMALL: List = List {
     id: "oisd-small",
     key: "list_oisd_small",
     title: "OISD small",
+    plain: "Ads and trackers (small list)",
     kind: Kind::Ads,
     maintainer: OISD,
     licence: OISD_LICENCE,
@@ -153,6 +159,7 @@ pub const HAGEZI_LIGHT: List = List {
     id: "hagezi-light",
     key: "list_hagezi_light",
     title: "Hagezi Light",
+    plain: "Ads and trackers (light list)",
     kind: Kind::Ads,
     maintainer: HAGEZI,
     licence: HAGEZI_LICENCE,
@@ -169,6 +176,7 @@ pub const PHISHING_ARMY: List = List {
     id: "phishing-army",
     key: "list_phishing_army",
     title: "Phishing Army (phishing sites)",
+    plain: "Phishing sites",
     kind: Kind::Threats,
     maintainer: "Phishing Army, a community project (phishing.army)",
     licence: "free to use, with no added restriction for people or organisations (its Usage and licensing page); it is built from PhishTank, OpenPhish, CERT.PL and others, whose own terms may differ for commercial use; its generator is GPL-3.0",
@@ -185,6 +193,7 @@ pub const HAGEZI_FAKE: List = List {
     id: "hagezi-fake",
     key: "list_hagezi_fake",
     title: "Hagezi Fake (scams and fake shops)",
+    plain: "Scams and fake shops",
     kind: Kind::Scams,
     maintainer: HAGEZI,
     licence: HAGEZI_LICENCE,
@@ -201,6 +210,7 @@ pub const OISD_NSFW_SMALL: List = List {
     id: "oisd-nsfw-small",
     key: "list_oisd_nsfw_small",
     title: "OISD NSFW small (adult sites)",
+    plain: "Adult sites",
     kind: Kind::Adult,
     maintainer: OISD,
     licence: OISD_LICENCE,
@@ -217,6 +227,7 @@ pub const HAGEZI_GAMBLING_MINI: List = List {
     id: "hagezi-gambling-mini",
     key: "list_hagezi_gambling_mini",
     title: "Hagezi Gambling mini",
+    plain: "Gambling sites",
     kind: Kind::Gambling,
     maintainer: HAGEZI,
     licence: HAGEZI_LICENCE,
@@ -233,6 +244,7 @@ pub const HAGEZI_DOH: List = List {
     id: "hagezi-doh",
     key: "list_hagezi_doh",
     title: "Hagezi Encrypted DNS servers (DoH bypass)",
+    plain: "Ways around this filter (encrypted DNS servers)",
     kind: Kind::EncryptedDns,
     maintainer: HAGEZI,
     licence: HAGEZI_LICENCE,

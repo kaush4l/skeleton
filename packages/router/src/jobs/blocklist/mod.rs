@@ -521,8 +521,8 @@ impl Job for Blocklist {
                 };
                 Field::new(
                     list.key,
-                    &format!("Use {}", list.title),
-                    &format!("{} list, {}", list.format, list.url),
+                    list.plain,
+                    &format!("{}: {} list, {}", list.title, list.format, list.url),
                     &format!(
                         "Blocks {}. Kept by {}. Usually about {} names ({} KiB).{too_big} Licence: {}. Fetched from {} when you apply.",
                         list.kind.words(),

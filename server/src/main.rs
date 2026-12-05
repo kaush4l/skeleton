@@ -101,6 +101,7 @@ mod steady;
 mod structure;
 mod text;
 mod tls;
+mod verdict;
 mod views;
 #[cfg(test)]
 mod web_tests;
@@ -608,7 +609,7 @@ fn serve_forever(serve: Serve) -> Result<(), String> {
     let count = |p: &Parameter| usize::try_from(get(p)).unwrap_or(usize::MAX);
     let listening =
         listen.iter().map(|a| (a.to_string(), listen::why_allowed(a.ip(), &config.home_interfaces, connections.as_ref()))).collect();
-    let default_layout = config.layout.clone().filter(|id| life.layouts().iter().any(|l| &l.id == id)).unwrap_or_else(|| "tabs".into());
+    let default_layout = config.layout.clone().filter(|id| life.layouts().iter().any(|l| &l.id == id)).unwrap_or_else(|| "simple".into());
     let (layouts, pages) = (life.layouts().to_vec(), life.concepts().iter().map(|c| c.about()).collect());
     let limits = Limits {
         idle: seconds(&config::SESSION_IDLE) * 60,

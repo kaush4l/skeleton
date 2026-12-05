@@ -1,6 +1,6 @@
-/* The Dashboard's own look (live.rs, live.js), served as /dash.css on
-   the Dashboard only, after /style.css, scoped like it (stylesheet.rs).
-   Other pages never download it. */
+/* The shell's own look (frame.rs, live.rs, live.js), served as /dash.css
+   after /style.css on every page of the shell (the Dashboard and every
+   view), scoped like it (stylesheet.rs). A page a skin draws never loads it. */
 
 /* The dash tokens. Light: rose paper. Each ink reads at 4.5:1 or more on
    the card it sits on. */
@@ -70,10 +70,14 @@ body:has(.dash)::after { display: none }
   display: flex; flex-direction: column; align-items: center; gap: 2px; min-height: 48px; padding: 6px 4px;
   border-radius: var(--d-tile-radius); color: var(--d-muted); text-decoration: none; font-size: .6875rem; font-weight: 600;
 }
-.dash-nav .pill > span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.dash-nav .pill > span { max-width: 100%; overflow: hidden; white-space: nowrap }
+/* Six entries on a narrow phone: smaller words, whole. */
+@media (max-width: 26rem) { .dash-nav .pill { padding-inline: 0; font-size: .625rem; letter-spacing: -.01em } }
 .dash-nav .pill:hover { color: var(--d-ink); background: var(--d-act) }
 .dash-nav .pill[aria-current] { background: var(--d-pill); color: var(--d-pill-ink); box-shadow: var(--d-shadow) }
 .dash-nav .icon { width: 22px; height: 22px; flex: none }
+/* Log out at the rail's foot; on a phone it is on the Control page. */
+.dash-logout { display: none }
 
 @media (min-width: 48rem) {
   .dash { grid-template-columns: 15rem minmax(0, 1fr); gap: 24px; padding: 20px }
@@ -82,6 +86,8 @@ body:has(.dash)::after { display: none }
   .dash-nav ul { flex-direction: column }
   .dash-nav .pill { flex-direction: row; gap: 12px; min-height: 44px; padding: 10px 14px; border-radius: 999px; font-size: 1rem; font-weight: 500 }
   .dash-nav .pill[aria-current] { font-weight: 600 }
+  .dash-logout { display: block; margin: 14px 4px 2px; padding-top: 12px; border-top: 1px solid var(--d-rule) }
+  .dash-logout button { width: 100%; min-height: 40px }
 }
 
 /* The page: a header, then the groups. */
@@ -117,7 +123,7 @@ main.live[data-on] .live-note::before { content: ""; display: inline-block; widt
   margin: 0; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: start;
   border-radius: var(--d-tile-radius); min-height: 44px;
 }
-button.tile-face { cursor: pointer }
+button.tile-face { cursor: pointer; white-space: normal }
 .tile-title, .tile-line { display: block }
 /* Opened: the card takes the row's whole width, its detail below. */
 .tile[data-open] { grid-column: 1 / -1 }
@@ -138,9 +144,10 @@ button.tile-face { cursor: pointer }
 .tile-icon .icon { width: 24px; height: 24px }
 .tile-text { min-width: 0 }
 .tile-title { margin: 0; font-size: 1rem; font-weight: 700; line-height: 1.25; color: inherit }
+/* The state line wraps: a word cut off with "…" is a word not read. */
 .tile-line {
   margin: 2px 0 0; color: var(--t-line); font-size: var(--small); line-height: 1.35;
-  font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  font-variant-numeric: tabular-nums; overflow-wrap: anywhere;
 }
 .tile-act {
   display: grid; place-items: center; width: 40px; height: 40px; border-radius: 50%;
@@ -191,4 +198,41 @@ main.live .live-empty, .dash-links { margin: 8px 0 12px; color: var(--d-muted); 
 /* More contrast, or solid layers: no glass, plain edges. */
 @media (prefers-contrast: more) {
   .tile, .dash-nav { border: 1px solid CanvasText; -webkit-backdrop-filter: none; backdrop-filter: none }
+}
+
+/* A page of the shell that is not the Dashboard: the look's own cards on
+   the shell's ground, the page's text in its ink. */
+main.dash-main.page { color: var(--text) }
+
+/* The verdict: one line of chips, each a state in words and in colour. */
+.verdict { display: grid; gap: 10px; padding: 16px; border-radius: var(--d-radius); background: var(--d-panel); border: 1px solid var(--d-panel-edge); -webkit-backdrop-filter: var(--d-blur); backdrop-filter: var(--d-blur); box-shadow: var(--d-shadow) }
+.verdict-line { display: flex; flex-wrap: wrap; gap: 8px; margin: 0; font-size: 1.0625rem; font-weight: 600 }
+.chip {
+  --c-bg: var(--d-off-tile); --c-ink: var(--d-ink);
+  display: inline-flex; align-items: center; gap: 6px; min-height: 32px; padding: 4px 12px; border-radius: 999px;
+  background: var(--c-bg); color: var(--c-ink); text-decoration: none;
+}
+.chip::before { content: ""; width: .55em; height: .55em; border-radius: 50%; background: currentColor; flex: none }
+.chip[data-lit=off]::before { background: none; box-shadow: inset 0 0 0 1.5px currentColor }
+.chip[data-lit=on] { --c-bg: var(--d-on); --c-ink: var(--d-on-ink) }
+.chip[data-lit=warn] { --c-bg: var(--d-warn); --c-ink: var(--d-warn-ink) }
+.chip[data-lit=fault] { --c-bg: var(--d-fault); --c-ink: var(--d-fault-ink) }
+.dash a.chip { color: var(--c-ink); text-decoration: none }
+.dash a.chip:hover { box-shadow: inset 0 0 0 2px var(--d-panel-edge) }
+.incidents { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; font-size: var(--small); color: var(--d-ink) }
+.incidents:empty { display: none }
+.incidents li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px }
+.incidents .chip { min-height: 24px; padding: 2px 10px; font-size: .75rem; font-weight: 700 }
+.verdict .dash-links { margin: 0 }
+.legend { display: flex; flex-wrap: wrap; gap: 6px 14px; margin: 0; color: var(--d-muted); font-size: .75rem }
+.legend .key { display: inline-flex; align-items: center; gap: 6px }
+.legend .key::before { content: ""; width: 10px; height: 10px; border-radius: 50%; background: var(--d-accent) }
+.legend .key[data-lit=warn]::before { background: var(--d-warn-tile) }
+.legend .key[data-lit=fault]::before { background: var(--d-fault-tile) }
+.legend .key[data-lit=off]::before { background: none; box-shadow: inset 0 0 0 1.5px var(--d-muted) }
+
+/* Phone: every link in the page is a tap target of 24 px or more; the
+   padding grows its box, not the line. */
+@media (max-width: 47.99rem) {
+  .dash main a:not(.chip, .tile-act, .pill) { padding-block: 4px }
 }

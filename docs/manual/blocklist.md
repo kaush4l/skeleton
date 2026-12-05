@@ -248,7 +248,9 @@ the reason, never a zero.
 
 ## Settings
 
-### Use StevenBlack unified hosts (ads and malware)
+### Ads, trackers and malware (large list)
+
+The list: StevenBlack unified hosts (ads and malware).
 
 On: fetch this list and block its names. Licence: MIT for the repository;
 some of the lists it merges are for non-commercial use only. Expert note:
@@ -256,7 +258,9 @@ hosts format.
 
 Default: off.
 
-### Use OISD small
+### Ads and trackers (small list)
+
+The list: OISD small.
 
 On: fetch this list and block its names, each with every name under it.
 A change to its names restarts the home network. Licence: GPL-3.0. Expert
@@ -264,7 +268,9 @@ note: wildcard domains (`domainswild2`), written as `local=/<name>/`.
 
 Default: off.
 
-### Use Hagezi Light
+### Ads and trackers (light list)
+
+The list: Hagezi Light.
 
 On: fetch this list and block its names, each with every name under it.
 A change to its names restarts the home network. Licence: GPL-3.0. Expert
@@ -272,7 +278,9 @@ note: wildcard domains, written as `local=/<name>/`.
 
 Default: off.
 
-### Use Phishing Army (phishing sites)
+### Phishing sites
+
+The list: Phishing Army (phishing sites).
 
 On: fetch this list of sites that steal passwords and block each name on it
 exactly (the list writes out every name). About 147,000 names, the biggest
@@ -282,14 +290,18 @@ note: plain domains, written into the hosts file.
 
 Default: off.
 
-### Use Hagezi Fake (scams and fake shops)
+### Scams and fake shops
+
+The list: Hagezi Fake (scams and fake shops).
 
 On: fetch this list and block its names, each with every name under it.
 Licence: GPL-3.0. Expert note: wildcard domains, `local=/<name>/`.
 
 Default: off.
 
-### Use OISD NSFW small (adult sites)
+### Adult sites
+
+The list: OISD NSFW small (adult sites).
 
 On: fetch this list of adult sites (the most visited ones) and block its
 names, each with every name under it. Licence: GPL-3.0. Expert note:
@@ -297,14 +309,18 @@ wildcard domains, `local=/<name>/`.
 
 Default: off.
 
-### Use Hagezi Gambling mini
+### Gambling sites
+
+The list: Hagezi Gambling mini.
 
 On: fetch this list of gambling sites and block its names, each with every
 name under it. Licence: GPL-3.0. Expert note: wildcard domains.
 
 Default: off.
 
-### Use Hagezi Encrypted DNS servers (DoH bypass)
+### Ways around this filter (encrypted DNS servers)
+
+The list: Hagezi Encrypted DNS servers (DoH bypass).
 
 On: fetch this list of the names of encrypted DNS servers (DNS over HTTPS
 and TLS) and block them, so a device that looks one up to skip the router

@@ -405,8 +405,35 @@ pub enum Offer {
     Apply { keep_seconds: u64 },
     /// An agent asked for it and it waits for the owner: approve and apply.
     Approve { keep_seconds: u64 },
-    /// Apply is off, and why (observe mode, another change in flight...).
+    /// Apply is off, and why (another change in flight, a crash record...).
     Off(String),
+    /// Apply is off because the router is in look-only (observe) mode: the
+    /// owner may switch to apply mode from here, with a confirmation.
+    Observe,
+}
+
+/// The owner's action that switches the router to apply mode (served by
+/// wickd as `POST /admin/apply-mode`), and the one that switches back.
+pub const APPLY_MODE_ACT: &str = "apply-mode";
+pub const OBSERVE_MODE_ACT: &str = "observe-mode";
+
+/// The form that switches the mode: one box to tick, so it is never done
+/// by a stray press, and the button.
+pub fn mode_switch_form(to_apply: bool) -> Node<Action> {
+    let (act, says, button) = if to_apply {
+        (
+            APPLY_MODE_ACT,
+            "I understand: applied plans change the router. Each change still waits for Keep and is undone if I don't keep it.",
+            "Switch to apply mode",
+        )
+    } else {
+        (OBSERVE_MODE_ACT, "I understand: plans will be made, but none will run until apply mode is back on.", "Switch to look-only mode")
+    };
+    Node::Form {
+        on_submit: Action::Admin { act: act.into() },
+        fields: vec![Field::new("confirm", says, "confirmation", "", FieldKind::Toggle, "off")],
+        submit: button.into(),
+    }
 }
 
 /// The reply to a settings change: problems, or the plan, and what may be
@@ -419,8 +446,9 @@ pub fn proposal_screen(about: &About, proposal: &Proposal, plan_id: &str, offer:
         return Node::column(children);
     }
     let steps = &proposal.plan().steps;
+    children.push(plan_summary(about, steps));
     // A plan of several steps is long: say where its button is (UX-35).
-    if steps.len() > 1 && !matches!(offer, Offer::Off(_)) {
+    if steps.len() > 1 && !matches!(offer, Offer::Off(_) | Offer::Observe) {
         children.push(Node::row(vec![
             Node::muted(format!("{} steps, then the button that runs them.", steps.len())),
             Node::link("Go to the button", Action::to_section(OFFER_ANCHOR)),
@@ -591,7 +619,7 @@ pub fn overview_screen(
     }
     children.push(Node::card(pending));
     for (about, state) in states {
-        let mut card = vec![Node::row(vec![Node::link(about.title, Action::open(about.id)), Node::muted(about.expert)])];
+        let mut card = vec![Node::row(vec![Node::link(about.title, Action::open(about.id)), Node::muted(about.summary)])];
         match state {
             Node::Card { children } => card.extend(children),
             other => card.push(other),
@@ -931,8 +959,15 @@ pub fn lifecycle_screen(places: &[Place], now: Option<(Stage, String)>, paramete
     Node::column(children)
 }
 
+/// A job page's head: its title, what it does in plain words, then the
+/// expert's terms (program names, file formats) folded, so the first
+/// line a family reads never names a tool.
 fn header(about: &About) -> Node<Action> {
-    Node::column(vec![Node::title(about.title), Node::muted(about.expert), Node::body(about.summary)])
+    Node::column(vec![
+        Node::title(about.title),
+        Node::body(about.summary),
+        Node::Fold { summary: "Expert terms".into(), children: vec![Node::muted(about.expert)] },
+    ])
 }
 
 fn back_link(about: &About) -> Node<Action> {
@@ -989,15 +1024,37 @@ fn step_card(number: usize, step: &Step) -> Node<Action> {
     if let Some(notice) = &step.notice {
         card.push(Node::row(vec![Node::badge("you will notice", Status::Warning), Node::body(notice.clone())]));
     }
-    let runs = well("Runs, in this order", shown_marked(step));
-    if step.is_advanced() {
-        card.push(Node::Fold { summary: format!("Advanced: the {} commands it runs", step.commands.len()), children: runs });
-    } else {
-        card.extend(runs);
-    }
+    // The commands and files are for an expert: folded, under one
+    // summary that says how many (the plain words above say what it does).
+    let mut advanced = well("Runs, in this order", shown_marked(step));
     let mut undo: Vec<String> = step.commands.iter().filter_map(put_back).collect();
     undo.extend(step.undo.iter().map(Command::shown));
-    card.extend(well("Undo, if needed", if undo.is_empty() { "(nothing to undo)".to_string() } else { undo.join("\n\n") }));
+    advanced.extend(well("Undo, if needed", if undo.is_empty() { "(nothing to undo)".to_string() } else { undo.join("\n\n") }));
+    let count = step.commands.len();
+    let summary = if count == 1 {
+        "Advanced: the command it runs, and its undo".to_string()
+    } else {
+        format!("Advanced: the {count} commands it runs, and their undo")
+    };
+    card.push(Node::Fold { summary, children: advanced });
+    Node::card(card)
+}
+
+/// A plan's first line, in plain words: how many steps, what a person
+/// will notice, and that it can be undone (UX: summary before paths).
+fn plan_summary(about: &About, steps: &[Step]) -> Node<Action> {
+    let what = match steps.len() {
+        0 => format!("Saves the settings of {}; nothing on the router changes.", about.title),
+        1 => format!("One step changes {}: {}.", about.title, steps[0].says.trim_end_matches('.')),
+        n => format!("{n} steps change {}.", about.title),
+    };
+    let noticed: Vec<&str> = steps.iter().filter_map(|s| s.notice.as_deref()).collect();
+    let notice =
+        if noticed.is_empty() { "You should not notice anything.".to_string() } else { format!("You will notice: {}", noticed.join(" ")) };
+    let mut card = vec![Node::anchor("in-short"), Node::heading("In short"), Node::body(what), Node::body(notice)];
+    if !steps.is_empty() {
+        card.push(Node::muted("Every step is undone by itself unless you press Keep after Apply."));
+    }
     Node::card(card)
 }
 
@@ -1042,6 +1099,11 @@ fn offer_card(save_only: bool, plan_id: &str, offer: Offer) -> Node<Action> {
             ]),
         ]),
         Offer::Off(why) => card(vec![Node::badge("apply is off", Status::Warning), Node::body(why)]),
+        Offer::Observe => card(vec![
+            Node::badge("look-only mode", Status::Warning),
+            Node::body("The router is in look-only mode (observe mode): plans are made, nothing changes. To run this plan, switch to apply mode, then press Apply here."),
+            mode_switch_form(true),
+        ]),
     }
 }
 

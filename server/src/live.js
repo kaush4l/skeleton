@@ -24,6 +24,56 @@ document.addEventListener('DOMContentLoaded', function () {
     announcer.textContent = words;
   };
   var rows = document.getElementById('live-rows');
+  // The verdict line is the page's one polite live region: it is rewritten
+  // only when its words change, so a screen reader hears a change, not a tick.
+  var verdict = document.getElementById('verdict-line');
+  var incidents = document.getElementById('incidents');
+  var words = { on: 'OK', warn: 'Needs a look', fault: 'Problem', off: 'Off or not known' };
+  // A time the server wrote in UTC, shown in the reader's own time.
+  var local = function (el) {
+    var at = new Date(el.getAttribute('datetime').replace(' ', 'T').replace(/(Z)?$/, 'Z'));
+    if (!isNaN(at)) { el.textContent = at.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }); }
+  };
+  [].forEach.call(main.querySelectorAll('time[data-local]'), local);
+  var chip = function (tag, lit, text, href) {
+    var c = document.createElement(tag);
+    c.className = 'chip';
+    c.dataset.lit = lit;
+    c.title = words[lit] || '';
+    c.textContent = text;
+    if (href) { c.href = href; }
+    return c;
+  };
+  var stamp = function (unix) {
+    var t = document.createElement('time');
+    t.setAttribute('datetime', new Date(unix * 1000).toISOString());
+    t.textContent = new Date(unix * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    return t;
+  };
+  var incident = function (i) {
+    var li = document.createElement('li');
+    var going = i.ended == null;
+    li.dataset.lit = going ? 'fault' : 'warn';
+    li.appendChild(chip('span', li.dataset.lit, going ? 'Going on' : 'Over'));
+    var text = document.createElement('span');
+    text.append(i.kind + ' of ' + i.what + (going ? ' since ' : ' from '), stamp(i.started));
+    if (!going) { text.append(' to ', stamp(i.ended)); }
+    text.append(': ' + i.says);
+    li.append(' ', text);
+    return li;
+  };
+  // The server drew the parts as links when this login may open them.
+  var linked = !!(verdict && verdict.querySelector('a'));
+  var showVerdict = function (v, list) {
+    if (verdict && v && verdict.dataset.line !== v.line) {
+      verdict.dataset.line = v.line;
+      verdict.closest('.verdict').dataset.lit = v.lit;
+      verdict.replaceChildren.apply(verdict, v.parts.map(function (p) {
+        return chip(linked ? 'a' : 'span', p.lit, p.words, linked ? p.href : null);
+      }));
+    }
+    if (incidents && list) { incidents.replaceChildren.apply(incidents, list.slice(0, 5).map(incident)); }
+  };
   var timer = null, busy = false;
   var dash = '–';
 
@@ -112,6 +162,8 @@ document.addEventListener('DOMContentLoaded', function () {
       card.dataset.level = c.level == null ? '' : String(c.level);
       var line = card.querySelector('.tile-line');
       if (line) { line.textContent = c.line; }
+      var state = card.querySelector('.tile-state');
+      if (state) { state.textContent = ' (' + (words[c.lit] || '') + ')'; }
       var dl = card.querySelector('.tile-dl');
       if (dl && c.tile !== 'devices') { dl.replaceChildren.apply(dl, terms(c.more || [])); }
     });
@@ -120,8 +172,9 @@ document.addEventListener('DOMContentLoaded', function () {
       var empty = document.getElementById('live-empty');
       if (empty) { empty.hidden = live.devices.length > 0; }
     }
-    say('Live: read at ' + live.at + ', again every ' + live.every + ' s.');
-    announce('on', 'The dashboard is updating.');
+    showVerdict(live.verdict, live.incidents);
+    say('Live: read at ' + new Date().toLocaleTimeString() + ', again every ' + live.every + ' s.');
+    spoken = 'on';
     main.dataset.on = '';
   };
   var tick = function () {

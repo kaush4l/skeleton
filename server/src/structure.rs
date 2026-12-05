@@ -240,7 +240,7 @@ pub const KNOWN: &[Known] = &[
     known(FunctionLength, "packages/router/src/jobs/load_balancing/mod.rs", "page", 102, "ARCH-15"),
     // 2. Files over 1,500 lines outside their tests.
     known(FileLength, "packages/router/src/jobs/wireless_network/mod.rs", "the file", 2017, "ARCH-15"),
-    known(FileLength, "server/src/pages.rs", "the file", 1856, "ARCH-15"),
+    known(FileLength, "server/src/pages.rs", "the file", 1854, "ARCH-15"),
     known(FileLength, "packages/router/src/jobs/gatekeeper/mod.rs", "the file", 1763, "ARCH-15"),
     // 3. Functions nested deeper than 6 levels.
     known(Nesting, "packages/router/src/jobs/tunnel/wireguard_nm.rs", "read_file", 8, "ARCH-15"),

@@ -41,7 +41,7 @@ use actix_web::dev::{ServiceRequest, ServiceResponse};
 use actix_web::http::StatusCode;
 use actix_web::middleware::Next;
 use actix_web::{web, Error, HttpMessage, HttpRequest, HttpResponse};
-use wick_core::{Action, Node, Status};
+use wick_core::{Action, Field, FieldKind, Node, Status};
 
 use crate::guard::{role, Visitor};
 use crate::roles::{may, Role};
@@ -66,7 +66,80 @@ pub async fn door(req: ServiceRequest, next: Next<impl MessageBody>) -> Result<S
 
 /// The base's own view pages: Control (the Dashboard is `live.rs`).
 pub fn routes(config: &mut web::ServiceConfig) {
-    config.route("/control", web::get().to(control)).route("/admin", web::get().to(|| async { moved("/control") }));
+    config
+        .route("/control", web::get().to(control))
+        .route("/admin", web::get().to(|| async { moved("/control") }))
+        .route("/admin/apply-mode", web::post().to(apply_mode))
+        .route("/admin/observe-mode", web::post().to(observe_mode));
+}
+
+type Form = web::Form<Vec<(String, String)>>;
+
+/// `POST /admin/apply-mode`: the owner switches to apply mode.
+async fn apply_mode(req: HttpRequest, wick: web::Data<Wick>, form: Form) -> HttpResponse {
+    switch_mode(req, wick, form, crate::config::Mode::Apply).await
+}
+
+/// `POST /admin/observe-mode`: the owner switches back to look-only.
+async fn observe_mode(req: HttpRequest, wick: web::Data<Wick>, form: Form) -> HttpResponse {
+    switch_mode(req, wick, form, crate::config::Mode::Observe).await
+}
+
+/// Switch the mode: only the logged-in owner, with the form's CSRF token
+/// and the box ticked. Written to wickd.json (so a restart keeps it, the
+/// existing `config::set_key`), then used at once, and journaled. Back to
+/// the page the form was on (a plan, to press Apply), else Control.
+async fn switch_mode(req: HttpRequest, wick: web::Data<Wick>, form: Form, mode: crate::config::Mode) -> HttpResponse {
+    // Only an admin's login reaches a POST here (the door); the form
+    // must also carry its CSRF token.
+    let visitor = req.extensions().get::<Visitor>().cloned();
+    let refused = match &visitor {
+        Some(v @ Visitor::Owner { .. }) if crate::guard::Guard::csrf_ok(v, &form) => None,
+        Some(Visitor::Owner { .. }) => Some(crate::pages::FORGED),
+        _ => Some("Only the logged-in owner may change the mode."),
+    };
+    if let Some(says) = refused {
+        return crate::pages::message_with(&wick, &req, StatusCode::FORBIDDEN, "Refused", says).await;
+    }
+    if !form.iter().any(|(k, v)| k == "confirm" && v == "on") {
+        return crate::pages::message_with(
+            &wick,
+            &req,
+            StatusCode::BAD_REQUEST,
+            "Not switched",
+            "Tick the box to say you understand, then press the button again.",
+        )
+        .await;
+    }
+    let word = match mode {
+        crate::config::Mode::Apply => "apply",
+        crate::config::Mode::Observe => "observe",
+    };
+    let shared = wick.clone();
+    let written = web::block(move || {
+        crate::config::set_key(&shared.settings, "mode", serde_json::json!(word))?;
+        shared.life().set_mode(mode);
+        let _ = shared.journal.note(wick_router::journal::NO_PLAN, &format!("the owner switched to {word} mode from a page"));
+        Ok::<(), String>(())
+    })
+    .await;
+    if let Err(why) = written.map_err(|e| e.to_string()).and_then(|r| r) {
+        return crate::pages::message_with(&wick, &req, StatusCode::INTERNAL_SERVER_ERROR, "Not switched", &why).await;
+    }
+    HttpResponse::SeeOther().insert_header((actix_web::http::header::LOCATION, same_site_back(&req))).finish()
+}
+
+/// Where to go back to after a form: the page it was sent from when that
+/// is a path on this server, else the Control page's Mode.
+fn same_site_back(req: &HttpRequest) -> String {
+    let referer = req.headers().get(actix_web::http::header::REFERER).and_then(|v| v.to_str().ok()).unwrap_or_default();
+    let host = req.connection_info().host().to_string();
+    let path = referer.split_once("://").and_then(|(_, rest)| rest.strip_prefix(host.as_str())).unwrap_or_default();
+    if path.starts_with('/') && !path.starts_with("//") {
+        path.to_string()
+    } else {
+        "/control#section-mode".to_string()
+    }
 }
 
 /// The Learn add-on: the manual's page, the guide's pages, the concepts
@@ -201,19 +274,30 @@ async fn developer(req: HttpRequest, wick: web::Data<Wick>) -> HttpResponse {
 /// job ids of its own.
 const PLACES: &[(&str, bool, &str, &str)] = &[
     // (area, basic, label, path)
-    ("home", true, "Wired out: a cable port for a computer or an access point", "/c/home-network#section-wired"),
-    ("privacy", true, "Tailscale DNS: ad block everywhere", "/c/blocklist#section-tailscale"),
-    ("router", true, "What waits for you: plans, keep or undo, the journal", "/"),
+    ("home", true, "Wired ports (LAN): a cable port for a computer or an access point", "/c/home-network#section-wired"),
+    ("privacy", false, "Ad block away from home (on your own devices, over a private tunnel)", "/c/blocklist#section-tailscale"),
+    ("router", true, "Status: what waits for you, and how the network has been", "/"),
     ("router", true, "Bring back a backup", "/backups"),
     #[cfg(feature = "ddwrt-import")]
     ("router", false, "Settings from DD-WRT", "/import/dd-wrt"),
 ];
 
-/// The Control view's page: the mode and the install, then each area,
+/// What the Control page's Appearance form starts from: the visitor's
+/// choices now, and the layouts there are (only when the skins add-on is
+/// built: without it every layout looks the same).
+pub struct Appearance<'a> {
+    pub theme: String,
+    pub glass: bool,
+    pub layout: String,
+    pub layouts: &'a [wick_router::layout::Layout],
+}
+
+/// The Control view's page: the mode (with its switch), then each area,
 /// the basics first and "Advanced" folded, from the jobs this wickd
-/// loaded (`pages`: each job's About). A job no area names is listed
-/// under System's advanced, so every setting is reachable from here.
-pub fn control_screen(pages: &[wick_core::About], mode: &str, installed: &str) -> Node<Action> {
+/// loaded (`pages`: each job's About), then Appearance. A job no area
+/// names is listed under System's advanced, so every setting is
+/// reachable from here.
+pub fn control_screen(pages: &[wick_core::About], apply: Option<bool>, installed: &str, look: &Appearance) -> Node<Action> {
     use wick_router::registry::CONTROL_AREAS;
     let jobs = |ids: &[&str]| -> String {
         ids.iter()
@@ -224,12 +308,14 @@ pub fn control_screen(pages: &[wick_core::About], mode: &str, installed: &str) -
     let places = |area: &str, basic: bool| -> String {
         PLACES.iter().filter(|(a, b, _, _)| *a == area && *b == basic).map(|(_, _, label, path)| format!("- [{label}]({path})\n")).collect()
     };
-    let toc = CONTROL_AREAS.iter().map(|a| format!("[{}](#section-{})", a.name, a.anchor)).collect::<Vec<_>>().join(" · ");
-    let mut parts = vec![
-        Node::title("Control"),
-        Node::Markdown { text: format!("{toc}\n") },
-        Node::card(vec![Node::heading("Mode"), Node::body(mode), Node::muted(installed)]),
-    ];
+    let toc = CONTROL_AREAS
+        .iter()
+        .map(|a| (a.name, a.anchor))
+        .chain([("Mode", "mode"), ("Appearance", "appearance")])
+        .map(|(name, anchor)| format!("[{name}](#section-{anchor})"))
+        .collect::<Vec<_>>()
+        .join(" · ");
+    let mut parts = vec![Node::title("Control"), Node::Markdown { text: format!("{toc}\n") }, mode_card(apply, installed)];
     let named = |id: &str| CONTROL_AREAS.iter().any(|a| a.basic.contains(&id) || a.advanced.contains(&id));
     let others: Vec<&str> = pages.iter().map(|a| a.id).filter(|id| !named(id)).collect();
     for (n, area) in CONTROL_AREAS.iter().enumerate() {
@@ -240,24 +326,86 @@ pub fn control_screen(pages: &[wick_core::About], mode: &str, installed: &str) -
         }
         let mut card = vec![Node::anchor(area.anchor), Node::heading(area.name), Node::Markdown { text: basic }];
         if !advanced.is_empty() {
-            card.push(Node::Fold { summary: "Advanced".into(), children: vec![Node::Markdown { text: advanced }] });
+            card.push(Node::Fold {
+                summary: format!("Advanced: more {} settings", area.name.to_lowercase()),
+                children: vec![Node::Markdown { text: advanced }],
+            });
         }
         parts.push(Node::card(card));
     }
+    parts.push(appearance_card(look));
     parts.push(crate::roles::learn_more(crate::roles::LEARN_CONTROL));
     Node::column(parts)
+}
+
+/// The mode in plain words, and the one switch: look-only to apply, or
+/// back. How wickd is installed is a developer's fact, folded.
+fn mode_card(apply: Option<bool>, installed: &str) -> Node<Action> {
+    let mut card = vec![Node::anchor("mode"), Node::heading("Mode")];
+    match apply {
+        Some(true) => {
+            card.push(Node::row(vec![
+                Node::badge("apply", Status::Ok),
+                Node::body("Applied plans change the router. Each change waits for Keep and is undone if nobody keeps it."),
+            ]));
+            card.push(Node::Fold {
+                summary: "Switch back to look-only".into(),
+                children: vec![wick_core::screen::mode_switch_form(false)],
+            });
+        }
+        Some(false) => {
+            card.push(Node::row(vec![
+                Node::badge("look-only", Status::Warning),
+                Node::body("Look-only (observe mode): plans are made and shown, but nothing on the router changes."),
+            ]));
+            card.push(wick_core::screen::mode_switch_form(true));
+        }
+        None => card.push(Node::body("The mode could not be read just now; reload the page.")),
+    }
+    card.push(Node::Fold { summary: "Advanced: how this router program is installed".into(), children: vec![Node::muted(installed)] });
+    Node::card(card)
+}
+
+/// Appearance: the theme and glass for this browser, and (with the skins
+/// add-on) the layout of the settings pages, the old products' look.
+fn appearance_card(look: &Appearance) -> Node<Action> {
+    use wick_core::field::Choice;
+    let choice =
+        |key: &str, label: &str, options: Vec<Choice>, value: &str| Field::new(key, label, "", "", FieldKind::Choice { options }, value);
+    let mut fields = vec![
+        choice("theme", "Theme", ["auto", "light", "dark"].map(|t| Choice::new(t, t)).to_vec(), &look.theme),
+        choice(
+            "glass",
+            "Glass (see-through panels)",
+            vec![Choice::new("on", "on"), Choice::new("off", "off")],
+            if look.glass { "on" } else { "off" },
+        ),
+    ];
+    if cfg!(feature = "skins") {
+        let options = look.layouts.iter().map(|l| Choice::new(&l.id, &l.title)).collect();
+        fields.push(choice("layout", "Look of the settings pages", options, &look.layout));
+    }
+    Node::card(vec![
+        Node::anchor("appearance"),
+        Node::heading("Appearance"),
+        Node::muted("For this browser only."),
+        Node::Form { on_submit: Action::Admin { act: "appearance".into() }, fields, submit: "Use".into() },
+    ])
 }
 
 /// `GET /control`: every setting and action, by area.
 async fn control(req: HttpRequest, wick: web::Data<Wick>) -> HttpResponse {
     let shared = wick.clone();
-    let mode = match web::block(move || shared.life().mode()).await.ok() {
-        Some(crate::config::Mode::Apply) => "Apply: an applied plan changes the machine.",
-        Some(crate::config::Mode::Observe) => "Observe: wickd looks and plans; nothing on the machine is changed.",
-        None => "Not known.",
-    };
+    let apply = web::block(move || shared.life().mode() == crate::config::Mode::Apply).await.ok();
     let installed = web::block(install_words).await.unwrap_or_else(|_| "Not known.".into());
-    let body = control_screen(&wick.pages, mode, &installed);
+    let cookie = |name: &str| crate::guard::cookie(req.headers(), name);
+    let look = Appearance {
+        theme: cookie("wick_theme").unwrap_or_else(|| "auto".into()),
+        glass: cookie("wick_glass").as_deref() != Some("off"),
+        layout: cookie("wick_layout").unwrap_or_else(|| wick.default_layout.clone()),
+        layouts: &wick.layouts,
+    };
+    let body = control_screen(&wick.pages, apply, &installed, &look);
     crate::pages::show(&wick, &req, "Control", None, body).await
 }
 

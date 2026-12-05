@@ -592,6 +592,43 @@ struct SettingsFile<S> {
     way_settings: Option<Value>,
 }
 
+/// The most old keys one file may lose on load: past this, the file is
+/// refused as it would have been (it is more likely damaged than old).
+const MOST_OLD_KEYS: usize = 16;
+
+/// Read `value` as a settings file, leaving out keys an older version
+/// wrote that this one no longer knows (`deny_unknown_fields` names them
+/// one at a time): each is taken out where it is found, and the read is
+/// tried again. Returns what was read and the keys left out. Any other
+/// problem (a wrong type, a missing key) is still an error.
+pub fn without_old_keys<T: serde::de::DeserializeOwned>(mut value: Value) -> Result<(T, Vec<String>), serde_json::Error> {
+    let mut dropped = Vec::new();
+    loop {
+        let error = match serde_json::from_value::<T>(value.clone()) {
+            Ok(read) => return Ok((read, dropped)),
+            Err(error) => error,
+        };
+        let message = error.to_string();
+        let key = message.strip_prefix("unknown field `").and_then(|rest| rest.split('`').next()).map(str::to_string);
+        let Some(key) = key.filter(|_| dropped.len() < MOST_OLD_KEYS) else { return Err(error) };
+        if !remove_key(&mut value, &key) {
+            return Err(error);
+        }
+        dropped.push(key);
+    }
+}
+
+/// Take the first `key` found in `value` out (objects, depth first);
+/// false when there is none.
+fn remove_key(value: &mut Value, key: &str) -> bool {
+    match value {
+        Value::Object(map) if map.contains_key(key) => map.remove(key).is_some(),
+        Value::Object(map) => map.values_mut().any(|v| remove_key(v, key)),
+        Value::Array(items) => items.iter_mut().any(|v| remove_key(v, key)),
+        _ => false,
+    }
+}
+
 /// The key a form or an agent might use to ask for another way.
 const WAY_KEY: &str = "way";
 
@@ -1117,7 +1154,13 @@ impl<J: Job> Held for Holding<J> {
 
     fn load(&mut self, text: &str) -> Result<(), String> {
         let id = self.job.about().id;
-        let file: SettingsFile<J::Settings> = serde_json::from_str(text).map_err(|e| format!("{id}.json: {e}."))?;
+        let value: Value = serde_json::from_str(text).map_err(|e| format!("{id}.json: {e}."))?;
+        let (file, dropped): (SettingsFile<J::Settings>, _) = without_old_keys(value).map_err(|e| format!("{id}.json: {e}."))?;
+        for key in dropped {
+            // An older wickd wrote a setting this one no longer has: it is
+            // left out, and said, never a refusal to start.
+            eprintln!("wickd: {id}.json: the setting \"{key}\" is from an older version and is no longer used; it was left out (it goes from the file at the next save).");
+        }
         if let Some(problem) = self.job.check_file(&file.settings).first() {
             return Err(format!("{id}.json: {}", problem.says));
         }

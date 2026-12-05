@@ -707,7 +707,7 @@ impl Guard {
             return Err(FOREIGN_SITE);
         }
         let cookie = self.owner_from_cookie(headers, source);
-        if matches!(path, "/login" | "/style.css" | "/keep.js") {
+        if matches!(path, "/login" | "/style.css" | "/keep.js" | "/favicon.svg") {
             // A session from another place gets the login form here, so
             // its refusal never sends the browser round in a loop.
             return Ok(Admit::Visitor(if let Cookie::Owner(owner) = cookie { owner } else { Visitor::Public }));

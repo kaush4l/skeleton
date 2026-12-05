@@ -387,7 +387,7 @@ pub fn outside_a_plan(machine: &dyn Machine, why: OutsideAPlan, way: &WayAbout, 
 /// Why a high-impact plan waits while wick's gatekeeper is not running.
 pub const NO_GUARD: &str = "wick's gatekeeper is not running: turn it on first on the Gatekeeper page, or set \"without_wicks_firewall\": true in wickd.json if another firewall guards this router.";
 
-const OBSERVE: &str = "Apply is switched off: wickd runs in observe mode, so it looks and plans but changes nothing. The owner can turn on apply mode in wickd.json (\"mode\": \"apply\").";
+const OBSERVE: &str = "Apply is switched off: the router is in look-only mode (observe mode), so plans are made but nothing changes. The owner can switch to apply mode on the Control page (Mode).";
 
 impl Lifecycle {
     /// Start: undo any change a crash left un-kept, check what each way
@@ -567,9 +567,12 @@ impl Lifecycle {
         self.rules.mode
     }
 
-    /// `wickd.json`'s `without_wicks_firewall`: the owner says another
-    /// firewall guards this router. Only then does boot take wick's first
-    /// guard down (`boot.rs`).
+    /// The owner's switch on the page (`views.rs`), kept in wickd.json.
+    pub fn set_mode(&mut self, mode: Mode) {
+        self.rules.mode = mode;
+    }
+
+    /// `without_wicks_firewall`: another firewall guards this router (`boot.rs`).
     pub fn without_wicks_firewall(&self) -> bool {
         self.rules.without_wicks_firewall
     }
@@ -578,14 +581,12 @@ impl Lifecycle {
         self.machine.name()
     }
 
-    /// The machine, for work done without holding the lifecycle (the
-    /// health tick's probes).
+    /// The machine, for work done without holding the lifecycle (health probes).
     pub fn machine(&self) -> Arc<dyn Machine> {
         Arc::clone(&self.machine)
     }
 
-    /// Keep the standing approvals in this file (owner-only), read the
-    /// ones kept there before, and read standing orders with `lines`.
+    /// Keep standing approvals in this file (owner-only); read orders with `lines`.
     pub fn keep_approvals_in(&mut self, path: PathBuf, lines: LinesOf) {
         if let Some(says) = self.standing.keep_in(path, lines) {
             self.note(&says);
@@ -601,8 +602,7 @@ impl Lifecycle {
         &mut self.standing
     }
 
-    /// A handle to the journal, for lines written without holding the
-    /// lifecycle (the guard's and the agent endpoint's notes).
+    /// The journal, for lines written without holding the lifecycle.
     pub fn journal(&self) -> Journal {
         self.journal.clone()
     }
@@ -905,6 +905,7 @@ impl Lifecycle {
         let about = self.concept(&planned.job)?.about();
         let keep_seconds = self.keep_seconds();
         let offer = match self.may_run(planned, now) {
+            Err(why) if why == OBSERVE => Offer::Observe,
             Err(why) => Offer::Off(why),
             Ok(()) if planned.waiting_for_owner => Offer::Approve { keep_seconds },
             Ok(()) => Offer::Apply { keep_seconds },
