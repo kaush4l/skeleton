@@ -17,10 +17,16 @@
 #                           compiler, linked by zig through scripts/zig-mipsel-cc.sh): static
 #                           MIPS32 little-endian, under the same budget. Runs when zig is
 #                           installed and says plainly when it is not
+#   4c. the packages        scripts/package.sh makes the OpenWrt .ipk and the DD-WRT bundle
+#                           from the MIPS binary of 4b and the aarch64 binary of 4, and
+#                           scripts/test-package.sh checks them off the device: contents,
+#                           modes, sh -n, shellcheck (when installed), and a dry run of
+#                           install, upgrade and uninstall in a temporary folder. The MIPS
+#                           packages are NOT CHECKED when 4b was not
 #   5. supply chain         cargo deny check (advisories, licences, bans, sources)
 #                           cargo audit (RustSec advisories)
 #
-# Steps 1 to 4b must pass (4b only when zig is installed). Step 5 runs when cargo-deny or cargo-audit is
+# Steps 1 to 4c must pass (4b, and the MIPS part of 4c, only when zig is installed). Step 5 runs when cargo-deny or cargo-audit is
 # installed and says plainly when it is not (it never pretends to have
 # checked). Set WICK_REQUIRE_SUPPLY_CHAIN=1 (CI does) to fail when either
 # is missing. Exit code 0 means every gate that ran passed.
@@ -208,6 +214,22 @@ else
         exit 1
     fi
     check_homes "$mips_binary"
+    mips_built=1
+fi
+
+say "4c. the packages (OpenWrt .ipk, DD-WRT bundle)"
+# docs/install.md. The aarch64 packages are made from the base binary of step 4 (the
+# last one built there); the MIPS ones from 4b. The tests build their own made-up pair
+# too, so the dry runs of install, upgrade and uninstall never need a router.
+package_folder="$PWD/target/package"
+rm -rf "${package_folder:?}"
+sh scripts/package.sh --binary "target/$BOARD_TARGET/release/wickd" --arch aarch64_cortex-a53 --out "$package_folder/aarch64_cortex-a53"
+sh scripts/test-package.sh "$package_folder/aarch64_cortex-a53"
+if [ "${mips_built:-0}" = "1" ]; then
+    sh scripts/package.sh --binary "target/$MIPS_TARGET/release/wickd" --arch mipsel_24kc --out "$package_folder/mipsel_24kc"
+    sh scripts/test-package.sh "$package_folder/mipsel_24kc"
+else
+    echo "NOT CHECKED: the MIPS packages (step 4b did not build the MIPS binary)."
 fi
 
 say "5. supply chain"

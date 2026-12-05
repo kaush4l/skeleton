@@ -1,0 +1,169 @@
+# Installing, upgrading and removing wick-router on a router
+
+This page is for a router that already runs OpenWrt or DD-WRT and should now also run
+wick-router's program, `wickd`. It does not replace the firmware (that is
+[docs/dropin/dd-wrt.md](dropin/dd-wrt.md)); it adds a program, its helper and their start-up
+scripts, and takes them away again.
+
+**None of this has been tried on a router.** The packages are built and checked on a laptop
+(see the last section); the first run on a real router is the owner's. Where a step
+depends on something nobody has looked at yet, it says so.
+
+## What you get
+
+`scripts/package.sh` makes two files from a built `wickd`:
+
+| File | For | What it holds |
+|---|---|---|
+| `wick-router_<version>_<arch>.ipk` | OpenWrt (opkg) | `wickd` in `/usr/local/bin`, the four init scripts in `/etc/init.d`, and scripts that run after the files are laid down and before and after they go |
+| `wick-router-<version>-dd-wrt-<arch>.tar.gz` | DD-WRT | a folder with `install.sh`, `upgrade.sh`, `uninstall.sh`, and the files they copy to `/jffs` |
+
+`<arch>` is OpenWrt's name for the processor: `mipsel_24kc` (MT7621, MT7628) or
+`aarch64_cortex-a53` and the like. The gate (`scripts/check.sh`, step 4c) makes the two for
+`mipsel_24kc` and `aarch64_cortex-a53` into `target/package/<arch>/`, with a `SHA256SUMS`
+file beside them. Making them by hand:
+
+```sh
+sh scripts/package.sh --binary target/mipsel-unknown-linux-musl/release/wickd --arch mipsel_24kc
+```
+
+(`--out` picks the folder, default `dist/package`; `--kind ipk` or `--kind dd-wrt` makes one.)
+The same input gives the same bytes: every file has one fixed time (`SOURCE_DATE_EPOCH`,
+default 2024-01-01), owner 0 by number, and names go in sorted order.
+
+wickd starts in **observe mode**: it looks and plans and changes nothing until the owner
+sets it up (README). Installing the package does not change the router's network.
+
+## Before you install
+
+Check the checksum, on the laptop and again on the router if it has `sha256sum`:
+
+```sh
+sha256sum -c SHA256SUMS
+```
+
+Free space: the program is about 7 to 11 MB (the MIPS one is 11.1 MB), so about 12 MB must be
+free where it goes (`df /usr/local` on OpenWrt, `df /jffs` on DD-WRT). A router with 16 MB
+of flash may not have it; the gate's budget for the binary is in `scripts/check.sh`.
+
+**Signatures.** Nothing is signed yet, and the packages say so by having no signature.
+`scripts/package.sh` has one place for it: when `WICK_SIGN_HOOK` names a program, it is run
+as `HOOK <package-file>` after each package is written, and may leave a `<file>.sig` beside
+it. A later lane brings the signing and the checking on the router; until then the checksum
+file is the only check, and it proves only that the file was not damaged on the way, not who
+made it.
+
+## OpenWrt
+
+Needs opkg, so OpenWrt up to 24.10. OpenWrt 25.12 moved to apk; see "apk" below.
+
+Install:
+
+```sh
+scp wick-router_0.1.0_mipsel_24kc.ipk root@192.168.1.1:/tmp/
+ssh root@192.168.1.1 opkg install /tmp/wick-router_0.1.0_mipsel_24kc.ipk
+```
+
+The package's script then adds the user and group `wick` (numbers from 1100, written
+straight into `/etc/passwd` and `/etc/group`; OpenWrt has no `useradd`), switches the four
+services on at boot (`wick-helper` at 17, `wick-apply-kept` at 18, `wick-apply-kept-network`
+at 30, `wickd` at 95), and starts the helper and wickd. Look at it:
+
+```sh
+/etc/init.d/wickd status
+logread -e wick
+```
+
+Upgrade: install the newer file the same way. opkg replaces the files, the script runs again
+(the user is not added twice), and the helper and wickd start again so the new program runs.
+The settings in `/etc/wick` and the state in `/var/lib/wick` are not touched.
+
+Remove:
+
+```sh
+opkg remove wick-router
+```
+
+wickd and the helper stop, nothing starts at boot any more, the program and the init scripts
+go. **The settings, the state and the user `wick` stay**, so putting wick back finds the
+router as it was. To erase them as well: `WICK_PURGE=1 opkg remove wick-router`.
+
+Image builds (the image builder, or `opkg --offline-root`): the scripts see `IPKG_INSTROOT`,
+make the boot links and start nothing.
+
+A hook for later: `/etc/wick/wickd.json` is listed as a conffile, so a file the owner
+changed is kept by opkg when it exists. The package does not ship that file.
+
+## DD-WRT
+
+DD-WRT's root is read-only and its `/etc` is built again at every boot, so everything lives on
+JFFS (the router's flash) and a startup script re-adds the user each boot. Switch JFFS on
+first (Administration, Management, JFFS2 Support, then reboot), then:
+
+```sh
+scp wick-router-0.1.0-dd-wrt-mipsel_24kc.tar.gz root@192.168.1.1:/jffs/
+ssh root@192.168.1.1
+cd /jffs && tar xzf wick-router-0.1.0-dd-wrt-mipsel_24kc.tar.gz
+cd wick-router-0.1.0-dd-wrt-mipsel_24kc && sh install.sh
+```
+
+`install.sh` copies `wickd` to `/jffs/usr/local/bin`, the scripts to `/jffs/etc/config`
+(`wick-0-user.startup`, `wick-helper.startup`, `wickd.startup`, `wick-apply-kept.firewall`,
+`wick-apply-kept-network.wanup`), adds the user, and starts the helper and wickd. DD-WRT runs
+those scripts at each boot by itself. Settings and state live under `/jffs/wick`.
+
+Upgrade: unpack the newer bundle and run its `sh upgrade.sh`. wickd and the helper are
+stopped, the files are replaced (each copied under a new name first, so a full flash never
+leaves a half-written program), and both start again. `/jffs/wick` is not touched.
+
+Remove: `sh uninstall.sh` from any unpacked bundle. The program and scripts go; `/jffs/wick`
+stays; `WICK_PURGE=1 sh uninstall.sh` erases it too.
+
+## Trying a script without a router
+
+Every on-device script takes a root folder, so it can run on a laptop without touching it:
+
+- DD-WRT scripts: `WICK_ROOT=/some/folder sh install.sh`
+- OpenWrt scripts: `WICK_ROOT=/some/folder` or the package manager's `IPKG_INSTROOT`
+- With a folder set and nothing else, no service is started or stopped. To see the calls,
+  set `WICK_SVC_CMD` to a program that is called as `<program> <service> <action>`.
+
+## What is tested here, and what is not
+
+`scripts/test-package.sh` (step 4c of the gate) checks, with no router and nothing outside a
+temporary folder:
+
+- the packages unpack; every file is there with the right mode; every entry is owned by 0:0;
+  names are in sorted order; two builds give the same checksums; `SHA256SUMS` matches;
+- every script passes `sh -n` and, when installed, `shellcheck`;
+- install, upgrade, remove and purge (OpenWrt) and install, upgrade, uninstall and purge
+  (DD-WRT) in a temporary folder, with stub programs on `PATH` that record a call to
+  `useradd`, `adduser` or their kin (none is made) and a stub for the init system: the files
+  land and leave, the user is added once, settings and state survive upgrade and remove,
+  and services are called in the right order.
+
+**Untested until the owner runs it on the router:**
+
+- that opkg accepts the package (the outer tar.gz layout, the control file, a conffile that
+  the package does not ship) and which argument its scripts get on an upgrade; the scripts
+  take `upgrade` as "do not stop" and anything else as a remove [estimated];
+- the init scripts themselves (see [dropin/dd-wrt.md](dropin/dd-wrt.md), 6.6), BusyBox `su`
+  and `timeout`, procd's parameters;
+- that `/usr/local/bin` is on the right filesystem with room (OpenWrt keeps `/usr` in the
+  read-only image on squashfs routers, but the overlay holds new files);
+- on DD-WRT: that `.startup`, `.firewall` and `.wanup` files run in the order and at the
+  moments assumed, including `wick-0-user.startup` running before `wick-helper.startup`
+  (it is named to sort first), and that the user lines survive until each script runs;
+- where wick keeps its state across reboots (`/var` is memory on both): not decided yet
+  (dd-wrt.md, 6.6);
+- running the program at all on MIPS (`docs/addons.md`).
+
+## apk (OpenWrt 25.12)
+
+OpenWrt 25.12 replaced opkg with apk, which does not read `.ipk` files. apk packages (version
+3) are a binary format, built by `apk mkpkg`, that needs apk-tools; a laptop has not got it, and
+the gate adds no new tool. So this is a follow-up: the same file list and scripts packed with
+`apk mkpkg` (its scripts are named `post-install`, `pre-deinstall` and so on, and the same
+`lib.sh` fits), with signing done at the same time as the signature hook above. Until then, on
+25.12 use the DD-WRT-style bundle's idea by hand: copy `wickd` and the `init/openwrt/` scripts
+into place and run `/etc/init.d/<name> enable`.

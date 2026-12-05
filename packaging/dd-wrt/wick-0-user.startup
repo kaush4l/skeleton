@@ -1,0 +1,48 @@
+#!/bin/sh
+# shellcheck shell=sh
+# Adds the user and group wick, when they are missing.
+#
+# Put this file at /jffs/etc/config/wick-0-user.startup and make it executable
+# (install.sh does). DD-WRT builds /etc/passwd and /etc/group again at every boot, so the
+# user wick is gone each time and has to be added again; the "0" in the name is
+# there so this runs before wick-helper.startup and wickd.startup (they refuse to
+# start without the user). The ordering is [estimated]: .startup files are taken in
+# name order, which no one has looked at on a router yet.
+#
+# WICK_ROOT puts every path under a folder, so a test can run it without touching
+# the machine. Run by hand it also takes stop and status; it has nothing to stop.
+
+ROOT="${WICK_ROOT:-}"
+USER_NAME=wick
+
+# The first number from 1100 that is neither a user id nor a group id.
+next_free_id() {
+	cat "$ROOT/etc/passwd" "$ROOT/etc/group" 2>/dev/null | awk -F: '
+		$3 >= 1100 && $3 < 60000 && $3 + 1 > free { free = $3 + 1 }
+		END { print (free ? free : 1100) }'
+}
+
+start() {
+	mkdir -p "$ROOT/etc"
+	touch "$ROOT/etc/passwd" "$ROOT/etc/group"
+	id=$(next_free_id)
+	if ! grep -q "^$USER_NAME:" "$ROOT/etc/group"; then
+		echo "$USER_NAME:x:$id:" >> "$ROOT/etc/group"
+	fi
+	if ! grep -q "^$USER_NAME:" "$ROOT/etc/passwd"; then
+		gid=$(sed -n "s/^$USER_NAME:[^:]*:\\([0-9]*\\):.*/\\1/p" "$ROOT/etc/group" | head -1)
+		echo "$USER_NAME:x:$id:$gid:wick-router:/var/empty:/bin/false" >> "$ROOT/etc/passwd"
+	fi
+}
+
+case "${1:-start}" in
+start | restart) start ;;
+stop) exit 0 ;;
+status)
+	if grep -q "^$USER_NAME:" "$ROOT/etc/passwd" 2>/dev/null; then echo present; else echo missing; fi
+	;;
+*)
+	echo "usage: $0 start|stop|restart|status" >&2
+	exit 2
+	;;
+esac
