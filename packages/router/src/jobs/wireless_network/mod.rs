@@ -2103,6 +2103,25 @@ mod tests {
         assert!(text.contains("\"goal\":\"balanced\"") && !text.contains("planner") && !text.contains("channel_check"), "{text}");
     }
 
+    /// The UX report's start failure: a wireless-network.json from an
+    /// older version, with its `bridge` key, must load (the key left out
+    /// and named), not stop wickd.
+    #[test]
+    fn an_older_file_with_a_bridge_key_still_loads() {
+        let mut value = serde_json::json!({ "way": "hostapd", "settings": serde_json::to_value(settings()).unwrap_or_default() });
+        value["settings"]["bridge"] = serde_json::json!("br-lan");
+        #[derive(Deserialize)]
+        struct File {
+            settings: Settings,
+        }
+        let read = crate::concept::without_old_keys::<File>(value);
+        let (file, dropped) = read.unwrap_or_else(|e| panic!("refused: {e}"));
+        assert_eq!(file.settings, settings());
+        assert_eq!(dropped, ["bridge"]);
+        let wrong = serde_json::json!({ "settings": { "on": "yes" } });
+        assert!(crate::concept::without_old_keys::<File>(wrong).is_err(), "a wrong type is still refused");
+    }
+
     fn settings() -> Settings {
         Settings {
             interface: "wlp3s0".into(),
