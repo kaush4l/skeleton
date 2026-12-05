@@ -13,10 +13,14 @@
 #   4. the board binary     cargo build --release --locked -p wickd --target aarch64-unknown-linux-musl,
 #                           the base (its size against the budget below) and full (its size
 #                           said); no home folder named in either
+#   4b. the MIPS binary     the base for mipsel-unknown-linux-musl (tier 3: build-std on this
+#                           compiler, linked by zig through scripts/zig-mipsel-cc.sh): static
+#                           MIPS32 little-endian, under the same budget. Runs when zig is
+#                           installed and says plainly when it is not
 #   5. supply chain         cargo deny check (advisories, licences, bans, sources)
 #                           cargo audit (RustSec advisories)
 #
-# Steps 1 to 4 must pass. Step 5 runs when cargo-deny or cargo-audit is
+# Steps 1 to 4b must pass (4b only when zig is installed). Step 5 runs when cargo-deny or cargo-audit is
 # installed and says plainly when it is not (it never pretends to have
 # checked). Set WICK_REQUIRE_SUPPLY_CHAIN=1 (CI does) to fail when either
 # is missing. Exit code 0 means every gate that ran passed.
@@ -45,6 +49,7 @@ cd "$(dirname "$0")/.."
 BOARD_BINARY_MOST=12000000
 BOARD_BINARY_AIM=10000000
 BOARD_TARGET=aarch64-unknown-linux-musl
+MIPS_TARGET=mipsel-unknown-linux-musl
 
 # The compiler the gates last passed with. Move it on purpose, with the
 # gates, never by accident (docs/standard.md M-04).
@@ -171,6 +176,39 @@ if [ "$size" -gt "$BOARD_BINARY_AIM" ]; then
     echo "NOTE: the board binary is above its aim of $BOARD_BINARY_AIM bytes. It passes; what is left of the budget is for what is already planned."
 fi
 check_homes "$binary"
+
+say "4b. the MIPS binary ($MIPS_TARGET)"
+# MT7621 and MT7628 routers (docs/addons.md, "MIPS"). The target has no
+# prebuilt standard library, so cargo builds it (-Zbuild-std; RUSTC_BOOTSTRAP
+# lets the pinned compiler take that flag, which is only for this step), and
+# zig links it: its musl, start-up files and unwinder, no cross toolchain.
+if ! command -v zig >/dev/null 2>&1; then
+    echo "NOT CHECKED: zig not installed (docs/addons.md, \"MIPS\")."
+elif ! rustup component list --installed 2>/dev/null | grep -q '^rust-src'; then
+    echo "NOT CHECKED: the rust-src component is not installed (rustup component add rust-src)."
+else
+    RUSTC_BOOTSTRAP=1 cargo build -Zbuild-std=std,panic_unwind --release --locked -p wickd \
+        --no-default-features --features base --target "$MIPS_TARGET" \
+        --config "target.$MIPS_TARGET.linker = \"$PWD/scripts/zig-mipsel-cc.sh\"" \
+        --config "target.$MIPS_TARGET.rustflags = ['-C', 'target-feature=+crt-static', '-C', 'link-self-contained=no', $remap]"
+    mips_binary="target/$MIPS_TARGET/release/wickd"
+    mips_kind=$(file -b "$mips_binary")
+    echo "$mips_kind"
+    case "$mips_kind" in
+        "ELF 32-bit LSB"*MIPS*"MIPS32 rel2"*"statically linked"*) ;;
+        *)
+            echo "The MIPS binary is not a static MIPS32 little-endian program."
+            exit 1
+            ;;
+    esac
+    mips_size=$(wc -c < "$mips_binary" | tr -d ' ')
+    echo "$mips_binary (base, MIPS): $mips_size bytes (budget $BOARD_BINARY_MOST)"
+    if [ "$mips_size" -gt "$BOARD_BINARY_MOST" ]; then
+        echo "The MIPS binary is larger than its budget."
+        exit 1
+    fi
+    check_homes "$mips_binary"
+fi
 
 say "5. supply chain"
 missing=0

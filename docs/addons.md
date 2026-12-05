@@ -171,17 +171,10 @@ self-signed certificate's key (`server/src/tls/graviola.rs`,
 is the same on both. The provider is a pre-release; it also brings RSA,
 Ed25519 and P-384 code.
 
-**Toolchain.** `mipsel-unknown-linux-musl` is tier 3 (no prebuilt std).
-The installed nightly has cargo and rust-src but no rustc, so the build
-used the gate's own compiler with its unstable flags allowed:
-
-```sh
-RUSTC_BOOTSTRAP=1 cargo +1.100.0 build -Zbuild-std=std,panic_unwind \
-  --target mipsel-unknown-linux-musl --release --locked \
-  --no-default-features --features base -p wickd \
-  --config 'target.mipsel-unknown-linux-musl.linker = "rust-lld"' \
-  --config "target.mipsel-unknown-linux-musl.rustflags = ['-C', 'target-feature=+crt-static']"
-```
+**Toolchain.** `mipsel-unknown-linux-musl` is tier 3 (no prebuilt std), so
+cargo builds the standard library itself (`-Zbuild-std`), and
+`RUSTC_BOOTSTRAP=1` lets the gate's own compiler take that flag. The
+`rust-src` component must be installed (`rustup component add rust-src`).
 
 **What compiles.** `cargo check` of the base for mipsel passes: every
 dependency (actix, tokio, rustls, rustls-rustcrypto, serde, the jobs)
@@ -190,26 +183,45 @@ counters use a locked `u64` where the processor has no 64-bit atomics
 (`target_has_atomic = "64"`), and the gzip trailer's length is taken
 modulo 2^32 without a shift that overflows a 32-bit `usize`.
 
-**What blocks linking.** rust-lld links MIPS, but there is no musl C
-library for mipsel on this machine. The link stops at:
+**What links (2026-12-04).** `scripts/zig-mipsel-cc.sh` is the linker. It
+runs `zig cc -target mipsel-linux-musleabi -mcpu=mips32r2`. zig brings its
+own musl C library, start-up files and unwinder for MIPS, so nothing else
+is installed. The target name matters: in zig 0.17 `musleabi` is the
+soft-float one (no floating-point hardware), which is what rust's mipsel
+target assumes (`mips32r2` with `+soft-float`, o32 calling rules). The
+build also passes `-C link-self-contained=no`, so rustc does not look for
+its own start-up files (it has none for this target) and leaves them to zig.
 
-- `crt1.o`, `crti.o`, `crtn.o` and `libc.a`: musl for mipsel;
-- `crtbegin.o`, `crtend.o`: from libgcc for mipsel;
-- `libunwind.a`: the unwinder for mipsel (LLVM's libunwind, or libgcc's
-  `libgcc_eh.a`).
+To reproduce, with zig on the path:
 
-Any one of an OpenWrt SDK for `ramips` (mipsel_24kc_musl), a
-musl-cross-make `mipsel-linux-musl` toolchain or a prebuilt musl sysroot
-for mipsel provides them (pointed to with `-C link-arg=-L<dir>`). None is
-installed, by instruction.
+```sh
+RUSTC_BOOTSTRAP=1 cargo build -Zbuild-std=std,panic_unwind \
+  --target mipsel-unknown-linux-musl --release --locked -p wickd \
+  --no-default-features --features base \
+  --config 'target.mipsel-unknown-linux-musl.linker = "scripts/zig-mipsel-cc.sh"' \
+  --config "target.mipsel-unknown-linux-musl.rustflags = ['-C', 'target-feature=+crt-static', '-C', 'link-self-contained=no']"
+```
 
-**Size, before linking.** The whole program as one object
+Result: `target/mipsel-unknown-linux-musl/release/wickd`, **11,141,772 bytes** (with the gate's path remap; 11,147,404 without)
+(under the 12,000,000 budget; a cold build takes about 2.5 minutes, a
+repeat about a minute). `file` says: ELF 32-bit LSB executable, MIPS,
+MIPS32 rel2 version 1 (SYSV), statically linked, stripped. The ELF's
+floating-point ABI is soft float. Step 4b of `scripts/check.sh` builds it
+the same way (with the home-folder path remap) whenever `zig` is installed,
+checks it is a static MIPS32 little-endian program, and fails above the
+budget. Without zig it prints "NOT CHECKED: zig not installed" and passes.
+
+**Still untested.** The binary has not been run: there is no `qemu-mipsel`
+on this machine (none was installed) and no MT7621 or MT7628 router was
+attached. Running it on a real router (start, the pages, TLS, the speed of
+the pure-Rust cryptography on a 580 MHz core) is a step for the owner.
+
+**Size, before linking (an earlier measurement).** The whole program as one object
 (`cargo rustc ... -- --emit=obj`, release profile: opt-level z, fat LTO,
 one codegen unit): 23.0 MB of ELF with relocations and one section per
 function; its sections hold 8.20 MB of code, 1.00 MB of read-only data,
 0.52 MB of `.gcc_except_table`, 0.48 MB of `.eh_frame` and 0.14 MB of
 data. Linking with `--gc-sections` drops what nothing calls and stripping
-drops the symbols, so the binary will be smaller; how much is not known
-until it links. The unlinked code is about 1.8 times the aarch64 base's
+drops the symbols, so the linked binary is much smaller (11.1 MB, above). The unlinked code is about 1.8 times the aarch64 base's
 linked code: partly unlinked dead code, partly MIPS32 being less dense,
 partly the RustCrypto provider (RSA, Ed25519 and P-384 included).
