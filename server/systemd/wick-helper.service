@@ -73,12 +73,35 @@ ProtectHome=yes
 PrivateTmp=yes
 ProtectKernelModules=yes
 ProtectControlGroups=yes
-ProtectClock=no
+# Yes (SEC-8): the helper never sets the clock. Its programs only read it
+# (date); timedatectl and chronyc ask timedated and chronyd over sockets,
+# and those services change the clock, not this one. It also holds no
+# CAP_SYS_TIME, so this only makes that final.
+ProtectClock=yes
+# Private /dev (SEC-8): the programs it runs open /dev/null and
+# /dev/urandom and nothing else; no device nodes, no raw I/O.
+PrivateDevices=yes
 LockPersonality=yes
 RestrictRealtime=yes
 RestrictSUIDSGID=yes
 RestrictNamespaces=yes
 SystemCallArchitectures=native
+# The groups a service needs and nothing that loads modules, mounts, sets
+# the clock, reboots or swaps (SEC-8). Not ~@privileged or ~@resources, as
+# wickd.service has: the helper's programs need them (ping drops
+# CAP_NET_RAW with capset, files are chowned, daemons lower priorities).
+# A blocked call answers EPERM instead of killing the program with SIGSYS,
+# so a call this list missed shows as one failed job, with the program's own
+# message, never as a dead helper. Not tried on the board: a way that fails
+# with "Operation not permitted" may be a call this list lacks.
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+# Not set, on purpose (SEC-8): MemoryDenyWriteExecute and
+# ProtectKernelTunables. Both reach the programs the helper runs, not only
+# the helper: nmcli and systemctl load GLib and libffi, which can need
+# writable-and-executable memory for closures, and sysctl -w (the ways that
+# set forwarding and rp_filter) must write /proc/sys. Turn them on only
+# after a board run shows each way still works.
 # ip, nft, tc and iw speak netlink; nmcli, systemctl, hostnamectl and
 # timedatectl speak D-Bus (a Unix socket); ping and the probes speak IP.
 RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_INET AF_INET6

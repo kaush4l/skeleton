@@ -1,4 +1,6 @@
-//! TLS cryptography where graviola has no code (the MIPS routers):
+//! TLS cryptography where graviola has no code (the MIPS routers) or the
+//! processor cannot run it (an x86-64 without AVX2, BMI2 and ADX, an arm64
+//! without the crypto extension; `crypto.rs` chooses at start):
 //! RustCrypto's pure-Rust provider for rustls, and its p256 and sha2 for
 //! the self-signed certificate. No C compiler; slower than graviola's
 //! assembly, the same TLS.
@@ -50,9 +52,4 @@ impl KeyPair {
 /// SHA-256 of `bytes`.
 pub fn sha256(bytes: &[u8]) -> Vec<u8> {
     sha2::Sha256::digest(bytes).to_vec()
-}
-
-/// RustCrypto's code needs no particular instructions.
-pub fn processor_problem() -> Option<String> {
-    None
 }

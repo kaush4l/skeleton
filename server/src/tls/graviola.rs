@@ -46,25 +46,25 @@ pub fn sha256(bytes: &[u8]) -> Vec<u8> {
     Sha256::hash(bytes).as_ref().to_vec()
 }
 
-/// Why graviola cannot run on this processor, if it cannot. It needs the
-/// AES, carry-less multiply and SHA-2 instructions (arm64: most since
-/// about 2016, not a Raspberry Pi 4; x86-64: most since about 2014); a
-/// missing one would stop wickd at the first TLS connection, so it is
-/// found at start.
+/// The instructions graviola's assembly needs, each with whether this
+/// processor has it (arm64: AES, carry-less multiply and SHA-2, most since
+/// about 2016, not a Raspberry Pi 4; x86-64: AES, PCLMULQDQ, AVX2, BMI2 and
+/// ADX, most since about 2014 to 2015, not the APU2's Jaguar cores). A
+/// missing one would stop wickd at the first TLS connection, so `crypto.rs`
+/// looks here at start and uses RustCrypto instead.
 #[cfg(target_arch = "aarch64")]
-pub fn processor_problem() -> Option<String> {
-    let have = [
+pub fn features() -> Vec<(&'static str, bool)> {
+    vec![
         ("neon", std::arch::is_aarch64_feature_detected!("neon")),
         ("aes", std::arch::is_aarch64_feature_detected!("aes")),
         ("pmull", std::arch::is_aarch64_feature_detected!("pmull")),
         ("sha2", std::arch::is_aarch64_feature_detected!("sha2")),
-    ];
-    missing(&have)
+    ]
 }
 
 #[cfg(target_arch = "x86_64")]
-pub fn processor_problem() -> Option<String> {
-    let have = [
+pub fn features() -> Vec<(&'static str, bool)> {
+    vec![
         ("aes", std::arch::is_x86_feature_detected!("aes")),
         ("pclmulqdq", std::arch::is_x86_feature_detected!("pclmulqdq")),
         ("ssse3", std::arch::is_x86_feature_detected!("ssse3")),
@@ -72,12 +72,11 @@ pub fn processor_problem() -> Option<String> {
         ("avx2", std::arch::is_x86_feature_detected!("avx2")),
         ("adx", std::arch::is_x86_feature_detected!("adx")),
         ("bmi2", std::arch::is_x86_feature_detected!("bmi2")),
-    ];
-    missing(&have)
+    ]
 }
 
 /// The instructions in `have` that this processor lacks, in words.
-fn missing(have: &[(&str, bool)]) -> Option<String> {
+pub fn missing(have: &[(&str, bool)]) -> Option<String> {
     let missing: Vec<&str> = have.iter().filter(|(_, present)| !present).map(|(name, _)| *name).collect();
     (!missing.is_empty()).then(|| format!("this processor lacks the {} instructions its cryptography needs.", missing.join(", ")))
 }

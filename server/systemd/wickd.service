@@ -28,6 +28,9 @@ UMask=0077
 # above 1023 (8088 by default) without any capability.
 NoNewPrivileges=yes
 ProtectSystem=strict
+# No "-" here (unlike the helper's list): wickd install makes both folders
+# before it enables this unit, and one missing is a fault to stop on, not
+# to run without being able to save anything.
 ReadWritePaths=/etc/wick /var/lib/wick
 ProtectHome=yes
 PrivateTmp=yes
@@ -47,7 +50,9 @@ SystemCallArchitectures=native
 SystemCallFilter=@system-service
 SystemCallFilter=~@privileged @resources
 # Its pages and MCP (IP), the helper's socket (Unix). Reading addresses
-# and routes goes through the helper too.
+# and routes goes through the helper too, so no AF_NETLINK: wickd itself
+# opens no netlink socket (SEC-8; it reads links and routes with `ip -j`
+# through the helper, packages/router/src/jobs/board/kernel.rs).
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 CapabilityBoundingSet=
 AmbientCapabilities=

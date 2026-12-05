@@ -124,6 +124,12 @@ glue (stays pure Rust, A12 holds, 365 KB larger, not production by its own label
 build needs zig for the C compiler as well as the linker). Recommendation: keep pure Rust
 while no MIPS router is in service; revisit when one is, because A12 is a line the owner
 drew on purpose.
+Since RUN-4 the same pre-release provider is also the runtime fallback on arm64 and x86-64:
+wickd uses graviola when the processor has what it needs (x86-64 with AVX2, BMI2 and ADX;
+arm64 with AES, PMULL and SHA-2) and `rustls-rustcrypto` otherwise (a PC Engines APU2, a
+Raspberry Pi 4). So the pre-release crate is now in every build, about 350 KB larger on
+the board's aarch64 base (7,776,784 to 8,127,792 bytes), and a CPU that would have refused
+TLS now runs it, slower. If the answer to OQ-13 is C, the fallback becomes `ring` there too.
 
 **OQ-14. If C: `ring` or `aws-lc`?** `ring` is smaller and has a longer history on small
 targets; `aws-lc` is not built for MIPS by its authors. Recommendation: `ring`, only if

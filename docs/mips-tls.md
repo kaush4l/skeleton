@@ -61,7 +61,8 @@ fixed it. With that, ring built in 7 s and the whole program in 1 min 45 s.
   `ring = { version = "=0.17.14", default-features = false, features = ["alloc"] }`.
 - `server/src/tls.rs`: the `#[path]` for that block names a new file with the same five items as
   `graviola.rs` and `rustcrypto.rs` (`provider`, `KeyPair::{generate, sign}`, `sha256`,
-  `processor_problem`): about 20 lines over `ring::signature::EcdsaKeyPair`, `ring::digest` and
+  `processor_problem`; since RUN-4 `processor_problem` is gone and `tls/crypto.rs` picks graviola or
+  RustCrypto at start): about 20 lines over `ring::signature::EcdsaKeyPair`, `ring::digest` and
   `rustls::crypto::ring::default_provider()`. It compiled here; its tests did not run on MIPS.
 - `deny.toml`: lift the bans on `ring` and `cc` for the MIPS target only, or for the whole tree
   (cargo-deny reads one graph; whether `targets` can scope a ban was not checked), and A12 gets an exception noted.
