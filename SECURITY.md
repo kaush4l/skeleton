@@ -13,8 +13,8 @@ Report it privately instead: **open a private security advisory on the repositor
 GitHub: the repository's "Security" tab, then "Report a vulnerability"). Only the
 maintainers can read it.
 
-<!-- TODO(owner): add a second private contact (a security address or a key) for people
-who cannot use private advisories, and say how to encrypt to it. -->
+<!-- Open: a second private contact for people who cannot use private advisories is
+OQ-1 in docs/owner-questions.md. -->
 
 Please include:
 
@@ -31,8 +31,8 @@ network.
 
 ## What happens next
 
-The two times below are proposed; the owner has not confirmed them yet.
-<!-- TODO(owner): confirm or change the 7-day reply and the 30-day fix target. -->
+The two times below are proposed; the owner has not confirmed them yet (OQ-2 in
+[docs/owner-questions.md](docs/owner-questions.md)).
 
 - We say we have the report within 7 days.
 - We rate it with the severity levels of the project's written standard
@@ -55,8 +55,8 @@ wick-router is young: version 0.1.0, with no tagged release yet.
 | any older commit | no: update to the newest |
 
 When releases begin, this table will say how long each release gets security fixes
-(standard M-07, ETSI EN 303 645 5.3-13). <!-- TODO(owner): set the support period
-when the first release is tagged. -->
+(standard M-07, ETSI EN 303 645 5.3-13); the period is OQ-3 in
+[docs/owner-questions.md](docs/owner-questions.md).
 
 ## What is in scope
 
