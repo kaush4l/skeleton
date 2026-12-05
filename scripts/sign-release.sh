@@ -60,7 +60,14 @@ echo "Signed: $file.minisig"
 # Check what was just made, against the public key beside the private one.
 pub=${WICK_RELEASE_PUB:-}
 if [ -n "$pub" ] && [ -x "${WICK_WICKD:-target/release/wickd}" ]; then
-    "${WICK_WICKD:-target/release/wickd}" verify-release "$file" "$file.minisig" --key "$pub" --installed "$version" --target "$target"
+    # owner-check-release exits 3 when the signature matches: it is a check
+    # for the owner, never a trust decision (docs/release-signing.md).
+    status=0
+    "${WICK_WICKD:-target/release/wickd}" owner-check-release "$file" "$file.minisig" --key "$pub" || status=$?
+    if [ "$status" -ne 3 ]; then
+        echo "The signature did not check with wickd (exit $status)." >&2
+        exit 1
+    fi
 else
     echo "Not checked with wickd: set WICK_RELEASE_PUB (the public key file) and WICK_WICKD (a built wickd) to check it here."
 fi
