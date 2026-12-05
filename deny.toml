@@ -5,15 +5,36 @@
 
 [graph]
 # The board and a laptop: the dependencies of both are checked.
-targets = ["aarch64-unknown-linux-musl", "aarch64-apple-darwin", "x86_64-unknown-linux-gnu"]
+# The board (arm64), the MIPS routers (MT7621, MT7628: mipsel, where the
+# pure-Rust RustCrypto TLS provider is used instead of graviola) and a laptop.
+targets = [
+    "aarch64-unknown-linux-musl",
+    "x86_64-unknown-linux-musl",
+    "mipsel-unknown-linux-musl",
+    "aarch64-apple-darwin",
+    "x86_64-unknown-linux-gnu",
+]
 all-features = true
 
 [advisories]
 # Every RustSec advisory that affects a crate in Cargo.lock fails the
-# check; none is ignored. A yanked crate fails it too.
+# check, and so does a yanked crate. Unmaintained notices count too, for
+# the whole dependency graph (not only our own crates).
 version = 2
 yanked = "deny"
-ignore = []
+unmaintained = "all"
+# The same entry is in .cargo/audit.toml (cargo audit reads that file, not
+# this one); keep the two together.
+ignore = [
+    # paste (a macro helper) is no longer maintained. Nothing is broken or
+    # unsafe in it: it is a compile-time proc-macro that only rewrites
+    # identifiers while rustls-rustcrypto 0.1.0-pre.0 is built, so no code
+    # of it is in the router binary. It is reached only on the MIPS build
+    # (rustls-rustcrypto is used where graviola has no assembly), never on
+    # arm64 or x86-64. No fixed version exists; it goes when the MIPS TLS
+    # provider is replaced or releases a version without it (docs/addons.md).
+    { id = "RUSTSEC-2024-0436", reason = "build-time macro only, MIPS TLS provider's dependency, no fix exists" },
+]
 
 [licenses]
 version = 2
@@ -21,14 +42,11 @@ version = 2
 allow = [
     "MIT",
     "Apache-2.0",
-    "Apache-2.0 WITH LLVM-exception",
-    "BSD-2-Clause",
     "BSD-3-Clause",
     "ISC",
     "MIT-0",
     "Unicode-3.0",
     "Zlib",
-    "CC0-1.0",
 ]
 confidence-threshold = 0.9
 
@@ -38,6 +56,9 @@ confidence-threshold = 0.9
 # architecture A12).
 multiple-versions = "warn"
 wildcards = "deny"
+# Our own crates name each other by path (no version to give); crates.io
+# dependencies still may not use "*".
+allow-wildcard-paths = true
 deny = [
     { name = "openssl-sys" },
     { name = "openssl" },

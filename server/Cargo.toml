@@ -3,6 +3,7 @@ name = "wickd"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish = false
 rust-version.workspace = true
 description = "The program that runs on the router: pages, the JSON API, the MCP endpoint, login, TLS, the keep timer, the boot runs and the root helper."
 

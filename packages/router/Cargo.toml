@@ -3,6 +3,7 @@ name = "wick-router"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish = false
 rust-version.workspace = true
 description = "The router package: one folder per router job (the job and one file per way), the machine seam with its Linux and simulated adapters, the applier and the layouts."
 
