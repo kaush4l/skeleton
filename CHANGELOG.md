@@ -9,6 +9,15 @@ once releases begin. Each line names the decision (`A<n>`, in
 
 ## [Unreleased]
 
+### OpenWrt 25.12 apk (2026-12-05)
+
+- **apk package for the Redmi AX6S**: `scripts/package.sh` now defaults to `aarch64_cortex-a53`
+  and stages an OpenWrt 25.12 (apk v3) package: the file tree, `post-install`/`post-upgrade`/
+  `pre-deinstall`/`post-deinstall` (the ipk's scripts), the metadata and `build-apk.sh`, the one
+  `apk mkpkg` call. The `.apk` itself is made only where apk-tools is installed; otherwise it is
+  the owner's step on Linux. The `.ipk` stays for older OpenWrt. Gate step 4c builds and tests
+  aarch64 first, then mipsel. Not tried on a router. [docs/install.md](docs/install.md)
+
 ### Release checks and the certificate's clock (2026-12-05)
 
 #### Fixed

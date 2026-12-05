@@ -1,7 +1,8 @@
 # Shared by the package's postinst, prerm and postrm (package.sh puts this file
-# in front of each). BusyBox sh only.
+# in front of each; in the apk they are post-install and post-upgrade, pre-deinstall,
+# post-deinstall). BusyBox sh only.
 #
-# Roots and dry runs: the package manager sets IPKG_INSTROOT when it installs into
+# Roots and dry runs: the package manager (opkg, and OpenWrt's apk) sets IPKG_INSTROOT when it installs into
 # a folder (an image build); a test sets WICK_ROOT. Every path below sits under
 # that root. With a root and no WICK_SVC_CMD nothing is started or stopped, and
 # "enable" is the rc.d link (what an image build needs). With WICK_SVC_CMD set,
