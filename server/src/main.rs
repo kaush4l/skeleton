@@ -193,6 +193,7 @@ fn main() {
             wickd_program::take_snapshot(months, now).map(|said| print!("{said}"))
         }
         Ok(Command::VerifyRelease(wish)) => verify_release(&wish),
+        Ok(Command::OwnerCheckRelease(wish)) => owner_check_release(&wish),
         Ok(Command::ForAJob(words)) => wick_router::registry::run_job_command(&words).map(|said| print!("{said}")),
         Err(why) => Err(why),
     };
@@ -204,23 +205,31 @@ fn main() {
 }
 
 /// `wickd verify-release`: the check, one line when it passes. Installs
-/// nothing; the package installer calls the same check first.
+/// nothing; the package installer calls the same check first. The key is
+/// always the pinned one, and the installed version and target are given.
 fn verify_release(wish: &cli::VerifyRelease) -> Result<(), String> {
     use wick_router::release;
-    let key = match &wish.key {
-        Some(file) => release::read_key_file(file, false),
-        None => release::pinned_key(),
-    }
-    .map_err(|why| why.to_string())?;
-    let running = env!("CARGO_PKG_VERSION");
-    let expect = release::Expect {
-        installed: wish.installed.as_deref().unwrap_or(running),
-        allow_older: wish.allow_older,
-        target: wish.target.as_deref(),
-    };
-    let said = release::verify_file(&wish.file, &wish.signature, &key, &expect).map_err(|why| why.to_string())?;
+    let keys = release::trusted_keys().map_err(|why| why.to_string())?;
+    let expect = release::Expect { installed: &wish.installed, allow_older: wish.allow_older, target: Some(&wish.target) };
+    let said = release::verify_file(&wish.file, &wish.signature, &keys, &expect).map_err(|why| why.to_string())?;
     println!("{said}");
     Ok(())
+}
+
+/// `wickd owner-check-release`: the owner's check against a key file they
+/// hold. It is not a trust decision, so it says so before and after, and it
+/// exits 3 even when the signature is good: a script that tests for success
+/// can never take it for a pass.
+fn owner_check_release(wish: &cli::OwnerCheckRelease) -> Result<(), String> {
+    use wick_router::release;
+    println!("NOT A TRUST DECISION: checking against {}, not against the key this wickd trusts.", wish.key.display());
+    let keys = release::read_key_file(&wish.key, false).map_err(|why| why.to_string())?;
+    let expect =
+        release::Expect { installed: wish.installed.as_deref().unwrap_or("0.0.0"), allow_older: false, target: wish.target.as_deref() };
+    let said = release::verify_file(&wish.file, &wish.signature, &keys, &expect).map_err(|why| why.to_string())?;
+    println!("{said}");
+    println!("NOT A TRUST DECISION: the signature matches that key file. Nothing was installed or approved.");
+    std::process::exit(3);
 }
 
 fn settings_folder(given: Option<PathBuf>, machine: MachineKind) -> PathBuf {

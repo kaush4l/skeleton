@@ -15,7 +15,17 @@
 //! 5. the note is for this board (when the caller says which target);
 //! 6. the version is not older than the one installed, unless the owner said
 //!    so out loud (the anti-rollback check: an old release was signed too,
-//!    and replaying it would bring back a bug that was fixed).
+//!    and replaying it would bring back a bug that was fixed);
+//! 7. the version is not below [`MIN_VERSION`], the floor, which nothing
+//!    overrides (not even `--allow-older`): a release the owner has
+//!    withdrawn stays withdrawn.
+//!
+//! The file is opened **once**, without following a symlink, and must be a
+//! regular file (a FIFO or a device is refused, never waited on). The bytes
+//! that were checked are the bytes of that one open file, and the answer
+//! carries their BLAKE2b-512 digest ([`Verified::digest`]): the installer
+//! installs the file whose digest matches, so a swap between the check and
+//! the install (a TOCTOU, time-of-check to time-of-use gap) is caught.
 //!
 //! Nothing is installed here: this module only says yes (with what it
 //! verified) or no (with a sentence). The package installer calls
@@ -49,7 +59,9 @@
 //! read the files they are given and nothing else; nothing is written.
 
 use std::fmt;
-use std::io::Read;
+use std::fs::File;
+use std::io::{Read, Seek};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::Path;
 
 use blake2::{Blake2b512, Digest};
@@ -63,6 +75,16 @@ pub const NOTE_TAG: &str = "wick-release";
 /// 12 MB, `scripts/check.sh`; a bundle with add-ons is larger, a runaway is
 /// not).
 pub const MOST_RELEASE_BYTES: u64 = 256 * 1024 * 1024;
+
+/// The oldest release wickd will ever install, whatever `--allow-older` says
+/// (the floor). The owner raises it, in the same change that ships a fix for
+/// something dangerous, so the releases before the fix can never be put back.
+/// Releases are compared as numbers, like the installed version.
+pub const MIN_VERSION: &str = "0.1.0";
+
+/// The most keys a key file may list (the current one, the next one while a
+/// rotation is under way, and a little room).
+pub const MOST_KEYS: usize = 4;
 
 /// A signature file is four short lines; anything larger is not one.
 const MOST_SIGNATURE_BYTES: usize = 2048;
@@ -82,7 +104,7 @@ pub enum Refusal {
     Unsigned(String),
     /// The signature file or key file is not in the format.
     Malformed(String),
-    /// The signature names another key than the one trusted.
+    /// The signature names a key that is not among the trusted ones.
     WrongKey { signed_with: String, trusted: String },
     /// The file's signature does not match the bytes: changed or cut short.
     BadFile,
@@ -94,6 +116,8 @@ pub enum Refusal {
     WrongTarget { release: String, board: String },
     /// The release is older than what is installed.
     Older { release: String, installed: String },
+    /// The release is below the floor, [`MIN_VERSION`]; nothing allows it.
+    BelowFloor { release: String, floor: String },
     /// The file could not be read, or is too large.
     Unreadable(String),
 }
@@ -104,7 +128,7 @@ impl fmt::Display for Refusal {
             Refusal::Unsigned(why) => write!(f, "Refused: not signed. {why}"),
             Refusal::Malformed(why) => write!(f, "Refused: the signature or key is not in minisign's format. {why}"),
             Refusal::WrongKey { signed_with, trusted } => {
-                write!(f, "Refused: signed with key {signed_with}, but this wickd trusts key {trusted}.")
+                write!(f, "Refused: signed with key {signed_with}, but this wickd trusts only {trusted}.")
             }
             Refusal::BadFile => f.write_str(
                 "Refused: the signature does not match the file. The file was changed or cut short after it was signed, or it is not the file this signature is for.",
@@ -115,6 +139,10 @@ impl fmt::Display for Refusal {
             Refusal::Older { release, installed } => write!(
                 f,
                 "Refused: version {release} is older than the installed {installed}. An old release is signed too, so installing it would bring back what was fixed. If you really mean it, say so with --allow-older."
+            ),
+            Refusal::BelowFloor { release, floor } => write!(
+                f,
+                "Refused: version {release} is below {floor}, the oldest release this wickd will install. --allow-older does not lift this floor."
             ),
             Refusal::Unreadable(why) => write!(f, "Refused: {why}"),
         }
@@ -138,6 +166,31 @@ impl PublicKey {
         if line.is_empty() {
             return Err(Refusal::Unsigned("There is no public key to check against.".into()));
         }
+        PublicKey::parse_line(line)
+    }
+
+    /// Read every key in a key file: one key line each (comment lines and
+    /// blank lines are skipped), at most [`MOST_KEYS`], no id twice. More
+    /// than one is for a rotation: the file lists the old and the new key
+    /// until every router has the release signed by the new one; removing a
+    /// line revokes that key (docs/release-signing.md, "Rotation and
+    /// revocation").
+    pub fn parse_all(text: &str) -> Result<Vec<PublicKey>, Refusal> {
+        let lines: Vec<&str> = text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with("untrusted comment:")).collect();
+        if lines.is_empty() {
+            return Err(Refusal::Unsigned("There is no public key to check against.".into()));
+        }
+        if lines.len() > MOST_KEYS {
+            return Err(Refusal::Malformed(format!("A key file lists at most {MOST_KEYS} keys; this lists {}.", lines.len())));
+        }
+        let keys = lines.into_iter().map(PublicKey::parse_line).collect::<Result<Vec<_>, _>>()?;
+        if keys.iter().enumerate().any(|(i, k)| keys[..i].iter().any(|earlier| earlier.id == k.id)) {
+            return Err(Refusal::Malformed("Two keys in the file have the same key id.".into()));
+        }
+        Ok(keys)
+    }
+
+    fn parse_line(line: &str) -> Result<PublicKey, Refusal> {
         let bytes = decode_base64(line).ok_or_else(|| Refusal::Malformed("The key line is not base64.".into()))?;
         if bytes.len() != 42 {
             return Err(Refusal::Malformed(format!("A public key is 42 bytes; this one is {}.", bytes.len())));
@@ -181,13 +234,31 @@ pub struct Verified {
     pub target: String,
     pub key_id: String,
     pub bytes: u64,
+    /// BLAKE2b-512 of the bytes that were checked. The installer installs
+    /// only a file with this same digest ([`digest_of`]).
+    pub digest: [u8; 64],
     /// The release is older than installed and was allowed.
     pub older_allowed: bool,
 }
 
+impl Verified {
+    /// The digest as lowercase hex, to print and to compare.
+    pub fn digest_text(&self) -> String {
+        self.digest.iter().map(|b| format!("{b:02x}")).collect()
+    }
+}
+
 impl fmt::Display for Verified {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "Verified: signed with key {}, version {}, target {}, {} bytes.", self.key_id, self.version, self.target, self.bytes)?;
+        write!(
+            f,
+            "Verified: signed with key {}, version {}, target {}, {} bytes, blake2b-512 {}.",
+            self.key_id,
+            self.version,
+            self.target,
+            self.bytes,
+            self.digest_text()
+        )?;
         if self.older_allowed {
             f.write_str(" Older than installed: allowed because you said --allow-older.")?;
         }
@@ -245,7 +316,9 @@ fn parse_signature(text: &str) -> Result<Parsed, Refusal> {
 }
 
 /// BLAKE2b-512 of everything `file` yields, and how many bytes that was.
-fn hash_of(file: &mut dyn Read) -> Result<([u8; 64], u64), Refusal> {
+/// The installer calls this on the file it is about to install and compares
+/// it with [`Verified::digest`].
+pub fn digest_of(file: &mut dyn Read) -> Result<([u8; 64], u64), Refusal> {
     let mut hash = Blake2b512::new();
     let mut buffer = [0u8; 16 * 1024];
     let mut total = 0u64;
@@ -281,12 +354,14 @@ pub fn parse_version(text: &str) -> Option<(u32, u32, u32)> {
 
 /// Check `file` against its signature file's text and the trusted `key`.
 /// `Ok` only when every check in the module's list passed.
-pub fn verify(file: &mut dyn Read, signature_text: &str, key: &PublicKey, expect: &Expect) -> Result<Verified, Refusal> {
+pub fn verify(file: &mut dyn Read, signature_text: &str, keys: &[PublicKey], expect: &Expect) -> Result<Verified, Refusal> {
     let parsed = parse_signature(signature_text)?;
-    if parsed.key_id != key.id {
-        return Err(Refusal::WrongKey { signed_with: id_text(&parsed.key_id), trusted: key.id_text() });
-    }
-    let (digest, bytes) = hash_of(file)?;
+    let Some(key) = keys.iter().find(|k| k.id == parsed.key_id) else {
+        let trusted: Vec<String> = keys.iter().map(PublicKey::id_text).collect();
+        let trusted = if trusted.is_empty() { "no key".to_string() } else { format!("key {}", trusted.join(" or ")) };
+        return Err(Refusal::WrongKey { signed_with: id_text(&parsed.key_id), trusted });
+    };
+    let (digest, bytes) = digest_of(file)?;
     key.key.verify_strict(&digest, &Signature::from_bytes(&parsed.file_signature)).map_err(|_| Refusal::BadFile)?;
     let mut signed_note = parsed.file_signature.to_vec();
     signed_note.extend_from_slice(parsed.note.as_bytes());
@@ -306,60 +381,98 @@ pub fn verify(file: &mut dyn Read, signature_text: &str, key: &PublicKey, expect
     }
     let installed = parse_version(expect.installed)
         .ok_or_else(|| Refusal::Unreadable(format!("The installed version \"{}\" is not a version like 0.2.0.", expect.installed)))?;
+    let floor = parse_version(MIN_VERSION).unwrap_or((u32::MAX, 0, 0));
+    if release < floor {
+        return Err(Refusal::BelowFloor { release: version.into(), floor: MIN_VERSION.into() });
+    }
     let older = release < installed;
     if older && !expect.allow_older {
         return Err(Refusal::Older { release: version.into(), installed: expect.installed.into() });
     }
-    Ok(Verified { version: version.into(), target: target.into(), key_id: key.id_text(), bytes, older_allowed: older })
+    Ok(Verified { version: version.into(), target: target.into(), key_id: key.id_text(), bytes, digest, older_allowed: older })
 }
 
-/// [`verify`] for files on disk.
-pub fn verify_file(file: &Path, signature: &Path, key: &PublicKey, expect: &Expect) -> Result<Verified, Refusal> {
+/// Open `path` once for reading: a symlink is refused (`O_NOFOLLOW`), it must
+/// be a regular file (asked of the open handle with fstat, so it cannot
+/// change between the question and the read), and the open does not wait on
+/// a FIFO (`O_NONBLOCK`; a FIFO is then refused by the fstat). Everything
+/// later is read through this handle.
+fn open_regular(path: &Path, what: &str) -> Result<(File, std::fs::Metadata), Refusal> {
+    let opened = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY).open(path);
+    let file = opened.map_err(|e| match e.raw_os_error() {
+        Some(libc::ELOOP) => Refusal::Unreadable(format!("{} is a symbolic link; the {what} must be the file itself.", path.display())),
+        _ if e.kind() == std::io::ErrorKind::NotFound => Refusal::Unreadable(format!("There is no {what} at {}.", path.display())),
+        _ => Refusal::Unreadable(format!("Could not open {}: {e}.", path.display())),
+    })?;
+    let meta = file.metadata().map_err(|e| Refusal::Unreadable(format!("Could not look at {}: {e}.", path.display())))?;
+    if !meta.is_file() {
+        return Err(Refusal::Unreadable(format!("{} is not a regular file (a pipe, a device or a folder is never read).", path.display())));
+    }
+    Ok((file, meta))
+}
+
+/// [`verify`] for files on disk, and the open file it checked: the release
+/// is opened once ([`open_regular`]) and the checked bytes are that file's.
+/// The handle is rewound to the start, so the installer may copy from it
+/// instead of going back to the path; either way it should compare
+/// [`digest_of`] what it installs with [`Verified::digest`].
+pub fn verify_open(file: &Path, signature: &Path, keys: &[PublicKey], expect: &Expect) -> Result<(Verified, File), Refusal> {
     let signature_text = read_small(signature)?;
-    let mut opened = std::fs::File::open(file).map_err(|e| Refusal::Unreadable(format!("Could not open {}: {e}.", file.display())))?;
-    verify(&mut opened, &signature_text, key, expect)
+    let (mut opened, meta) = open_regular(file, "release file")?;
+    if meta.len() > MOST_RELEASE_BYTES {
+        return Err(Refusal::Unreadable(format!("The file is larger than the {MOST_RELEASE_BYTES} bytes a release may have.")));
+    }
+    let verified = verify(&mut opened, &signature_text, keys, expect)?;
+    opened.rewind().map_err(|e| Refusal::Unreadable(format!("Could not rewind {}: {e}.", file.display())))?;
+    Ok((verified, opened))
+}
+
+/// [`verify_open`] without the handle: the answer's [`Verified::digest`]
+/// is what the installer must install.
+pub fn verify_file(file: &Path, signature: &Path, keys: &[PublicKey], expect: &Expect) -> Result<Verified, Refusal> {
+    verify_open(file, signature, keys, expect).map(|(verified, _)| verified)
 }
 
 /// A signature file's text, read with a cap, so a huge file is never held.
 fn read_small(path: &Path) -> Result<String, Refusal> {
-    let opened = std::fs::File::open(path);
+    let (file, _) = match open_regular(path, "signature file") {
+        Err(Refusal::Unreadable(why)) if why.starts_with("There is no") => return Err(Refusal::Unsigned(why)),
+        other => other?,
+    };
     let mut text = String::new();
-    match opened {
-        Ok(file) => file
-            .take(MOST_SIGNATURE_BYTES as u64 + 1)
-            .read_to_string(&mut text)
-            .map(|_| text)
-            .map_err(|e| Refusal::Unreadable(format!("Could not read {}: {e}.", path.display()))),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            Err(Refusal::Unsigned(format!("There is no signature file at {}.", path.display())))
-        }
-        Err(e) => Err(Refusal::Unreadable(format!("Could not open {}: {e}.", path.display()))),
-    }
+    file.take(MOST_SIGNATURE_BYTES as u64 + 1)
+        .read_to_string(&mut text)
+        .map(|_| text)
+        .map_err(|e| Refusal::Unreadable(format!("Could not read {}: {e}.", path.display())))
 }
 
-/// The key wickd trusts: the one built into the program
-/// ([`crate::programs::wickd::RELEASE_SIGNING_KEY`]), else the file at
-/// [`KEY_FILE`], which only root may own and write. The built-in key wins:
-/// a file never overrides it.
-pub fn pinned_key() -> Result<PublicKey, Refusal> {
+/// The keys wickd trusts: the one built into the program
+/// ([`crate::programs::wickd::RELEASE_SIGNING_KEY`]), else the keys in the
+/// file at [`KEY_FILE`], which only root may own and write. The built-in key
+/// wins: a file never overrides it.
+pub fn trusted_keys() -> Result<Vec<PublicKey>, Refusal> {
     match crate::programs::wickd::RELEASE_SIGNING_KEY {
-        Some(line) => PublicKey::parse(line),
+        Some(line) => PublicKey::parse(line).map(|k| vec![k]),
         None => read_key_file(Path::new(KEY_FILE), true),
     }
 }
 
-/// Read a public key file. With `root_only`, the file must be owned by root
-/// and writable by no one else, because whoever can write it can make wickd
-/// trust their own releases.
-pub fn read_key_file(path: &Path, root_only: bool) -> Result<PublicKey, Refusal> {
-    use std::os::unix::fs::MetadataExt;
-    let meta = std::fs::metadata(path).map_err(|e| {
-        if e.kind() == std::io::ErrorKind::NotFound {
-            Refusal::Unsigned(format!("No release key is built into this wickd and there is no key file at {}.", path.display()))
-        } else {
-            Refusal::Unreadable(format!("Could not look at {}: {e}.", path.display()))
+/// Read a public key file (one or more keys, [`PublicKey::parse_all`]). The
+/// file is opened once and every question (owner, mode, size) is asked of
+/// that open handle, so it cannot be swapped between the question and the
+/// read. With `root_only`, it must be owned by root and writable by no one
+/// else, because whoever can write it can make wickd trust their own
+/// releases.
+pub fn read_key_file(path: &Path, root_only: bool) -> Result<Vec<PublicKey>, Refusal> {
+    let (file, meta) = match open_regular(path, "release key file") {
+        Err(Refusal::Unreadable(why)) if why.starts_with("There is no") => {
+            return Err(Refusal::Unsigned(format!(
+                "No release key is built into this wickd and there is no key file at {}.",
+                path.display()
+            )));
         }
-    })?;
+        other => other?,
+    };
     if root_only && (meta.uid() != 0 || meta.mode() & 0o022 != 0) {
         return Err(Refusal::Unsigned(format!(
             "{} is not root's alone (owner and mode must be root and no group or other write), so it is not trusted as the release key.",
@@ -367,14 +480,18 @@ pub fn read_key_file(path: &Path, root_only: bool) -> Result<PublicKey, Refusal>
         )));
     }
     if meta.len() > 1024 {
-        return Err(Refusal::Malformed("A public key file is two short lines.".into()));
+        return Err(Refusal::Malformed("A public key file is a few short lines.".into()));
     }
-    let text = std::fs::read_to_string(path).map_err(|e| Refusal::Unreadable(format!("Could not read {}: {e}.", path.display())))?;
-    PublicKey::parse(&text)
+    let mut text = String::new();
+    file.take(1025).read_to_string(&mut text).map_err(|e| Refusal::Unreadable(format!("Could not read {}: {e}.", path.display())))?;
+    if text.len() > 1024 {
+        return Err(Refusal::Malformed("A public key file is a few short lines.".into()));
+    }
+    PublicKey::parse_all(&text)
 }
 
 /// Standard base64 (RFC 4648 section 4) with its padding, nothing else: no
-/// spaces, no line breaks, padding only at the end.
+/// spaces, no line breaks, padding only at the end, unused trailing bits zero.
 fn decode_base64(text: &str) -> Option<Vec<u8>> {
     let bytes = text.as_bytes();
     if bytes.is_empty() || !bytes.len().is_multiple_of(4) {
@@ -404,7 +521,9 @@ fn decode_base64(text: &str) -> Option<Vec<u8>> {
             bits &= (1 << have) - 1;
         }
     }
-    Some(out)
+    // The last character may carry spare bits; a canonical encoding has them
+    // zero, so one signature has one text (nothing to smuggle in the tail).
+    (bits == 0).then_some(out)
 }
 
 #[cfg(test)]
@@ -472,7 +591,7 @@ mod tests {
     }
 
     fn check(file: &[u8], sig: &str, key: &PublicKey, expect: &Expect) -> Result<Verified, Refusal> {
-        verify(&mut &*file, sig, key, expect)
+        verify(&mut &*file, sig, std::slice::from_ref(key), expect)
     }
 
     fn trusted() -> (SigningKey, PublicKey) {
@@ -511,7 +630,7 @@ mod tests {
         let (_, public) = trusted();
         let file = std::env::temp_dir().join("wick-release-test-no-such-signature");
         let release = std::env::temp_dir().join("wick-release-test-no-such-release");
-        assert!(matches!(verify_file(&release, &file, &public, &expect("0.1.0")), Err(Refusal::Unsigned(_))));
+        assert!(matches!(verify_file(&release, &file, std::slice::from_ref(&public), &expect("0.1.0")), Err(Refusal::Unsigned(_))));
     }
 
     #[test]
@@ -673,9 +792,106 @@ mod tests {
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
         // An explicit key file is read as given; the pinned one must be root's.
         assert!(read_key_file(&path, false).is_ok());
+        // The key file itself must not be a symlink.
+        std::os::unix::fs::symlink(&path, folder.join("link.pub")).unwrap();
+        assert!(matches!(read_key_file(&folder.join("link.pub"), false), Err(Refusal::Unreadable(_))));
         assert!(matches!(read_key_file(&path, true), Err(Refusal::Unsigned(_))), "made by a test user, not root");
         assert!(matches!(read_key_file(&folder.join("nothing"), true), Err(Refusal::Unsigned(_))));
         std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    fn scratch(label: &str) -> std::path::PathBuf {
+        let folder = std::env::temp_dir().join(format!("wick-release-{label}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        folder
+    }
+
+    #[test]
+    fn the_digest_of_what_was_verified_is_returned_and_the_handle_is_rewound() {
+        let (key, public) = trusted();
+        let folder = scratch("digest");
+        std::fs::write(folder.join("r"), RELEASE).unwrap();
+        std::fs::write(folder.join("r.sig"), sign(&key, ID, RELEASE, NOTE)).unwrap();
+        let keys = [public];
+        let (said, mut handle) = verify_open(&folder.join("r"), &folder.join("r.sig"), &keys, &expect("0.1.0")).unwrap();
+        assert_eq!(said.digest, <[u8; 64]>::from(Blake2b512::digest(RELEASE)));
+        assert_eq!(said.digest_text().len(), 128);
+        assert!(said.to_string().contains(&said.digest_text()));
+        let mut again = Vec::new();
+        handle.read_to_end(&mut again).unwrap();
+        assert_eq!(again, RELEASE, "the handle reads the verified bytes from the start");
+        assert_eq!(digest_of(&mut &*again).unwrap().0, said.digest);
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn a_symlink_a_fifo_and_a_folder_are_refused_without_waiting() {
+        let (key, public) = trusted();
+        let folder = scratch("kinds");
+        std::fs::write(folder.join("real"), RELEASE).unwrap();
+        std::fs::write(folder.join("r.sig"), sign(&key, ID, RELEASE, NOTE)).unwrap();
+        std::os::unix::fs::symlink(folder.join("real"), folder.join("link")).unwrap();
+        // The code forbids unsafe, so the pipe is made by the mkfifo program.
+        assert!(std::process::Command::new("mkfifo").arg(folder.join("pipe")).status().unwrap().success());
+        let keys = [public];
+        for name in ["link", "pipe", ""] {
+            let result = verify_file(&folder.join(name), &folder.join("r.sig"), &keys, &expect("0.1.0"));
+            assert!(matches!(result, Err(Refusal::Unreadable(_))), "{name:?}: {result:?}");
+        }
+        assert!(verify_file(&folder.join("real"), &folder.join("r.sig"), &keys, &expect("0.1.0")).is_ok());
+        // A signature file that is a symlink is refused as well.
+        std::os::unix::fs::symlink(folder.join("r.sig"), folder.join("s.sig")).unwrap();
+        assert!(matches!(verify_file(&folder.join("real"), &folder.join("s.sig"), &keys, &expect("0.1.0")), Err(Refusal::Unreadable(_))));
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn base64_with_stray_trailing_bits_is_refused() {
+        // "QQ==" is 0x41; "QR==" decodes to the same byte with a stray bit set.
+        assert_eq!(decode_base64("QQ=="), Some(vec![0x41]));
+        assert_eq!(decode_base64("QR=="), None);
+        assert_eq!(decode_base64("QUJ="), None, "AB then a stray bit");
+        assert_eq!(decode_base64("QUI="), Some(vec![0x41, 0x42]));
+    }
+
+    #[test]
+    fn a_rotation_lists_two_keys_and_removing_one_revokes_it() {
+        let (old, new) = (test_key("old"), test_key("new"));
+        let (old_id, new_id) = ([1; 8], [2; 8]);
+        let both = format!("{}{}", public_text(&old, old_id), public_text(&new, new_id));
+        let keys = PublicKey::parse_all(&both).unwrap();
+        assert_eq!(keys.len(), 2);
+        let by_old = sign(&old, old_id, RELEASE, NOTE);
+        let by_new = sign(&new, new_id, RELEASE, NOTE);
+        for sig in [&by_old, &by_new] {
+            assert!(verify(&mut &*RELEASE, sig, &keys, &expect("0.1.0")).is_ok());
+        }
+        let only_new = PublicKey::parse_all(&public_text(&new, new_id)).unwrap();
+        assert!(matches!(verify(&mut &*RELEASE, &by_old, &only_new, &expect("0.1.0")), Err(Refusal::WrongKey { .. })));
+        assert!(verify(&mut &*RELEASE, &by_new, &only_new, &expect("0.1.0")).is_ok());
+        assert!(matches!(verify(&mut &*RELEASE, &by_new, &[], &expect("0.1.0")), Err(Refusal::WrongKey { .. })));
+    }
+
+    #[test]
+    fn a_key_list_is_capped_and_refuses_a_repeated_id() {
+        let key = test_key("owner");
+        let one = public_text(&key, ID);
+        assert!(matches!(PublicKey::parse_all(&format!("{one}{one}")), Err(Refusal::Malformed(_))), "same id twice");
+        let many: String = (0..=MOST_KEYS as u8).map(|i| public_text(&test_key(&i.to_string()), [i; 8])).collect();
+        assert!(matches!(PublicKey::parse_all(&many), Err(Refusal::Malformed(_))));
+        assert!(matches!(PublicKey::parse_all("untrusted comment: only\n"), Err(Refusal::Unsigned(_))));
+    }
+
+    #[test]
+    fn nothing_below_the_floor_is_installed_not_even_when_allowed() {
+        let (key, public) = trusted();
+        let sig = sign(&key, ID, RELEASE, "wick-release version=0.0.9 target=mipsel-unknown-linux-musl");
+        let allowed = Expect { allow_older: true, ..expect("0.0.9") };
+        assert!(matches!(check(RELEASE, &sig, &public, &allowed), Err(Refusal::BelowFloor { .. })));
+        let at_floor = sign(&key, ID, RELEASE, &format!("wick-release version={MIN_VERSION} target=mipsel-unknown-linux-musl"));
+        assert!(check(RELEASE, &at_floor, &public, &expect(MIN_VERSION)).is_ok());
+        assert!(parse_version(MIN_VERSION).is_some());
     }
 
     #[test]

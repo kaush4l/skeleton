@@ -18,8 +18,10 @@
 //! wickd wake MAC BROADCAST            send one Wake-on-LAN packet (a plan's step)
 //! wickd usage-snapshot MONTHS         add the link counters to their history
 //!                                     (a plan's step, usually a timetable line's)
-//! wickd verify-release FILE SIG [--installed X.Y.Z] [--target TRIPLE] [--allow-older]
-//!       [--key FILE]                  check a release's signature before installing it
+//! wickd verify-release FILE SIG --installed X.Y.Z --target TRIPLE [--allow-older]
+//!                                       check a release's signature before installing it
+//! wickd owner-check-release FILE SIG --key FILE [--installed X.Y.Z] [--target TRIPLE]
+//!                                       the owner's own check against a key file: NOT A TRUST DECISION
 //! wickd blocklist-summary             the blocklist's downloads and files, counted
 //!                                     (a look; round-4 S-1)
 //! wickd blocklist-build WHAT          build (or put back) the blocklist's files
@@ -98,22 +100,37 @@ pub enum Command {
     /// Check a release file against its signature file and the pinned key,
     /// installing nothing (`wick_router::release`).
     VerifyRelease(VerifyRelease),
+    /// The owner's own check against a key file they hold: never a trust
+    /// decision, and never what an installer calls.
+    OwnerCheckRelease(OwnerCheckRelease),
     Version,
     Help,
 }
 
-/// `wickd verify-release`'s words.
+/// `wickd verify-release`'s words. The installer's check, so it has no key
+/// option (the key is the pinned one) and the installed version and the
+/// board's target are not optional: a caller that forgot them must fail, not
+/// be given a default that weakens the check.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct VerifyRelease {
     pub file: PathBuf,
     pub signature: PathBuf,
-    /// The installed version; the running wickd's when not given.
+    pub installed: String,
+    pub target: String,
+    pub allow_older: bool,
+}
+
+/// `wickd owner-check-release`'s words: the owner's check of a signature
+/// against a key file of their own. It trusts that file, so its answer says
+/// it is not a trust decision and it exits 3 even when the signature is good.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OwnerCheckRelease {
+    pub file: PathBuf,
+    pub signature: PathBuf,
+    pub key: PathBuf,
+    /// The installed version; 0.0.0 (nothing installed) when not given.
     pub installed: Option<String>,
     pub target: Option<String>,
-    pub allow_older: bool,
-    /// A key file to trust instead of the pinned key (for the owner's own
-    /// checks; the installer never passes it).
-    pub key: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -209,17 +226,23 @@ wickd: router software you can read.
       forget lines older than MONTHS. The Usage page's plan runs it, usually
       from a timetable line once a day.
 
-  wickd verify-release FILE SIG [--installed X.Y.Z] [--target TRIPLE]
-        [--allow-older] [--key FILE]
+  wickd verify-release FILE SIG --installed X.Y.Z --target TRIPLE [--allow-older]
       Check a release (a package or bundle, opaque bytes) against its
       minisign signature file SIG and the release key wickd trusts: the
-      key built into this wickd, else the root-owned /etc/wick/release.pub.
-      It refuses a file that is unsigned, signed with another key, cut short
-      or changed, for another target (when --target is given), or older than
-      --installed (default: this wickd's own version) unless --allow-older.
-      Exit 0 and one line when it is good; it installs nothing. --key FILE
-      trusts that key file instead (for your own checks; the installer must
-      not pass it). docs/release-signing.md has the format and the steps.
+      key built into this wickd, else the keys in the root-owned
+      /etc/wick/release.pub. FILE must be a regular file (not a link or a
+      pipe). It refuses a file that is unsigned, signed with another key,
+      cut short or changed, for another target, below this wickd's version
+      floor, or older than --installed unless --allow-older. --installed
+      and --target are required. Exit 0 and one line (with the file's
+      digest, which the installer must install) when it is good; it
+      installs nothing. docs/release-signing.md has the format and steps.
+
+  wickd owner-check-release FILE SIG --key FILE [--installed X.Y.Z] [--target TRIPLE]
+      The owner's own check of a signature against a key file they hold
+      (your first signed release, before the key is built in). It trusts
+      the file you name, so it is NOT A TRUST DECISION: it says so, and it
+      exits 3 even when the signature is good. An installer never calls it.
 
   wickd blocklist-summary
       Print, for each list the Blocklist page downloaded, its size, names,
@@ -275,7 +298,8 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
         Some("--version") | Some("-V") | Some("version") if args.len() == 1 => return Ok(Command::Version),
         Some("wake") => return wake(&args[1..]),
         Some("usage-snapshot") => return usage_snapshot(&args[1..]),
-        Some("verify-release") => return verify_release(&args[1..]),
+        Some("verify-release") => return verify_release(&args[1..], false),
+        Some("owner-check-release") => return verify_release(&args[1..], true),
         Some(word) if wick_router::registry::JOB_COMMANDS.iter().any(|(name, _)| *name == word) => {
             return Ok(Command::ForAJob(args.to_vec()))
         }
@@ -358,31 +382,43 @@ fn usage_snapshot(words: &[String]) -> Result<Command, String> {
     }
 }
 
-/// `wickd verify-release FILE SIG [options]`: two files, then options.
-fn verify_release(words: &[String]) -> Result<Command, String> {
+/// `wickd verify-release FILE SIG [options]` (the installer's check) or, with
+/// `owner`, `wickd owner-check-release FILE SIG --key FILE [options]`: two
+/// files, then options.
+fn verify_release(words: &[String], owner: bool) -> Result<Command, String> {
+    let name = if owner { "owner-check-release" } else { "verify-release" };
     let mut files = Vec::new();
     let (mut installed, mut target, mut key, mut allow_older) = (None, None, None, false);
     let mut words = words.iter();
     while let Some(word) = words.next() {
-        let mut value = |name: &str| words.next().cloned().ok_or_else(|| format!("{name} needs a value after it."));
+        let mut value = |flag: &str| words.next().cloned().ok_or_else(|| format!("{flag} needs a value after it."));
         match word.as_str() {
             "--installed" => installed = Some(value("--installed")?),
             "--target" => target = Some(value("--target")?),
-            "--key" => key = Some(PathBuf::from(value("--key")?)),
-            "--allow-older" => allow_older = true,
-            other if other.starts_with("--") => {
-                return Err(format!("I do not know \"{other}\" for wickd verify-release. Try wickd --help."))
+            "--key" if owner => key = Some(PathBuf::from(value("--key")?)),
+            "--key" => {
+                return Err("wickd verify-release always uses the pinned release key and takes no --key. To check a signature against a key file of your own, use wickd owner-check-release (it is not a trust decision).".into())
             }
+            "--allow-older" if !owner => allow_older = true,
+            other if other.starts_with("--") => return Err(format!("I do not know \"{other}\" for wickd {name}. Try wickd --help.")),
             file => files.push(PathBuf::from(file)),
         }
     }
-    match <[PathBuf; 2]>::try_from(files) {
-        Ok([file, signature]) => Ok(Command::VerifyRelease(VerifyRelease { file, signature, installed, target, allow_older, key })),
-        Err(_) => {
-            Err("wickd verify-release takes the release file and its signature file: wickd verify-release wick.tar.xz wick.tar.xz.minisig"
-                .into())
-        }
+    let Ok([file, signature]) = <[PathBuf; 2]>::try_from(files) else {
+        return Err(format!(
+            "wickd {name} takes the release file and its signature file: wickd {name} wick.tar.xz wick.tar.xz.minisig ..."
+        ));
+    };
+    if owner {
+        let key = key.ok_or("wickd owner-check-release needs --key FILE, the public key file to check against.")?;
+        return Ok(Command::OwnerCheckRelease(OwnerCheckRelease { file, signature, key, installed, target }));
     }
+    let installed = installed.ok_or(
+        "wickd verify-release needs --installed X.Y.Z, the version installed now (read from the machine, never from the release).",
+    )?;
+    let target =
+        target.ok_or("wickd verify-release needs --target TRIPLE, this board's target (for example mipsel-unknown-linux-musl).")?;
+    Ok(Command::VerifyRelease(VerifyRelease { file, signature, installed, target, allow_older }))
 }
 
 /// `wickd reset [--settings DIR] [--state DIR]`.
@@ -464,21 +500,38 @@ mod tests {
     }
 
     #[test]
-    fn verify_release_takes_two_files_and_options() {
+    fn verify_release_takes_two_files_and_requires_installed_and_target() {
         let want = VerifyRelease {
             file: "r.tar".into(),
             signature: "r.tar.minisig".into(),
-            installed: Some("0.1.0".into()),
-            target: Some("mipsel-unknown-linux-musl".into()),
+            installed: "0.1.0".into(),
+            target: "mipsel-unknown-linux-musl".into(),
             allow_older: true,
-            key: None,
         };
         let line = "verify-release r.tar --installed 0.1.0 r.tar.minisig --target mipsel-unknown-linux-musl --allow-older";
         assert_eq!(parse(&words(line)), Ok(Command::VerifyRelease(want)));
         assert!(parse(&words("verify-release r.tar")).is_err());
-        assert!(parse(&words("verify-release a b c")).is_err());
-        assert!(parse(&words("verify-release a b --force")).is_err());
+        assert!(parse(&words("verify-release a b c --installed 0.1.0 --target t")).is_err());
+        assert!(parse(&words("verify-release a b --force --installed 0.1.0 --target t")).is_err());
         assert!(parse(&words("verify-release a b --installed")).is_err());
+        let missing_target = parse(&words("verify-release a b --installed 0.1.0"));
+        assert!(missing_target.is_err_and(|e| e.contains("--target")));
+        let missing_installed = parse(&words("verify-release a b --target t"));
+        assert!(missing_installed.is_err_and(|e| e.contains("--installed")));
+    }
+
+    #[test]
+    fn verify_release_never_takes_a_key_so_the_installer_cannot_bypass_the_pinned_one() {
+        let refused = parse(&words("verify-release a b --installed 0.1.0 --target t --key k.pub"));
+        assert!(refused.is_err_and(|e| e.contains("owner-check-release")));
+    }
+
+    #[test]
+    fn owner_check_release_needs_a_key_and_takes_no_allow_older() {
+        let want = OwnerCheckRelease { file: "r".into(), signature: "r.sig".into(), key: "k.pub".into(), installed: None, target: None };
+        assert_eq!(parse(&words("owner-check-release r r.sig --key k.pub")), Ok(Command::OwnerCheckRelease(want)));
+        assert!(parse(&words("owner-check-release r r.sig")).is_err());
+        assert!(parse(&words("owner-check-release r r.sig --key k.pub --allow-older")).is_err());
     }
 
     #[test]
