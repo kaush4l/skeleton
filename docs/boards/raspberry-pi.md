@@ -270,9 +270,10 @@ place first.
 wickd's TLS is rustls with rustls-graviola, pure Rust and Rust assembly, with no C compiler in
 the build (README, "TLS"). graviola's own words: "aarch64 requires aes, sha2, pmull, and neon CPU
 features … This notably excludes Raspberry PI 4 and earlier, but covers Raspberry Pi 5."
-[graviola, "Limitations"]. wickd checks those four at start (`server/src/tls.rs`,
-`processor_problem`) and, without them, refuses to serve TLS and says to set `"tls": "off"` or
-listen on loopback only (README, "TLS").
+[graviola, "Limitations"]. wickd checks those four at start (`server/src/tls/crypto.rs`)
+and, without them, uses the pure-Rust `rustls-rustcrypto` provider instead (RUN-4; a pre-release,
+slower, OQ-13), so a Pi 4 serves TLS rather than refusing it. The older "refuse and say `"tls":
+"off"`" text in README "TLS" and architecture O30 is superseded by this fallback.
 
 | Chip | Models | AES, PMULL, SHA-2 | Source |
 |---|---|---|---|

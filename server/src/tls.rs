@@ -29,9 +29,11 @@
 //! - **What it costs.** Nothing written by hand: `rustls` (the TLS
 //!   protocol) with `rustls-graviola` and `graviola` (the cryptography:
 //!   pure Rust and Rust assembly, no C compiler, by rustls's author; it
-//!   needs a processor with AES and SHA-2 instructions, checked here at
-//!   start, never discovered by a crash), and `rcgen` (writes the
-//!   certificate). TLS 1.3 and 1.2 only.
+//!   needs AES and SHA-2 instructions on arm64 and AVX2, BMI2 and ADX on
+//!   x86-64), or, on a processor without them (and on MIPS),
+//!   `rustls-rustcrypto` (pure Rust, slower, a pre-release): `tls/crypto.rs`
+//!   looks at the processor at start, never discovers it by a crash. And
+//!   `rcgen` (writes the certificate). TLS 1.3 and 1.2 only.
 //! - **What changes on the pages** (`guard.rs`): the session cookie is
 //!   `__Host-wick_session` with `Secure`, the Origin must be `https://`,
 //!   and every answer carries `Strict-Transport-Security`.
@@ -45,17 +47,16 @@ use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use serde::Deserialize;
 use wick_router::files::{read_own, write_private};
 
-// The cryptography under rustls, chosen per processor (server/Cargo.toml):
-// graviola where it has code (arm64, x86-64), RustCrypto's pure Rust
-// elsewhere (the MIPS routers). Each gives the same four things: the
-// rustls provider, a P-256 key that signs, SHA-256, and whether this
-// processor can run it. rustls, and so TLS itself, is the same on both.
+// The cryptography under rustls, chosen when wickd starts (tls/crypto.rs,
+// RUN-4): graviola where the processor has the instructions it needs
+// (arm64 and x86-64 only), else RustCrypto's pure Rust (every processor).
+#[path = "tls/crypto.rs"]
+mod crypto;
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 #[path = "tls/graviola.rs"]
-mod crypto;
-#[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+mod graviola;
 #[path = "tls/rustcrypto.rs"]
-mod crypto;
+mod rustcrypto;
 
 /// When TLS is on (`"tls"` in wickd.json).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
@@ -93,13 +94,8 @@ const LONGEST_PEM: u64 = 64 * 1024;
 
 /// The TLS setup for these listen addresses and names: the owner's
 /// certificate when given, else the one wickd made (made now the first
-/// time). Refuses, with why, on a processor the cryptography cannot use.
+/// time).
 pub fn served(state: &Path, given: Option<(&Path, &Path)>, listen: &[SocketAddr], names: &[String]) -> Result<Served, String> {
-    if let Some(problem) = crypto::processor_problem() {
-        return Err(format!(
-            "TLS cannot run here: {problem} Set \"tls\": \"off\" in wickd.json to serve plain HTTP on the home network instead (passwords then cross it in clear), or listen on loopback only."
-        ));
-    }
     let (chain, key, source) = match given {
         Some((certificate, key)) => {
             let chain = read_certificates(certificate)?;
@@ -120,6 +116,7 @@ pub fn served(state: &Path, given: Option<(&Path, &Path)>, listen: &[SocketAddr]
         .with_no_client_auth()
         .with_single_cert(chain, key)
         .map_err(|e| format!("The TLS certificate and key do not make a pair wickd can use: {e}."))?;
+    let source = format!("{source}; cryptography: {}", crypto::name());
     Ok(Served { config, fingerprint, source })
 }
 
@@ -283,7 +280,7 @@ fn today() -> Date {
 const SERIAL_BYTES: usize = 16;
 
 /// The key that signs the self-signed certificate, as rcgen asks for it:
-/// graviola signs (ECDSA P-256 with SHA-256), rcgen writes the
+/// the chosen cryptography signs (ECDSA P-256 with SHA-256), rcgen writes the
 /// certificate around the signature.
 struct Signer {
     key: crypto::KeyPair,

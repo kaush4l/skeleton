@@ -202,7 +202,7 @@ routers (the board, a Raspberry Pi, a PC), not for flashed routers.
 
 | Rust target | Tier [published: S1] | Routers |
 |---|---|---|
-| `x86_64-unknown-linux-musl` | 2 with host tools | PCs, PC Engines APU2, x86 mini-routers |
+| `x86_64-unknown-linux-musl` | 2 with host tools | PCs, PC Engines APU2, x86 mini-routers (an APU2's Jaguar cores lack AVX2, BMI2 and ADX, so TLS there runs on the pure-Rust RustCrypto fallback, chosen at start: slower, pre-release, OQ-13) |
 | `aarch64-unknown-linux-musl` | 2 with host tools; **installed on this Mac** [measured: `rustup target list --installed`] | the board, DL-WRX36, MX4200, E8450, Raspberry Pi 4 and 5, OpenWrt One |
 | `armv7-unknown-linux-musleabihf` | 2 (no host tools) | R7800, EA8500 (Krait), WRT3200ACM (Cortex-A9), R7000 and RT-AC68U (Cortex-A9) |
 | `mips-unknown-linux-musl`, `mipsel-unknown-linux-musl`, `mips64-unknown-linux-muslabi64` | **3** | Archer C7 (QCA9558/QCA9563, MIPS 74Kc, big-endian), MT7621 routers (R6220, R6350; MIPS 1004Kc, little-endian) |
