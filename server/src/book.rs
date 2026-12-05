@@ -467,79 +467,82 @@ async fn course_page(req: HttpRequest, wick: web::Data<Wick>, lesson: web::Path<
 
 #[cfg(test)]
 mod tests {
-    #![cfg(feature = "learn")]
-    use super::*;
+    // The book is only in a build with the Learn add-on.
+    #[cfg(feature = "learn")]
+    mod learn {
+        use super::super::*;
 
-    fn html(node: &Node<Action>) -> String {
-        let mut out = String::new();
-        crate::html::draw(node, &mut crate::html::Pen::new("csrf"), &mut out);
-        out
-    }
-
-    #[test]
-    fn every_built_concept_has_a_lesson_with_its_live_box_and_a_quiz() {
-        for concept in wick_router::registry::built() {
-            let id = concept.about().id;
-            let lesson = lesson_for(id).unwrap_or_else(|| panic!("{id} has no section of the book"));
-            let slug = lesson.trim_start_matches("/learn/").split('#').next().unwrap_or_default();
-            let Some(at) = CHAPTERS.iter().position(|c| c.slug == slug) else { panic!("{id}: no chapter {slug}") };
-            let page = html(&chapter_screen(at, &|_| None));
-            assert!(page.contains(&format!("id=\"section-{id}\"")), "{id}: its anchor");
-            assert!(page.contains(&format!("href=\"/c/{id}\"")), "{id}: its panel is linked");
-            let (_, _, sections) = split(CHAPTERS[at].text);
-            let Some(section) = sections.iter().find(|s| s.concept == Some(id)) else { panic!("{id}: no section") };
-            assert!((2..=3).contains(&questions(&quiz_lines(section.body)).len()), "{id}: 2 or 3 questions");
+        fn html(node: &Node<Action>) -> String {
+            let mut out = String::new();
+            crate::html::draw(node, &mut crate::html::Pen::new("csrf"), &mut out);
+            out
         }
-    }
 
-    fn quiz_lines(body: &str) -> Vec<&str> {
-        let start = body.find("::: quiz\n").map_or(body.len(), |at| at + 9);
-        body[start..].lines().take_while(|l| l.trim() != ":::").collect()
-    }
+        #[test]
+        fn every_built_concept_has_a_lesson_with_its_live_box_and_a_quiz() {
+            for concept in wick_router::registry::built() {
+                let id = concept.about().id;
+                let lesson = lesson_for(id).unwrap_or_else(|| panic!("{id} has no section of the book"));
+                let slug = lesson.trim_start_matches("/learn/").split('#').next().unwrap_or_default();
+                let Some(at) = CHAPTERS.iter().position(|c| c.slug == slug) else { panic!("{id}: no chapter {slug}") };
+                let page = html(&chapter_screen(at, &|_| None));
+                assert!(page.contains(&format!("id=\"section-{id}\"")), "{id}: its anchor");
+                assert!(page.contains(&format!("href=\"/c/{id}\"")), "{id}: its panel is linked");
+                let (_, _, sections) = split(CHAPTERS[at].text);
+                let Some(section) = sections.iter().find(|s| s.concept == Some(id)) else { panic!("{id}: no section") };
+                assert!((2..=3).contains(&questions(&quiz_lines(section.body)).len()), "{id}: 2 or 3 questions");
+            }
+        }
 
-    #[test]
-    fn every_quiz_has_one_right_answer_and_a_reason() {
-        for chapter in CHAPTERS {
-            let mut rest = chapter.text;
-            while let Some(at) = rest.find("::: quiz\n") {
-                let lines = quiz_lines(&rest[at..]);
-                for q in questions(&lines) {
-                    assert_eq!(q.choices.iter().filter(|(right, _)| *right).count(), 1, "{}: {}", chapter.slug, q.ask);
-                    assert!(q.choices.len() >= 2 && !q.why.is_empty(), "{}: {}", chapter.slug, q.ask);
+        fn quiz_lines(body: &str) -> Vec<&str> {
+            let start = body.find("::: quiz\n").map_or(body.len(), |at| at + 9);
+            body[start..].lines().take_while(|l| l.trim() != ":::").collect()
+        }
+
+        #[test]
+        fn every_quiz_has_one_right_answer_and_a_reason() {
+            for chapter in CHAPTERS {
+                let mut rest = chapter.text;
+                while let Some(at) = rest.find("::: quiz\n") {
+                    let lines = quiz_lines(&rest[at..]);
+                    for q in questions(&lines) {
+                        assert_eq!(q.choices.iter().filter(|(right, _)| *right).count(), 1, "{}: {}", chapter.slug, q.ask);
+                        assert!(q.choices.len() >= 2 && !q.why.is_empty(), "{}: {}", chapter.slug, q.ask);
+                    }
+                    rest = &rest[at + 9..];
                 }
-                rest = &rest[at + 9..];
             }
         }
-    }
 
-    #[test]
-    fn every_diagram_is_drawn_and_no_tool_is_named() {
-        for chapter in CHAPTERS {
-            let page = html(&chapter_screen(CHAPTERS.iter().position(|c| c.slug == chapter.slug).unwrap_or(0), &|_| None));
-            assert_eq!(
-                chapter.text.matches("```svg").count(),
-                page.matches("<figure class=\"diagram-wrap\"><svg").count(),
-                "{}: a diagram was refused",
-                chapter.slug
-            );
-            for tool in ["dnsmasq", "nftables", "iptables", "hostapd", "chrony", "NetworkManager", "systemd", "wickd", "/home/"] {
-                assert!(!chapter.text.contains(tool), "{}: names {tool}", chapter.slug);
+        #[test]
+        fn every_diagram_is_drawn_and_no_tool_is_named() {
+            for chapter in CHAPTERS {
+                let page = html(&chapter_screen(CHAPTERS.iter().position(|c| c.slug == chapter.slug).unwrap_or(0), &|_| None));
+                assert_eq!(
+                    chapter.text.matches("```svg").count(),
+                    page.matches("<figure class=\"diagram-wrap\"><svg").count(),
+                    "{}: a diagram was refused",
+                    chapter.slug
+                );
+                for tool in ["dnsmasq", "nftables", "iptables", "hostapd", "chrony", "NetworkManager", "systemd", "wickd", "/home/"] {
+                    assert!(!chapter.text.contains(tool), "{}: names {tool}", chapter.slug);
+                }
             }
         }
-    }
 
-    #[test]
-    fn the_glossary_puts_networking_terms_before_the_routers_words() {
-        let page = html(&glossary_screen());
-        let terms = page.find("Networking terms").unwrap_or(usize::MAX);
-        let ours = page.find("Words this router uses").unwrap_or(0);
-        assert!(terms < ours, "networking first");
-        assert!(page.contains("href=\"#guide-a\""), "an A to Z line");
-    }
+        #[test]
+        fn the_glossary_puts_networking_terms_before_the_routers_words() {
+            let page = html(&glossary_screen());
+            let terms = page.find("Networking terms").unwrap_or(usize::MAX);
+            let ours = page.find("Words this router uses").unwrap_or(0);
+            assert!(terms < ours, "networking first");
+            assert!(page.contains("href=\"#guide-a\""), "an A to Z line");
+        }
 
-    #[test]
-    fn a_panel_is_its_page() {
-        assert_eq!(panel_for("address-pool"), "/c/address-pool");
-        assert_eq!(lesson_for("no-such-thing"), None);
+        #[test]
+        fn a_panel_is_its_page() {
+            assert_eq!(panel_for("address-pool"), "/c/address-pool");
+            assert_eq!(lesson_for("no-such-thing"), None);
+        }
     }
 }
