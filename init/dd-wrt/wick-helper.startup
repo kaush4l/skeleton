@@ -10,22 +10,54 @@
 # DD-WRT calls it with no argument, which means start; by hand it also takes
 # stop, restart and status.
 #
+# What it does at each start, in order:
+#   - makes sure the user and group wick exist. DD-WRT builds /etc/passwd again at
+#     every boot, so wick-0-user.startup (next to this file) adds the account again from
+#     /jffs/wick/account, which keeps the same numbers every boot (files on JFFS belong
+#     to them). If the account cannot be made, this script FAILS: it says why (the
+#     system log, its own output, and `status`) and does not loop.
+#   - links /etc/wick to /jffs/wick/settings (DD-WRT's /etc is made again every boot)
+#   - makes the folders with the owner and mode they must have: the settings (0700,
+#     wick), /var/lib/wick (0700, wick; /var is memory), /run/wick, and
+#     /var/lib/wick-helper (0700, root)
+#   - removes a socket left by an earlier run, so "the socket is there" means "this
+#     helper made it"
+#   - starts the helper under a small loop that restarts it after 2 seconds. A run
+#     that ends within 10 seconds, 5 times in a row, is a broken program, not a
+#     passing fault: the loop stops, says so, and `status` says "failed".
+#
 # Not yet tried on a router. What is [estimated] here: that .startup files
-# run in file-name order (wick-helper before wickd; wickd waits for the
-# socket anyway), that /etc/passwd keeps a wick line, the folder links, and
-# BusyBox su and logger being there.
+# run in file-name order (wick-0-user, wick-helper, wickd; each also makes the
+# account itself, so the order does not matter for it), BusyBox su, chown and
+# logger being there. The program's messages are kept in /tmp/wick-run/wick-helper.log
+# (memory; the file is cut at each restart).
 # See docs/dropin/dd-wrt.md, section 6.6.
 
 NAME=wick-helper
 PROG=/jffs/usr/local/bin/wickd
+USER_SCRIPT=/jffs/etc/config/wick-0-user.startup
 RUN_FOLDER=/tmp/wick-run
 LOOP_PID="$RUN_FOLDER/$NAME.loop"
 CHILD_PID="$RUN_FOLDER/$NAME.pid"
+FAILED="$RUN_FOLDER/$NAME.failed"
+LOG="$RUN_FOLDER/$NAME.log"
+SOCKET=/run/wick/helper.sock
 # The longest a stop waits for the program to finish (seconds).
 STOP_WAIT=5
+# A run shorter than FAST seconds is a quick failure; GIVE_UP of them in a row end the loop.
+FAST=10
+GIVE_UP=5
 
 say() {
 	logger -t "$NAME" "$1"
+	echo "$NAME: $1" >&2
+}
+
+# fail_start WHY: say it, keep it for status, and let start return 1.
+fail_start() {
+	say "$1"
+	mkdir -p "$RUN_FOLDER"
+	echo "$1" > "$FAILED"
 }
 
 alive() {
@@ -33,15 +65,42 @@ alive() {
 }
 
 # DD-WRT has no process supervisor, so a small loop plays procd's respawn:
-# when the program exits, start it again after 2 seconds.
+# when the program exits, start it again after 2 seconds, unless it keeps failing at once.
 supervise() {
+	quick=0
 	while :; do
-		"$@" &
+		began=$(date +%s)
+		umask 022
+		"$@" >/dev/null 2>>"$LOG" &
 		echo $! > "$CHILD_PID"
 		wait $!
+		rm -f "$CHILD_PID"
+		if [ $(($(date +%s) - began)) -lt "$FAST" ]; then
+			quick=$((quick + 1))
+		else
+			quick=0
+		fi
+		if [ "$quick" -ge "$GIVE_UP" ]; then
+			say "ended $GIVE_UP times in a row within $FAST seconds: giving up. Run '$PROG helper --help' by hand, and read $LOG"
+			echo "ended $GIVE_UP times in a row within $FAST seconds (see $LOG)" > "$FAILED"
+			rm -f "$LOOP_PID"
+			return 1
+		fi
 		say "exited; starting again in 2 seconds"
 		sleep 2
 	done
+}
+
+# have_user: wick is in /etc/passwd, adding it from /jffs when it is not.
+have_user() {
+	grep -q '^wick:' /etc/passwd && return 0
+	[ -x "$USER_SCRIPT" ] && "$USER_SCRIPT" start
+	grep -q '^wick:' /etc/passwd
+}
+
+# make_owned FOLDER: it exists, is 0700 and belongs to wick.
+make_owned() {
+	mkdir -p "$1" && chown wick:wick "$1" && chmod 0700 "$1"
 }
 
 # DD-WRT's /etc is in memory and made again at every boot, so wick's
@@ -57,12 +116,21 @@ start() {
 		echo "$NAME is already running"
 		return 0
 	fi
-	persist /etc/wick /jffs/wick/settings
+	mkdir -p "$RUN_FOLDER"
+	rm -f "$FAILED"
+	if ! have_user; then
+		fail_start "the user wick does not exist and could not be added ($USER_SCRIPT): install the wick-router bundle again (docs/install.md)"
+		return 1
+	fi
+	persist /etc/wick /jffs/wick/settings || { fail_start "could not link /etc/wick to /jffs/wick/settings (is JFFS on?)"; return 1; }
+	make_owned /jffs/wick/settings || { fail_start "could not make /jffs/wick/settings owned by wick"; return 1; }
+	make_owned /var/lib/wick || { fail_start "could not make /var/lib/wick"; return 1; }
 	[ -d /run/wick ] || mkdir -p /run/wick
+	rm -f "$SOCKET"
 	mkdir -p /var/lib
 	[ -d /var/lib/wick-helper ] || mkdir -m 0700 /var/lib/wick-helper
-	mkdir -p "$RUN_FOLDER"
-	supervise "$PROG" helper --socket /run/wick/helper.sock --group wick --state /var/lib/wick-helper >/dev/null 2>&1 &
+	: > "$LOG"
+	supervise "$PROG" helper --socket "$SOCKET" --group wick --state /var/lib/wick-helper &
 	echo $! > "$LOOP_PID"
 }
 
@@ -78,7 +146,7 @@ stop() {
 		done
 		alive "$CHILD_PID" && kill -9 "$(cat "$CHILD_PID")"
 	fi
-	rm -f "$LOOP_PID" "$CHILD_PID"
+	rm -f "$LOOP_PID" "$CHILD_PID" "$FAILED" "$SOCKET"
 	return 0
 }
 
@@ -90,7 +158,14 @@ restart)
 	start
 	;;
 status)
-	if alive "$CHILD_PID"; then echo running; else echo stopped; fi
+	if alive "$CHILD_PID"; then
+		echo running
+	elif [ -f "$FAILED" ]; then
+		echo "failed: $(cat "$FAILED")"
+		exit 1
+	else
+		echo stopped
+	fi
 	;;
 *)
 	echo "usage: $0 start|stop|restart|status" >&2

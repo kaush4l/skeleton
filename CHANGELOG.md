@@ -49,6 +49,11 @@ A short look at two departments after their fixes, on `ac55108`: security 9.3, b
   id, target and version (never older than installed without `--allow-older`) before anything is
   installed; `scripts/sign-release.sh` signs with the owner's own key. No key is built in yet, so
   every release is refused until the owner makes one ([docs/release-signing.md](docs/release-signing.md)).
+- **Packages for the router**: `scripts/package.sh` makes an OpenWrt `.ipk` and a DD-WRT
+  bundle (install, upgrade and uninstall scripts) from a built `wickd`, the same bytes each
+  time, with a SHA-256 list; `scripts/test-package.sh` checks them and dry-runs install,
+  upgrade and uninstall in a temporary folder (gate step 4c). Not yet tried on a router.
+  [docs/install.md](docs/install.md)
 - **`wickd uninstall`** takes wick off a machine again: it shows its plan, takes `--apply`,
   and keeps the settings, the journal and the backups unless told to erase them (F-87, A185).
 - **`wickd install --first-guard-on` and `--first-guard-off`**: one command each way for

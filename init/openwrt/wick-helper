@@ -8,12 +8,21 @@
 #
 # Starts early (17): before the firewall (19) and the network (20), as the
 # unit says Before=network-pre.target. procd restarts it if it dies
-# (Restart=on-failure, RestartSec=2).
+# (Restart=on-failure, RestartSec=2). Stops last of the three wick services
+# (STOP=10; wickd's STOP=5 runs before it, so wickd's drain ends first).
+#
+# It makes the folders wick needs, with the owner and mode they must have
+# (the unit's StateDirectory= and RuntimeDirectory=): /etc/wick and /var/lib/wick
+# for wickd (0700, owned by wick; /var is memory, so /var/lib/wick is made at
+# every boot), /run/wick for the socket, /var/lib/wick-helper for the helper
+# (0700, root). It removes a socket left by an earlier run, so that "the
+# socket is there" means "this helper made it".
 #
 # Not yet tried on a router. The unit's sandbox (ProtectSystem=strict,
 # ReadWritePaths, CapabilityBoundingSet) has no copy here yet: procd's jail
 # options (procd_add_jail) would take it, and which folders to allow on
-# OpenWrt is not worked out [estimated]. See docs/dropin/dd-wrt.md.
+# OpenWrt is not worked out [estimated]. See docs/dropin/dd-wrt.md. The user
+# wick is made by the package (docs/install.md).
 USE_PROCD=1
 START=17
 STOP=10
@@ -22,16 +31,25 @@ PROG=/usr/local/bin/wickd
 SOCKET_FOLDER=/run/wick
 STATE_FOLDER=/var/lib/wick-helper
 
+# make_owned FOLDER: it exists, is 0700 and belongs to wick.
+make_owned() {
+	mkdir -p "$1"
+	chown wick:wick "$1"
+	chmod 0700 "$1"
+}
+
 start_service() {
 	if ! grep -q '^wick:' /etc/passwd; then
-		logger -t wick-helper "the user wick does not exist: run 'wickd install' first"
+		logger -t wick-helper "the user wick does not exist: install the wick-router package again (docs/install.md)"
 		return 1
 	fi
-	# The folders the helper needs before it starts. An existing folder's
-	# owner and mode are left alone.
+	# The socket folder: an existing folder's owner and mode are left alone.
 	[ -d "$SOCKET_FOLDER" ] || mkdir -m 0755 "$SOCKET_FOLDER"
+	rm -f "$SOCKET_FOLDER/helper.sock"
 	mkdir -p "$(dirname "$STATE_FOLDER")"
 	[ -d "$STATE_FOLDER" ] || mkdir -m 0700 "$STATE_FOLDER"
+	make_owned /etc/wick
+	make_owned /var/lib/wick
 
 	procd_open_instance
 	procd_set_param command "$PROG" helper --socket "$SOCKET_FOLDER/helper.sock" --group wick --state "$STATE_FOLDER"
@@ -40,4 +58,9 @@ start_service() {
 	procd_set_param stdout 1
 	procd_set_param stderr 1
 	procd_close_instance
+}
+
+# Called by procd once the helper has been stopped: its socket goes with it.
+service_stopped() {
+	rm -f "$SOCKET_FOLDER/helper.sock"
 }

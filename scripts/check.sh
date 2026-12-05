@@ -13,14 +13,22 @@
 #   4. the board binary     cargo build --release --locked -p wickd --target aarch64-unknown-linux-musl,
 #                           the base (its size against the budget below) and full (its size
 #                           said); no home folder named in either
-#   4b. the MIPS binary     the base for mipsel-unknown-linux-musl (tier 3: build-std on this
+#   4b. the MIPS binary     (WICK_REQUIRE_MIPS=1 fails when zig or rust-src is missing)
+#                           the base for mipsel-unknown-linux-musl (tier 3: build-std on this
 #                           compiler, linked by zig through scripts/zig-mipsel-cc.sh): static
 #                           MIPS32 little-endian, under the same budget. Runs when zig is
 #                           installed and says plainly when it is not
+#   4c. the packages        scripts/package.sh makes the OpenWrt .ipk and the DD-WRT bundle
+#                           from the MIPS binary of 4b and the aarch64 binary of 4, and
+#                           scripts/test-package.sh checks them off the device: contents,
+#                           modes, sh -n, shellcheck (when installed; WICK_REQUIRE_SHELLCHECK=1
+#                           fails when it is not), and a dry run of
+#                           install, upgrade and uninstall in a temporary folder. The MIPS
+#                           packages are NOT CHECKED when 4b was not
 #   5. supply chain         cargo deny check (advisories, licences, bans, sources)
 #                           cargo audit (RustSec advisories)
 #
-# Steps 1 to 4b must pass (4b only when zig is installed). Step 5 runs when cargo-deny or cargo-audit is
+# Steps 1 to 4c must pass (4b, and the MIPS part of 4c, only when zig is installed). Step 5 runs when cargo-deny or cargo-audit is
 # installed and says plainly when it is not (it never pretends to have
 # checked). Set WICK_REQUIRE_SUPPLY_CHAIN=1 (CI does) to fail when either
 # is missing. Exit code 0 means every gate that ran passed.
@@ -182,10 +190,19 @@ say "4b. the MIPS binary ($MIPS_TARGET)"
 # prebuilt standard library, so cargo builds it (-Zbuild-std; RUSTC_BOOTSTRAP
 # lets the pinned compiler take that flag, which is only for this step), and
 # zig links it: its musl, start-up files and unwinder, no cross toolchain.
+# WICK_REQUIRE_MIPS=1 (CI) makes a missing zig or rust-src a failure, not a NOT CHECKED.
 if ! command -v zig >/dev/null 2>&1; then
     echo "NOT CHECKED: zig not installed (docs/addons.md, \"MIPS\")."
+    if [ "${WICK_REQUIRE_MIPS:-0}" = "1" ]; then
+        echo "The MIPS build is required here (WICK_REQUIRE_MIPS=1) and could not run."
+        exit 1
+    fi
 elif ! rustup component list --installed 2>/dev/null | grep -q '^rust-src'; then
     echo "NOT CHECKED: the rust-src component is not installed (rustup component add rust-src)."
+    if [ "${WICK_REQUIRE_MIPS:-0}" = "1" ]; then
+        echo "The MIPS build is required here (WICK_REQUIRE_MIPS=1) and could not run."
+        exit 1
+    fi
 else
     RUSTC_BOOTSTRAP=1 cargo build -Zbuild-std=std,panic_unwind --release --locked -p wickd \
         --no-default-features --features base --target "$MIPS_TARGET" \
@@ -208,6 +225,22 @@ else
         exit 1
     fi
     check_homes "$mips_binary"
+    mips_built=1
+fi
+
+say "4c. the packages (OpenWrt .ipk, DD-WRT bundle)"
+# docs/install.md. The aarch64 packages are made from the base binary of step 4 (the
+# last one built there); the MIPS ones from 4b. The tests build their own made-up pair
+# too, so the dry runs of install, upgrade and uninstall never need a router.
+package_folder="$PWD/target/package"
+rm -rf "${package_folder:?}"
+sh scripts/package.sh --binary "target/$BOARD_TARGET/release/wickd" --arch aarch64_cortex-a53 --out "$package_folder/aarch64_cortex-a53"
+sh scripts/test-package.sh "$package_folder/aarch64_cortex-a53"
+if [ "${mips_built:-0}" = "1" ]; then
+    sh scripts/package.sh --binary "target/$MIPS_TARGET/release/wickd" --arch mipsel_24kc --out "$package_folder/mipsel_24kc"
+    sh scripts/test-package.sh "$package_folder/mipsel_24kc"
+else
+    echo "NOT CHECKED: the MIPS packages (step 4b did not build the MIPS binary)."
 fi
 
 say "5. supply chain"

@@ -8,7 +8,9 @@
 # It is not a daemon, so it does not use procd's instances: start() runs it
 # to the end before the next boot script starts, which is what the unit's
 # Type=oneshot with Before= and After= gives. A failure is logged and never
-# stops the boot: the first guard already guards the router.
+# stops the boot: the first guard already guards the router. The wait for the
+# helper's socket (10 seconds at most) is by design: this stage must be done
+# before the network starts. The run has umask 077, like wickd.
 #
 # Not yet tried on a router. The run is made as the user wick with BusyBox
 # su (-s picks a shell, because wick may have no login shell) [estimated]; the
@@ -26,7 +28,7 @@ start() {
 	# Without wickd.json there is no owner yet: nothing to put back.
 	[ -e "$SETTINGS/wickd.json" ] || return 0
 	if ! grep -q '^wick:' /etc/passwd; then
-		logger -t wick-apply-kept "the user wick does not exist: run 'wickd install' first"
+		logger -t wick-apply-kept "the user wick does not exist: install the wick-router package again (docs/install.md)"
 		return 1
 	fi
 	tries=0
@@ -39,7 +41,7 @@ start() {
 		return 1
 	fi
 	# timeout is BusyBox's: it stops a run that goes past LIMIT seconds.
-	if ! timeout "$LIMIT" su -s /bin/sh wick -c "exec $PROG apply-kept --stage before-network --settings $SETTINGS --helper $HELPER_SOCKET"; then
+	if ! timeout "$LIMIT" su -s /bin/sh wick -c "umask 077; exec $PROG apply-kept --stage before-network --settings $SETTINGS --helper $HELPER_SOCKET"; then
 		logger -t wick-apply-kept "apply-kept --stage before-network did not finish cleanly: see the journal"
 		return 1
 	fi
