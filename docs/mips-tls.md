@@ -71,6 +71,8 @@ fixed it. With that, ring built in 7 s and the whole program in 1 min 45 s.
 
 ## Owner questions
 
+The questions below are OQ-13 to OQ-15 in [owner-questions.md](owner-questions.md), the one list; their text is kept here for the reasoning.
+
 1. **Keep a pre-release provider on MIPS, or take C?** Pre-release RustCrypto glue (stays pure Rust,
    A12 holds, 365 KB larger, not production by its own label) against ring (stable, widely used,
    smaller, but C: A12 and `deny.toml` bend for one target, and the build needs zig for the C

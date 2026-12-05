@@ -109,6 +109,8 @@ These save under 2 MiB together: the cheap caps were the ones already taken in A
 
 ## Owner questions
 
+The questions below are numbered OQ-7 to OQ-12 in [owner-questions.md](owner-questions.md), the one list; their text is kept here for the reasoning.
+
 1. **Password check on a 64 MB router.** Argon2id at 7 MiB (A208) is 7 of the 22.7 MiB worst case on
    B. At 3 MiB with more passes it is 3 MiB, but below the OWASP minimum (7 MiB, five passes) for the passwords of a
    login that faces a LAN. Trade-off: memory on the smallest router against the cost of an

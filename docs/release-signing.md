@@ -81,6 +81,9 @@ owner's own checks. The package installer must never pass it.
 
 ## The owner's one step
 
+Who does it, where the keys are kept and the first signature by the real `minisign`
+are questions OQ-4 to OQ-6 in [owner-questions.md](owner-questions.md).
+
 The production key is the owner's. It is not made here and no private key is
 in this repository (the tests use a key made from a fixed sentence, which is a
 test key and nothing more).

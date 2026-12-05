@@ -88,12 +88,15 @@ temporary folder (`wickd-simulated`); delete it to start afresh.
 
 The board is an arm64 Linux machine with no Rust toolchain. One command makes a
 static, stripped binary for it, linked with `rust-lld` (see `.cargo/config.toml`). It
-was 7,841,400 bytes when last measured (2026-12-01, `dev/b1-docs`; the gate prints
-today's size), with every job, TLS and the root helper included, at `opt-level = "z"`; the
+is 7,749,736 bytes for the base router image and 8,995,384 with every add-on (measured
+2026-12-04 by the gate, which prints today's sizes; [docs/addons.md](docs/addons.md) has
+the split), with every job, TLS and the root helper included, at `opt-level = "z"`; the
 simulated machine and `--dev` are left out of this build. The binary has a **budget**: `scripts/check.sh`
 refuses one larger than 12,000,000 bytes (`BOARD_BINARY_MOST`; it says so above
 10,000,000, `BOARD_BINARY_AIM`; A153), so growing it is a decision someone writes
-down, not an accident. Build it as `scripts/check.sh` does (its step 4): the script adds
+down, not an accident. The same budget holds for the MIPS base (`mipsel-unknown-linux-musl`,
+for MT7621 and MT7628 routers, linked by zig): 11,164,892 bytes, above the aim and under
+the budget. It builds and links; it has not been run on a router or an emulator. Build it as `scripts/check.sh` does (its step 4): the script adds
 three `--remap-path-prefix` entries to the board target's rustflags, because a published
 binary must not name whoever built it, and the gate counts the strings that do (SEC-17).
 
@@ -478,10 +481,12 @@ scripts/check.sh
    marked ignored, run in release): no answer breaks and memory settles (K-40)
 4. `cargo build --release --locked -p wickd --target aarch64-unknown-linux-musl`, its
    size against the budget (12,000,000 bytes), no home folder named in it (built with
-   `--remap-path-prefix`), and no simulated-machine fixture inside it
+   `--remap-path-prefix`), and no simulated-machine fixture inside it; the full build
+   (every add-on) and the base router image both
+   4b. the MIPS base, linked by zig, under the same budget (runs when zig is installed)
 5. `cargo deny check` (`deny.toml`: advisories, licences, no C or OpenSSL crates,
-   crates.io only) and `cargo audit`, when they are installed; the script says plainly
-   "NOT CHECKED" when they are not (CI installs them and requires them)
+   crates.io only) and `cargo audit`; both pass today. The script says plainly
+   "NOT CHECKED" when one is not installed (CI installs them and requires them)
 
 **The pinned toolchain.** `rust-toolchain.toml` asks rustup for the `stable` channel with
 rustfmt and clippy, and the script's step 0 refuses any compiler but 1.100.0, so a newer
@@ -543,11 +548,12 @@ run `scripts/check.sh` (it counts the tests and measures the board binary), and 
 concept index's coverage line ([docs/engineering/concepts.md](docs/engineering/concepts.md))
 counts the jobs, ways and options from the code.
 
-Last measured on macOS (Apple Silicon), 2026-12-01, on the documents builder's branch
-(`dev/b1-docs`, from `dev/firmware` `044ec8c`):
+Last measured on macOS (Apple Silicon), 2026-12-04, on the hygiene branch
+(`dev/hygiene`, from `dev/firmware` `10fed92`):
 
-- `scripts/check.sh`, whole: exit 0. Tests: 1,794, all green (core 116, router
-  package 1,368, the concept and docs tests 11, wickd 299):
+- `scripts/check.sh`, whole: exit 0. Tests: 2,386 passed and 2 ignored, none failed
+  (`cargo test --workspace --locked --features wickd/full`: core 148, router package
+  1,652, wickd 584, doc tests 2; the gate also runs wickd's tests on the base build):
   parsers against the board's recordings, every job's checks, plans, exact undo and impact,
   handover plans, both firewall tables of the IPv6 door contract, RFC 7748's X25519
   vectors, every layout link against an anchor its page draws, the apply-keep-undo paths
@@ -557,8 +563,9 @@ Last measured on macOS (Apple Silicon), 2026-12-01, on the documents builder's b
   headers, fixtures free of private values, the lifecycle view against the code and
   `docs/lifecycle.md`, and the docs' counts and names against the code.
 - Formatting and `clippy -D warnings`: clean.
-- The board binary: static and stripped, 7,841,400 bytes at `opt-level = "z"`, within
-  its budget (under 12,000,000, with a note above 10,000,000: A153). It holds the manual
+- The board binary: static and stripped, base 7,749,736 bytes and full 8,995,384 at
+  `opt-level = "z"`, within its budget (under 12,000,000, with a note above 10,000,000:
+  A153); the MIPS base is 11,164,892 bytes (built, linked, never run). It holds the manual
   and the glossary, so a docs change moves it by a few bytes.
 - Earlier, at the batch-5 integration (28 jobs then; `docs/judging/batch5-integration.md`):
   every job page, the status page, the guide, the glossary, the lifecycle page, the "Not in
@@ -569,8 +576,13 @@ Last measured on macOS (Apple Silicon), 2026-12-01, on the documents builder's b
   the integration counts 80 % against DD-WRT (95 rows) and 80 % against OpenWrt (102 rows)
   of the 109-row checklist; the round-3 judge counted 77 % and 78 % on the same rows, and
   73 % and 72 % on the judge's own 145 rows.
-- **Not checked here:** `cargo deny` and `cargo audit` are not installed on the machine
-  that ran the gates, so no advisory check has run yet (CI requires both).
+- Supply chain: `cargo deny check` (advisories, bans, licences, sources) and `cargo audit`
+  ran in the gate and passed.
+- Signed releases: `wickd verify-release` and `scripts/sign-release.sh` exist and are tested
+  with a test key ([docs/release-signing.md](docs/release-signing.md)). No real key is
+  pinned yet, so every release is refused until the owner makes one (OQ-4).
+- Init scripts for OpenWrt (`init/openwrt/`) and DD-WRT (`init/dd-wrt/`) exist; tests only
+  parse them (`sh -n`) and match them to the systemd units. None has run on a router.
 
 Not done yet (see the Open table in [docs/architecture.md](docs/architecture.md)):
 
@@ -586,8 +598,10 @@ Not done yet (see the Open table in [docs/architecture.md](docs/architecture.md)
 - One-time requests outside the form for the rest: "run this diagnostics tool now" and a
   restart button (O20); a dead upstream taken out without the owner (O19); NAT66 against
   the ULA boundary (O23, the owner's call).
-- A second factor; token expiry; signed updates of wickd itself (designed, refused until
-  releases are signed); several admin users (designed).
+- A second factor; token expiry; signed updates of wickd itself (the check is built;
+  refused until the owner pins a key, OQ-4); several admin users (designed).
+- Open questions that only the owner can answer are in one list:
+  [docs/owner-questions.md](docs/owner-questions.md).
 - Parts of jobs, each said on its page: recovery actions for health checks, a modem
   uplink, DNS over HTTPS, 6in4 and 6rd, NPTv6, restored settings offered whole on each
   job's page (today the Backup page fills each job's form, and secrets are typed again).
