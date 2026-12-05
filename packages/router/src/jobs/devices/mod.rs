@@ -360,7 +360,8 @@ fn page(s: &Settings, seen: &Seen) -> Node<Action> {
 }
 
 fn row(d: &Device, s: &Settings) -> Vec<Node<Action>> {
-    let name = d.name.as_deref().map(safe_name).unwrap_or_else(|| "(no name given)".into());
+    // A name that is only invisible characters is no name (UI-2).
+    let name = d.name.as_deref().map(safe_name).filter(|n| !n.trim().is_empty()).unwrap_or_else(|| "(no name given)".into());
     let how = match (&d.wifi, &d.interface) {
         (Some(ap), _) => format!("Wi-Fi ({ap})"),
         (None, Some(interface)) => format!("cable or other ({interface})"),

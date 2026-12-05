@@ -12,6 +12,17 @@ document.addEventListener('DOMContentLoaded', function () {
   if (!main || !window.fetch) { return; }
   var every = Math.max(1, +main.dataset.every || 2) * 1000;
   var note = document.getElementById('live-note');
+  // The visible note is rewritten at every update, so it is not a live
+  // region: a screen reader would read it every few seconds. This quiet
+  // one is spoken only when the page's state changes (updating, could not
+  // update, log in again), never for the same state twice.
+  var announcer = document.getElementById('live-state');
+  var spoken = '';
+  var announce = function (state, words) {
+    if (!announcer || state === spoken) { return; }
+    spoken = state;
+    announcer.textContent = words;
+  };
   var rows = document.getElementById('live-rows');
   var timer = null, busy = false;
   var dash = '–';
@@ -54,7 +65,17 @@ document.addEventListener('DOMContentLoaded', function () {
   };
   // Cards open in place, one at a time: a card's button opens or closes
   // it, Esc closes the open one and puts the focus back on its button.
-  var faces = main.querySelectorAll('.tile-face');
+  // The server draws each face as plain text (a button with no script
+  // would do nothing); here it becomes the real button, its contents moved.
+  var faces = [].map.call(main.querySelectorAll('.tile-face[data-controls]'), function (plain) {
+    var face = document.createElement('button');
+    face.type = 'button';
+    face.className = 'tile-face';
+    face.setAttribute('aria-controls', plain.dataset.controls);
+    face.append.apply(face, [].slice.call(plain.childNodes));
+    plain.replaceWith(face);
+    return face;
+  });
   var fold = function (face, open) {
     var tile = face.closest('.tile');
     var more = document.getElementById(face.getAttribute('aria-controls'));
@@ -62,11 +83,11 @@ document.addEventListener('DOMContentLoaded', function () {
     if (more) { more.hidden = !open; }
     if (open) { tile.dataset.open = ''; } else { delete tile.dataset.open; }
   };
-  [].forEach.call(faces, function (face) {
+  faces.forEach(function (face) {
     fold(face, false);
     face.addEventListener('click', function () {
       var open = face.getAttribute('aria-expanded') !== 'true';
-      [].forEach.call(faces, function (other) { if (other !== face) { fold(other, false); } });
+      faces.forEach(function (other) { if (other !== face) { fold(other, false); } });
       fold(face, open);
     });
   });
@@ -100,6 +121,7 @@ document.addEventListener('DOMContentLoaded', function () {
       if (empty) { empty.hidden = live.devices.length > 0; }
     }
     say('Live: read at ' + live.at + ', again every ' + live.every + ' s.');
+    announce('on', 'The dashboard is updating.');
     main.dataset.on = '';
   };
   var tick = function () {
@@ -111,13 +133,14 @@ document.addEventListener('DOMContentLoaded', function () {
           stop();
           delete main.dataset.on;
           say('Not updating: log in again (reload the page).');
+          announce('login', 'The dashboard stopped updating: log in again.');
           return null;
         }
         if (!answer.ok) { throw new Error(String(answer.status)); }
         return answer.json();
       })
       .then(function (live) { if (live) { show(live); } })
-      .catch(function () { delete main.dataset.on; say('Could not update just now; trying again in ' + every / 1000 + ' s. The numbers below are the last ones read.'); })
+      .catch(function () { delete main.dataset.on; say('Could not update just now; trying again in ' + every / 1000 + ' s. The numbers below are the last ones read.'); announce('failed', 'The dashboard could not update; showing the last numbers read.'); })
       .then(function () { busy = false; });
   };
   var start = function () { if (!timer) { timer = setInterval(tick, every); } };

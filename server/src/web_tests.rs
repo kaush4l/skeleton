@@ -1339,3 +1339,29 @@ fn a_client_that_waits_for_100_continue_sends_its_body_and_is_answered() {
     stop(running);
     let _ = std::fs::remove_dir_all(folder);
 }
+
+/// UI-5: the answers a person's browser meets for a request that is too big
+/// (413) or cannot be read (400) carry the same content security policy and
+/// hardening headers as every page: the ones made before a page by the
+/// gate. (A request that is not HTTP at all gets a bare, empty 400 from the
+/// HTTP library's own parser before the app sees it; with no body there is
+/// nothing for a policy to protect, and it cannot be changed without
+/// replacing that parser.)
+#[test]
+fn the_413_and_the_400_are_hardened_like_every_answer() {
+    let (wick, folder) = test_wick("web-hardened-errors");
+    let running = start(&wick, limits(), 64);
+    let asks = [
+        ("413 by its length", format!("POST /login HTTP/1.1\r\nHost: {HOST}\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 999999999\r\n\r\n")),
+        ("400 for two Authorization headers", format!("GET /api/jobs HTTP/1.1\r\nHost: {HOST}\r\nAuthorization: Bearer a\r\nAuthorization: Bearer b\r\n\r\n")),
+    ];
+    for (what, request) in asks {
+        let (status, head, _) = exchange(running.address, &request);
+        assert!(status == 413 || status == 400, "{what}: {status}");
+        for header in ["content-security-policy", "x-content-type-options", "x-frame-options", "permissions-policy"] {
+            assert!(head.contains(&format!("{header}:")), "{what} ({status}) has no {header}: {head}");
+        }
+    }
+    stop(running);
+    let _ = std::fs::remove_dir_all(folder);
+}

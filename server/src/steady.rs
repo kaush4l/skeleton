@@ -169,7 +169,7 @@ impl Kind {
         match path {
             "/mcp" => Kind::Mcp,
             "/login" | "/logout" => Kind::Login,
-            "/style.css" | "/dash.css" | "/keep.js" => Kind::Files,
+            "/style.css" | "/dash.css" | "/keep.js" | "/live.js" => Kind::Files,
             _ if path.starts_with("/skins/") => Kind::Files,
             _ if path.starts_with("/api/") => Kind::Api,
             _ => Kind::Pages,
@@ -1094,6 +1094,9 @@ pub fn files_version() -> String {
     crate::html::stylesheet().hash(&mut hasher);
     crate::html::dash_stylesheet().hash(&mut hasher);
     crate::html::KEEP_SCRIPT.hash(&mut hasher);
+    // The Dashboard's script, read here by file, not through `live`, which
+    // sits above this layer (ARCH-13).
+    include_str!("live.js").hash(&mut hasher);
     // Only a build with the skins add-on serves them; without it their
     // stylesheets are not in the binary at all.
     if cfg!(feature = "skins") {
@@ -1493,6 +1496,7 @@ pub mod tests {
         assert_eq!(Kind::of("/api/wickd"), Kind::Api);
         assert_eq!(Kind::of("/mcp"), Kind::Mcp);
         assert_eq!(Kind::of("/style.css"), Kind::Files);
+        assert_eq!(Kind::of("/live.js"), Kind::Files, "cached and gzipped like the other scripts");
         assert_eq!(Kind::of("/login"), Kind::Login);
         assert_eq!(KINDS.iter().map(|k| k.index()).collect::<Vec<_>>(), vec![0, 1, 2, 3, 4]);
     }

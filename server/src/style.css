@@ -24,7 +24,11 @@
 :root {
   /* The air behind everything: three soft glows and rings of signal from
      the top left corner, where the router's mark sits. */
-  --air-color: var(--background);
+  /* Pure black in the dark theme (the owner's ask for the Dashboard, kept
+     on Control and every other page, UI-5); the theme's paper otherwise.
+     The soft glows lie on top of it. The html element paints it too, so
+     overscroll and a page still loading are black, not a grey flash. */
+  --air-color: light-dark(var(--background), #000000);
   --air:
     radial-gradient(62vmax 52vmax at 0% 0%, rgb(var(--glow-1-rgb) / var(--glow)), transparent 70%),
     radial-gradient(52vmax 46vmax at 100% 6%, rgb(var(--glow-2-rgb) / var(--glow)), transparent 70%),
