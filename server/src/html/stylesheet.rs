@@ -14,7 +14,7 @@ use wick_core::ThemeName;
 pub fn stylesheet() -> String {
     let light = ThemeName::Light.tokens();
     let dark = ThemeName::Dark.tokens();
-    format!(
+    let css = format!(
         ":root{{{}{}color-scheme:light}}\n\
 @media (prefers-color-scheme: dark){{:root:not([data-theme=light]){{{}color-scheme:dark}}}}\n\
 :root[data-theme=dark]{{{}color-scheme:dark}}\n{}\n{}",
@@ -24,7 +24,19 @@ pub fn stylesheet() -> String {
         dark.css(),
         scoped(&minify(BASE), SKINNED),
         scoped(&minify(STYLE), UNSKINNED)
-    )
+    );
+    #[cfg(feature = "learn")]
+    let css = css + &learn_style();
+    css
+}
+
+/// The book's diagram colours (`learn.css`), for pages a skin draws and
+/// for wick's own; only with the Learn add-on, so the base image
+/// carries none of it.
+#[cfg(feature = "learn")]
+fn learn_style() -> String {
+    let learn = minify(include_str!("../learn.css"));
+    format!("\n{}\n{}", scoped(&learn, SKINNED), scoped(&learn, UNSKINNED))
 }
 
 /// The Dashboard's own look (`/dash.css`, on `/live` only), scoped and

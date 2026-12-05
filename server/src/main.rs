@@ -60,6 +60,7 @@ mod api;
 mod assets;
 mod auto_check;
 mod backups;
+mod book;
 mod boot;
 mod cli;
 mod concepts;

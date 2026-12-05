@@ -288,7 +288,7 @@ fn each_role_sees_only_its_views() {
         for path in ["/live", "/dev", "/state", "/", "/control", "/c/blocklist", "/api/jobs"] {
             assert_eq!(status(path, household.clone()).await.0, StatusCode::FORBIDDEN, "household: {path}");
         }
-        for path in ["/learn", "/guide/glossary", "/concepts"] {
+        for path in ["/learn", "/learn/glossary", "/concepts"] {
             assert_eq!(status(path, household.clone()).await.0, StatusCode::OK, "household: {path}");
         }
         let developer = format!("{SESSION_COOKIE}={developer}");
@@ -810,15 +810,18 @@ fn the_guide_links_the_course_and_moving_from_dd_wrt_with_no_link_to_an_unserved
         for path in ["/guide/course", "/guide/moving-from-dd-wrt"] {
             assert!(guide.contains(&format!("href=\"{path}\"")), "the Guide links {path}");
         }
-        for path in ["/guide/course", "/guide/moving-from-dd-wrt"] {
+        // The course is served lesson by lesson under /learn/course; its old
+        // address sends there.
+        assert_eq!(call_service(&app, page("/guide/course")).await.status(), StatusCode::PERMANENT_REDIRECT);
+        for path in ["/learn/course", "/learn/course/01-what-is-a-network", "/guide/moving-from-dd-wrt"] {
             let answer = call_service(&app, page(path)).await;
             assert_eq!(answer.status(), StatusCode::OK, "{path}");
             let html = String::from_utf8_lossy(&read_body(answer).await).into_owned();
             let hrefs: Vec<&str> = html.split("href=\"").skip(1).filter_map(|r| r.split('"').next()).collect();
             assert!(hrefs.iter().all(|h| !h.contains(".md")), "{path}: {hrefs:?}");
         }
-        let course = String::from_utf8_lossy(&read_body(call_service(&app, page("/guide/course")).await).await).into_owned();
-        assert!(course.contains("docs/learn/01-what-is-a-network.md") && course.contains("href=\"/guide/glossary\""), "{course}");
+        let course = String::from_utf8_lossy(&read_body(call_service(&app, page("/learn/course")).await).await).into_owned();
+        assert!(course.contains("href=\"/learn/course/01-what-is-a-network\"") && course.contains("href=\"/learn/glossary\""), "{course}");
     });
     let _ = std::fs::remove_dir_all(folder);
 }
