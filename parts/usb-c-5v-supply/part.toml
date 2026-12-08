@@ -1,0 +1,19 @@
+id = "usb-c-5v-supply"
+name = "USB-C supply without PD"
+kind = "pd-source"
+why = "pins are added as builds need them"
+
+[[sources]]
+id = "usb-type-c"
+what = "USB Type-C specification (usb.org): a source without PD offers 5 V only"
+
+[[pins]]
+name = "usb_c"
+kind = "usb-c"
+socket = "usb-c"
+power = "source"
+[pins.pd_offers]
+offers = [{ volts = 5.0, amps = 3.0 }]
+fidelity = "derived"
+source = "usb-type-c"
+note = "a USB-C source without PD offers 5 V only; 3 A is the most it can advertise without PD — the real supply's current is unknown"

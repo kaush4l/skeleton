@@ -1,0 +1,9 @@
+id = "usb-c-cable-3a"
+name = "USB-C cable, 3 A"
+kind = "link"
+why = "a plain USB-C to USB-C cable; its 3 A rating is checked in step 2"
+ends = [{ plug = "usb-c" }, { plug = "usb-c" }]
+
+[[sources]]
+id = "usb-type-c"
+what = "USB Type-C specification (usb.org): a source without PD offers 5 V only"

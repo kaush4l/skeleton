@@ -1,0 +1,9 @@
+id = "jumper-wire"
+name = "Jumper wire"
+kind = "link"
+why = "a bare female-to-female jumper between two pins"
+ends = [{ plug = "bare" }, { plug = "bare" }]
+
+[[sources]]
+id = "generic"
+what = "female-to-female jumper wire"

@@ -1,0 +1,16 @@
+id = "espresso-touch-15"
+name = "Espresso 15 Touch display"
+kind = "device"
+why = "pins are added as builds need them"
+
+[[sources]]
+id = "espresso-guide"
+url = "https://us.espres.so/blog/posts/the-essential-guide-cables-power-and-your-espresso-display"
+read = "2026-12-01"
+
+[[pins]]
+name = "usb_c"
+kind = "usb-c"
+socket = "usb-c"
+power = "sink"
+data = "display-sink"

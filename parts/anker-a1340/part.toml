@@ -1,0 +1,49 @@
+id = "anker-a1340"
+name = "Anker Prime Power Bank 27,650mAh 250W (A1340)"
+kind = "pd-source"
+why = "one of two identical packs (owner 12-07); pins are added as builds need them"
+
+[[sources]]
+id = "anker-com"
+url = "https://www.anker.com/products/a1340-250w-power-bank"
+read = "2026-12-07"
+[[sources]]
+id = "anker-jp"
+url = "https://www.ankerjapan.com/products/a1340"
+read = "2026-12-07"
+
+[[pins]]
+name = "usb_c1"
+kind = "usb-c"
+socket = "usb-c"
+power = "source"
+data = "none"
+[pins.pd_offers]
+offers = [{ volts = 5.0, amps = 3.0 }, { volts = 9.0, amps = 3.0 }, { volts = 12.0, amps = 3.0 },
+          { volts = 15.0, amps = 3.0 }, { volts = 20.0, amps = 5.0 }, { volts = 28.0, amps = 5.0 }]
+fidelity = "verified"
+source = "anker-com"
+[[pins.pd_offers.others]]
+offers = [{ volts = 5.0, amps = 3.0 }, { volts = 9.0, amps = 3.0 }, { volts = 12.0, amps = 1.5 },
+          { volts = 15.0, amps = 3.0 }, { volts = 20.0, amps = 5.0 }, { volts = 28.0, amps = 5.0 }]
+fidelity = "verified"
+source = "anker-jp"
+note = "Anker Japan lists 12 V at 1.5 A"
+
+[[pins]]
+name = "usb_c2"
+kind = "usb-c"
+socket = "usb-c"
+power = "source"
+data = "none"
+[pins.pd_offers]
+offers = [{ volts = 5.0, amps = 3.0 }, { volts = 9.0, amps = 3.0 }, { volts = 12.0, amps = 3.0 },
+          { volts = 15.0, amps = 3.0 }, { volts = 20.0, amps = 5.0 }, { volts = 28.0, amps = 5.0 }]
+fidelity = "verified"
+source = "anker-com"
+[[pins.pd_offers.others]]
+offers = [{ volts = 5.0, amps = 3.0 }, { volts = 9.0, amps = 3.0 }, { volts = 12.0, amps = 1.5 },
+          { volts = 15.0, amps = 3.0 }, { volts = 20.0, amps = 5.0 }, { volts = 28.0, amps = 5.0 }]
+fidelity = "verified"
+source = "anker-jp"
+note = "Anker Japan lists 12 V at 1.5 A"

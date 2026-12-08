@@ -1,0 +1,15 @@
+[package]
+name = "bench-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "wick-bench"
+path = "src/main.rs"
+
+[dependencies]
+# The core: parts, builds, checks and their results.
+bench-core.workspace = true
+# Writes the JSON report the CLI prints.
+serde_json.workspace = true

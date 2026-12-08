@@ -1,0 +1,39 @@
+id = "mc400-motor"
+name = "MC400 kit motor with Hall encoder"
+kind = "motor-dc-brushed"
+why = "pins are added as builds need them"
+
+[[sources]]
+id = "mc400-listing"
+url = "https://www.amazon.com/dp/B09KL37P43"
+read = "2026-12-01"
+
+[[pins]]
+name = "plus"
+kind = "motor-terminal"
+
+[[pins]]
+name = "minus"
+kind = "motor-terminal"
+
+[[pins]]
+name = "hall_vcc"
+kind = "power-in"
+[pins.accepts]
+min_volts = 3.5
+max_volts = 5.0
+fidelity = "estimated"
+source = "mc400-listing"
+note = "listing text 'Encoder Voltage: 3.5-5V' read 12-01; page unreachable 12-08; confirm on the order page"
+
+[[pins]]
+name = "hall_gnd"
+kind = "ground"
+
+[[pins]]
+name = "a"
+kind = "logic-out"
+
+[[pins]]
+name = "b"
+kind = "logic-out"

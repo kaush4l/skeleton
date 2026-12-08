@@ -1,0 +1,37 @@
+id = "yahboom-md520z30-12v"
+name = "Yahboom MD520Z30 12 V motor with encoder"
+kind = "motor-dc-brushed"
+why = "pins are added as builds need them"
+
+[[sources]]
+id = "yahboom-13991"
+url = "https://www.yahboom.net/study/Quad-MD-Module/13991"
+
+[[pins]]
+name = "plus"
+kind = "motor-terminal"
+
+[[pins]]
+name = "minus"
+kind = "motor-terminal"
+
+[[pins]]
+name = "hall_vcc"
+kind = "power-in"
+[pins.accepts]
+min_volts = 3.3
+max_volts = 5.0
+fidelity = "verified"
+source = "yahboom-13991"
+
+[[pins]]
+name = "hall_gnd"
+kind = "ground"
+
+[[pins]]
+name = "a"
+kind = "logic-out"
+
+[[pins]]
+name = "b"
+kind = "logic-out"

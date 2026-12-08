@@ -1,0 +1,11 @@
+[package]
+name = "bench-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+# Reads part and build files written in TOML.
+toml.workspace = true
+# Derives the readers that turn TOML tables into typed values.
+serde.workspace = true

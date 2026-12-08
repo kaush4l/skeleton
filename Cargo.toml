@@ -1,0 +1,25 @@
+# The workspace: one folder holding the bench's crates (Java: a Maven parent POM).
+# The core knows what a part and a build are and what a check means; the CLI reads files and prints.
+[workspace]
+resolver = "3"
+members = ["crates/bench-core", "crates/bench-cli"]
+
+# What every crate shares, set once here. A crate takes nothing by default:
+# each field it shares says so, `<field>.workspace = true`.
+[workspace.package]
+version = "0.1.0"
+# The newest edition stable Rust has; it only switches on changes that would break old code.
+edition = "2024"
+# The compiler this is built and tested with; an older one is refused with a clear message.
+rust-version = "1.100"
+
+# Versions are pinned once here; each crate asks for them by name.
+[workspace.dependencies]
+# Reads the part and build files, which are TOML. preserve_order: keys keep the order the file lists them in.
+toml = { version = "1.2.3", features = ["preserve_order"] }
+# Turns the TOML tables into typed Rust values, and back.
+serde = { version = "1.0.229", features = ["derive"] }
+# Writes the CLI's machine-readable JSON report. preserve_order: fields keep the order they were written in.
+serde_json = { version = "1.0.156", features = ["preserve_order"] }
+# Our own core crate.
+bench-core = { path = "crates/bench-core" }

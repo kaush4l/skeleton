@@ -1,0 +1,31 @@
+name = "encoder-level-md520"
+what = "D3: encoder level, driver 3.3 V to the Yahboom MD520 motor"
+library = "../../parts"
+
+[[place]]
+name = "driver"
+part = "yahboom-4ch-driver"
+
+[[place]]
+name = "m1"
+part = "yahboom-md520z30-12v"
+
+[[connect]]
+a = "driver.m1_enc_vcc"
+b = "m1.hall_vcc"
+link = "jumper-wire"
+
+[[connect]]
+a = "driver.m1_enc_gnd"
+b = "m1.hall_gnd"
+link = "jumper-wire"
+
+[[connect]]
+a = "m1.a"
+b = "driver.m1_enc_a"
+link = "jumper-wire"
+
+[[connect]]
+a = "m1.b"
+b = "driver.m1_enc_b"
+link = "jumper-wire"

@@ -1,0 +1,33 @@
+id = "ventuno-q"
+name = "Arduino VENTUNO Q"
+kind = "board-linux"
+why = "pins are added as builds need them"
+
+[[sources]]
+id = "arduino-manual"
+url = "https://raw.githubusercontent.com/arduino/docs-content/main/content/hardware/ventuno/boards/ventuno-q/tutorials/first-steps/user-manual/user-manual.md"
+[[sources]]
+id = "arduino-docs"
+url = "https://docs.arduino.cc/hardware/ventuno-q"
+
+[[pins]]
+name = "usb_c"
+kind = "usb-c"
+socket = "usb-c"
+power = "sink"
+data = "host"
+[pins.accepts]
+min_volts = 9.0
+max_volts = 20.0
+fidelity = "verified"
+source = "arduino-manual"
+note = "5 V alone causes a fault"
+[pins.max_amps]
+amps = 3.0
+fidelity = "verified"
+source = "arduino-manual"
+[pins.needs]
+watts = 25.0
+fidelity = "verified"
+source = "arduino-manual"
+note = "about 25 W at full power"

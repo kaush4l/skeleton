@@ -1,0 +1,104 @@
+id = "yahboom-4ch-driver"
+name = "Yahboom 4-channel motor driver"
+kind = "device-by-protocol"
+why = "pins are added as builds need them"
+
+[[sources]]
+id = "yahboom-13988"
+url = "https://www.yahboom.net/study/Quad-MD-Module/13988"
+[[sources]]
+id = "wick-notes"
+what = "Wick question map, 2026-12-01: encoder header gives 3.3 V"
+
+[[pins]]
+name = "vin"
+kind = "power-in"
+[pins.accepts]
+min_volts = 5.0
+max_volts = 12.0
+fidelity = "verified"
+source = "yahboom-13988"
+
+[[pins]]
+name = "m1_enc_vcc"
+kind = "power-out"
+[pins.gives]
+volts = 3.3
+fidelity = "estimated"
+source = "wick-notes"
+note = "not stated on Yahboom's pages (checked 12-08); measure when the board arrives Dec 17"
+
+[[pins]]
+name = "m1_enc_gnd"
+kind = "ground"
+
+[[pins]]
+name = "m1_enc_a"
+kind = "logic-in"
+
+[[pins]]
+name = "m1_enc_b"
+kind = "logic-in"
+
+[[pins]]
+name = "m2_enc_vcc"
+kind = "power-out"
+[pins.gives]
+volts = 3.3
+fidelity = "estimated"
+source = "wick-notes"
+note = "not stated on Yahboom's pages (checked 12-08); measure when the board arrives Dec 17"
+
+[[pins]]
+name = "m2_enc_gnd"
+kind = "ground"
+
+[[pins]]
+name = "m2_enc_a"
+kind = "logic-in"
+
+[[pins]]
+name = "m2_enc_b"
+kind = "logic-in"
+
+[[pins]]
+name = "m3_enc_vcc"
+kind = "power-out"
+[pins.gives]
+volts = 3.3
+fidelity = "estimated"
+source = "wick-notes"
+note = "not stated on Yahboom's pages (checked 12-08); measure when the board arrives Dec 17"
+
+[[pins]]
+name = "m3_enc_gnd"
+kind = "ground"
+
+[[pins]]
+name = "m3_enc_a"
+kind = "logic-in"
+
+[[pins]]
+name = "m3_enc_b"
+kind = "logic-in"
+
+[[pins]]
+name = "m4_enc_vcc"
+kind = "power-out"
+[pins.gives]
+volts = 3.3
+fidelity = "estimated"
+source = "wick-notes"
+note = "not stated on Yahboom's pages (checked 12-08); measure when the board arrives Dec 17"
+
+[[pins]]
+name = "m4_enc_gnd"
+kind = "ground"
+
+[[pins]]
+name = "m4_enc_a"
+kind = "logic-in"
+
+[[pins]]
+name = "m4_enc_b"
+kind = "logic-in"

@@ -1,0 +1,16 @@
+name = "boot-5v"
+what = "D1: VENTUNO Q fed 5 V only over USB-C"
+library = "../../parts"
+
+[[place]]
+name = "supply"
+part = "usb-c-5v-supply"
+
+[[place]]
+name = "ventuno"
+part = "ventuno-q"
+
+[[connect]]
+a = "supply.usb_c"
+b = "ventuno.usb_c"
+link = "usb-c-cable-3a"

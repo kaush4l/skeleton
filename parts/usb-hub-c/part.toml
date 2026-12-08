@@ -1,0 +1,14 @@
+id = "usb-hub-c"
+name = "USB-C hub"
+kind = "device"
+why = "pins are added as builds need them"
+
+[[sources]]
+id = "owner-bench"
+what = "the owner's bench hub; model not recorded"
+
+[[pins]]
+name = "upstream"
+kind = "usb-c"
+socket = "usb-c"
+data = "device"

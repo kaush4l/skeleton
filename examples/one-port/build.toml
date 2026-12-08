@@ -1,0 +1,34 @@
+name = "one-port"
+what = "D2: one USB-C port shared by the power bank, the screen and the hub"
+library = "../../parts"
+
+[[place]]
+name = "anker"
+part = "anker-a1340"
+
+[[place]]
+name = "ventuno"
+part = "ventuno-q"
+
+[[place]]
+name = "screen"
+part = "espresso-touch-15"
+
+[[place]]
+name = "hub"
+part = "usb-hub-c"
+
+[[connect]]
+a = "anker.usb_c1"
+b = "ventuno.usb_c"
+link = "usb-c-cable-3a"
+
+[[connect]]
+a = "screen.usb_c"
+b = "ventuno.usb_c"
+link = "usb-c-cable-3a"
+
+[[connect]]
+a = "hub.upstream"
+b = "ventuno.usb_c"
+link = "usb-c-cable-3a"
