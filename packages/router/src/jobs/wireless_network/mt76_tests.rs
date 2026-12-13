@@ -79,11 +79,11 @@ fn shown(proposal: &Proposal) -> Vec<String> {
 #[test]
 fn the_two_radios_read_apart_the_2_4_ghz_one_has_no_he_the_5_ghz_one_has_he_and_160() {
     let radios = iw::parse_radios(&mt76("iw-phy.txt"));
-    let phy0 = radios.iter().find(|r| r.phy == "phy0").expect("phy0");
-    let phy1 = radios.iter().find(|r| r.phy == "phy1").expect("phy1");
+    let phy0 = radios.iter().find(|r| r.phy == "phy0").unwrap_or_else(|| panic!("phy0"));
+    let phy1 = radios.iter().find(|r| r.phy == "phy1").unwrap_or_else(|| panic!("phy1"));
     assert!(phy0.abilities(false).is_some_and(|a| a.he_access_point.is_none() && a.vht.is_none() && a.ht.is_some()), "2.4 GHz: HT only");
     assert!(phy0.abilities(true).is_none(), "phy0 has no 5 GHz band");
-    let five = phy1.abilities(true).expect("phy1 lists 5 GHz");
+    let five = phy1.abilities(true).unwrap_or_else(|| panic!("phy1 lists 5 GHz"));
     assert!(five.he_access_point.is_some_and(|he| he.su_beamformer && he.su_beamformee), "5 GHz: HE as an access point");
     assert!(phy1.abilities(false).is_none());
     assert_eq!(five.widths_mhz(), [20, 40, 80, 160], "iw phy says 160 (VHT supported channel width set)");
@@ -97,24 +97,24 @@ fn the_two_radios_read_apart_the_2_4_ghz_one_has_no_he_the_5_ghz_one_has_he_and_
 
 #[test]
 fn mt76_lists_radar_by_channel_with_its_wait_and_the_widths_it_can_listen_at() {
-    let phy1 = iw::parse_radios(&mt76("iw-phy.txt")).into_iter().find(|r| r.phy == "phy1").expect("phy1");
+    let phy1 = iw::parse_radios(&mt76("iw-phy.txt")).into_iter().find(|r| r.phy == "phy1").unwrap_or_else(|| panic!("phy1"));
     assert_eq!(phy1.radar_widths_mhz, [20, 40, 80, 160]);
-    let rule = |n: u32| phy1.channel(n, true).copied().expect("listed");
+    let rule = |n: u32| phy1.channel(n, true).copied().unwrap_or_else(|| panic!("listed"));
     assert!(!rule(36).radar && rule(36).radar_wait_ms.is_none());
     assert!(rule(52).radar && rule(100).radar && rule(144).radar && !rule(149).radar);
     assert_eq!(rule(100).radar_wait_ms, Some(60_000), "DFS CAC time: 60000 ms under the channel");
     assert_eq!(rule(149).most_power_mbm, Some(3000));
-    let phy0 = iw::parse_radios(&mt76("iw-phy.txt")).into_iter().find(|r| r.phy == "phy0").expect("phy0");
+    let phy0 = iw::parse_radios(&mt76("iw-phy.txt")).into_iter().find(|r| r.phy == "phy0").unwrap_or_else(|| panic!("phy0"));
     assert!(phy0.radar_widths_mhz.is_empty(), "2.4 GHz has no radar");
     assert!(phy0.channel(12, false).is_some_and(|c| c.disabled), "US: channels 12 and 13 are disabled");
 }
 
 #[test]
 fn before_the_country_is_set_every_5_ghz_channel_is_no_initiating_radiation() {
-    let world = iw::parse_radios(&mt76("iw-phy-world.txt")).into_iter().find(|r| r.phy == "phy1").expect("phy1");
+    let world = iw::parse_radios(&mt76("iw-phy-world.txt")).into_iter().find(|r| r.phy == "phy1").unwrap_or_else(|| panic!("phy1"));
     assert!(world.channel(36, true).is_some_and(|c| c.no_ir), "world rules: nothing may start a network");
     assert!(world.channel(149, true).is_some_and(|c| c.no_ir));
-    let us = iw::parse_radios(&mt76("iw-phy.txt")).into_iter().find(|r| r.phy == "phy1").expect("phy1");
+    let us = iw::parse_radios(&mt76("iw-phy.txt")).into_iter().find(|r| r.phy == "phy1").unwrap_or_else(|| panic!("phy1"));
     assert!(us.channel(36, true).is_some_and(|c| !c.no_ir));
     let reg = |text: String| iw::parse_regulatory(&text).into_iter().map(|r| (r.country, r.radar_rules)).collect::<Vec<_>>();
     assert_eq!(reg(mt76("iw-reg-world.txt")), [("00".to_string(), None)]);
@@ -394,9 +394,9 @@ fn the_country_is_set_on_the_radio_before_hostapd_reads_its_channel_rules() {
     let moved = propose(&concept, &[("country", "de")]);
     assert!(moved.is_ready(), "{:?}", says(&moved));
     let order = shown(&moved);
-    let reg = order.iter().position(|c| c == "iw reg set DE").expect("country step");
-    let write = order.iter().position(|c| c.starts_with("write /etc/hostapd/phy1-ap0.conf")).expect("file");
-    let restart = order.iter().position(|c| c == "systemctl restart hostapd@phy1-ap0.service").expect("restart");
+    let reg = order.iter().position(|c| c == "iw reg set DE").unwrap_or_else(|| panic!("country step"));
+    let write = order.iter().position(|c| c.starts_with("write /etc/hostapd/phy1-ap0.conf")).unwrap_or_else(|| panic!("file"));
+    let restart = order.iter().position(|c| c == "systemctl restart hostapd@phy1-ap0.service").unwrap_or_else(|| panic!("restart"));
     assert!(reg < write && write < restart, "{order:?}");
 }
 
