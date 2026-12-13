@@ -1,0 +1,130 @@
+# The default theme: every token this app supports, and its value in each
+# variation. The build reads this file (crates/core/build.rs): a token
+# exists because it is listed here, and a mistake here stops the build.
+# Other themes set only what they change; the rest comes from here.
+#
+# A token's value here, in [light], fixes its kind, and every theme writes
+# it the same way:
+# - a colour: "#RRGGBB", or "#RRGGBBAA" when not fully opaque;
+# - a size: a number, 0 or more (px, unless its line in [about] says
+#   another measure);
+# - a picture: the name of a file in the theme's own folder, without its
+#   extension, or "none". This theme names none: it is every theme's
+#   fallback, and a picture is only looked up in the shown theme's folder.
+
+name = "Default"
+
+# What each token is for. Every token is listed here, and in every variation.
+[about]
+color-background-body = "Window behind everything"
+color-background-surface = "Cards, panels and inputs"
+color-background-muted = "Quiet fills: table headers, idle chips"
+color-text-primary = "Body text"
+color-text-secondary = "Hints and labels"
+color-text-disabled = "Disabled text"
+color-text-accent = "Links and active navigation text"
+color-accent = "Primary buttons and the focus ring"
+color-accent-hover = "Primary buttons under the pointer"
+color-accent-muted = "Selection and active fills"
+color-on-accent = "Text and icons on the accent"
+color-border = "Hairlines between parts"
+color-border-control = "Edges of inputs and controls"
+color-overlay-hover = "Wash over anything under the pointer"
+color-success = "Done, passed, saved"
+color-warning = "Needs attention"
+color-error = "Failed or not allowed"
+color-shadow = "Shadows under raised panes"
+color-glass = "Glass tint; its alpha is how clear the glass is"
+color-glass-edge = "The rim of glass, where light catches it"
+color-card = "A card on the work canvas: a lighter tint over its glass, with no blur of its own"
+color-highlight = "The bright line along a glass surface's top edge, where light catches it"
+space-margin = "Space around the work canvas, between it and the window's edge (px)"
+space-inset-sm = "Padding inside a small surface (px)"
+space-inset-md = "Padding inside a medium surface (px)"
+space-inset-lg = "Padding inside a large surface (px)"
+space-gap-sm = "Space between children of a small surface (px)"
+space-gap-md = "Space between children of a medium surface (px)"
+space-gap-lg = "Space between children of a large surface (px)"
+radius-sm = "Corners of a small surface (px)"
+radius-md = "Corners of a medium surface (px)"
+radius-lg = "Corners of a large surface (px)"
+font-size-body = "Size of all text the app writes, unless an element sizes it (px)"
+font-size-code = "Size of code and other fixed-width text (px)"
+glass-blur = "How soft glass is: the blur, in hundredths of the picture's width"
+picture-background = "The picture behind everything: a picture's name, or none"
+
+[light]
+color-background-body = "#F1F4F7"
+color-background-surface = "#FFFFFF"
+color-background-muted = "#E8ECF0"
+color-text-primary = "#1D1D1F"
+color-text-secondary = "#6E6E73"
+color-text-disabled = "#A4B0BC"
+color-text-accent = "#0066CC"
+color-accent = "#0A84FF"
+color-accent-hover = "#0077ED"
+color-accent-muted = "#0A84FF26"
+color-on-accent = "#FFFFFF"
+color-border = "#0000001A"
+color-border-control = "#7D8894"
+color-overlay-hover = "#0000000A"
+color-success = "#1E9E4A"
+color-warning = "#C77700"
+color-error = "#E3193B"
+color-shadow = "#0A1E3C14"
+color-glass = "#FFFFFF8C"
+color-glass-edge = "#FFFFFFB3"
+color-card = "#FFFFFF66"
+color-highlight = "#FFFFFFF2"
+space-margin = 12
+space-inset-sm = 8
+space-inset-md = 12
+space-inset-lg = 16
+space-gap-sm = 4
+space-gap-md = 8
+space-gap-lg = 12
+radius-sm = 6
+radius-md = 12
+radius-lg = 18
+font-size-body = 16
+font-size-code = 13
+glass-blur = 2.5
+picture-background = "none"
+
+[dark]
+color-background-body = "#000000"
+color-background-surface = "#161618"
+color-background-muted = "#1F1F22"
+color-text-primary = "#F5F5F7"
+color-text-secondary = "#AEAEB2"
+color-text-disabled = "#6F747C"
+color-text-accent = "#409CFF"
+color-accent = "#0A84FF"
+color-accent-hover = "#339CFF"
+color-accent-muted = "#0A84FF33"
+color-on-accent = "#FFFFFF"
+color-border = "#FFFFFF1A"
+color-border-control = "#6C727A"
+color-overlay-hover = "#FFFFFF12"
+color-success = "#30D158"
+color-warning = "#FF9F0A"
+color-error = "#F5394F"
+color-shadow = "#000000CC"
+color-glass = "#1C1C1E8C"
+color-glass-edge = "#FFFFFF1F"
+color-card = "#FFFFFF12"
+color-highlight = "#FFFFFF33"
+space-margin = 12
+space-inset-sm = 8
+space-inset-md = 12
+space-inset-lg = 16
+space-gap-sm = 4
+space-gap-md = 8
+space-gap-lg = 12
+radius-sm = 6
+radius-md = 12
+radius-lg = 18
+font-size-body = 16
+font-size-code = 13
+glass-blur = 2.5
+picture-background = "none"

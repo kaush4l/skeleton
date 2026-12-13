@@ -1,0 +1,177 @@
+Every element, in every look and every size. The build refuses to leave one
+out, and `skeleton --check` draws what shows here: so nothing sits in a tab that
+is not the first.
+
+## content
+- label: Gallery
+  - secondary: every element, in every look and size
+- label: Simple
+- card: button
+  - row
+    - button: Primary
+    - button.quiet: Quiet
+    - button.danger: Danger
+    - button.small: Small
+- card: tag
+  - row
+    - tag: Primary
+    - tag.quiet: Quiet
+    - tag.success: Success
+    - tag.warning: Warning
+    - tag.danger: Danger
+    - tag.small: Small
+- card: alert
+  - alert: The theme is kept.
+    - title: Saved
+  - alert.success: Every check passed.
+  - alert.warning: One picture is missing.
+  - alert.error: The theme was not read.
+- card: avatar, badge, spinner, kbd, clipboard
+  - row
+    - avatar.small: Ada Lovelace
+    - avatar: Alan Turing
+    - avatar.large: Grace Hopper
+    - badge: 3
+      - avatar: Ada Lovelace
+    - spinner.small
+    - spinner
+    - spinner.large
+    - kbd: cmd-k
+    - clipboard: Copied from skeleton
+- card: progress, separator, shimmer, skeleton
+  - progress: 60
+  - separator
+  - shimmer: Reading the state...
+  - skeleton
+- card: label, link
+  - label: A theme
+    - secondary: and its quieter words
+  - link: The component library
+    - address: https://github.com/longbridge/gpui-component
+- label: Holding
+- row
+  - card: Glass
+    - label: A card
+  - card.filled: Filled
+    - label: A card
+  - card.outlined: Outlined
+    - label: A card
+  - card.plain: Plain
+    - label: A card
+- card: accordion
+  - accordion
+    - section: What is a theme?
+      - label: A name, and the colors it sets.
+    - section: What is a variation?
+      - label: Light or dark.
+- card: collapsible
+  - collapsible: More about it
+    - open: yes
+    - label: It was hidden.
+- card: breadcrumb
+  - breadcrumb
+    - crumb: State
+    - crumb: Themes
+    - crumb: Terminal
+- card: description-list
+  - description-list
+    - entry: Theme
+      - label: Cat
+    - entry: Variation
+      - tag: dark
+- card: form
+  - form
+    - field: Name
+      - input: Your name
+    - field: Variation
+      - select
+        - option: Light
+        - option: Dark
+- card: empty
+  - empty: No projects yet
+    - about: A project you add shows here.
+    - button: Add one
+- label: Remembering
+- card: tab
+  - tab
+    - tab: Page
+      - label: What the first tab shows.
+    - tab: Themes
+      - label: What the second tab shows.
+- card: checkbox, switch
+  - row
+    - checkbox: Ticked
+      - on: yes
+    - checkbox: Not ticked
+    - switch: Dark
+      - on: yes
+    - switch: Quiet
+- card: radio
+  - radio
+    - option: Small
+    - option: Medium
+    - option: Large
+- card: input, select
+  - input: Type here
+  - select
+    - option: Default
+    - option: Cat
+    - option: Terminal
+- card: slider, rating, pagination
+  - slider: 40
+  - rating: 3
+  - pagination: 9
+- card: stepper
+  - stepper
+    - step: Make
+    - step: Set
+    - step: Share
+- card: color-picker
+  - color-picker: Accent
+- label: Popping up
+- card: notification
+  - row
+    - notification: Info
+      - message: The theme is kept.
+      - title: Saved
+    - notification.success: Success
+      - message: Every check passed.
+    - notification.warning: Warning
+      - message: One picture is missing.
+    - notification.error: Error
+      - message: The theme was not read.
+- card: popover, menu, dialog, sheet
+  - row
+    - popover: Popover
+      - label: It opens by its button.
+      - checkbox: It remembers
+    - menu: Menu
+      - item: Light
+        - call: set-preferences
+          - variation: light
+      - item: Dark
+        - call: set-preferences
+          - variation: dark
+      - item: Does nothing
+    - dialog: Dialog
+      - title: A dialog
+      - label: It stays until it is closed.
+      - input: Type here
+    - sheet: Sheet
+      - title: A sheet
+      - label: It comes from the side.
+      - switch: It remembers
+- card: tooltip, hover-card
+  - row
+    - tooltip: What the button does
+      - button: Rest here
+    - hover-card: Or on these words
+      - label: More about them.
+- card: command
+  - command: Find a command
+    - item: Light
+      - call: set-preferences
+        - variation: light
+    - item: Dark
+      - call: set-preferences
+        - variation: dark

@@ -1,0 +1,103 @@
+A reference sheet: how each element looks in the theme picked in the
+header. Grouped by what the elements do, two cards to a row, each card
+named by the elements it shows.
+
+## content
+- label: Showcase
+  - secondary: how each element looks in this theme
+- label: Actions
+- row
+  - card: button
+    - row
+      - button: Primary
+      - button.quiet: Quiet
+      - button.danger: Danger
+      - button.small: Small
+  - card: tag
+    - row
+      - tag: Primary
+      - tag.quiet: Quiet
+      - tag.success: Success
+      - tag.warning: Warning
+      - tag.danger: Danger
+- label: Inputs
+- row
+  - card: form
+    - form
+      - field: Name
+        - input: Your name
+      - field: Plan
+        - select
+          - option: Free
+          - option: Team
+          - option: Business
+    - row
+      - checkbox: Send me news
+      - button: Save
+  - card: choices
+    - switch: Living room
+      - on: yes
+    - switch: Kitchen
+    - radio
+      - option: Daily
+      - option: Weekly
+      - option: Never
+    - slider: 40
+    - rating: 4
+- label: Feedback
+- row
+  - card: alert
+    - alert: The theme is kept.
+      - title: Saved
+    - alert.success: Every check passed.
+    - alert.warning: One picture is missing.
+    - alert.error: The theme was not read.
+  - card: progress
+    - label: Storage
+      - secondary: 60 of 100 GB
+    - progress: 60
+    - label: Memory
+      - secondary: 25 of 32 GB
+    - progress: 78
+    - label: Upload
+      - secondary: a moment left
+    - progress: 92
+- label: Data
+- row
+  - card: tab
+    - tab
+      - tab: Week
+        - description-list
+          - entry: Visits
+            - label: 1 204
+          - entry: Orders
+            - label: 87
+          - entry: Returns
+            - tag.warning: 4
+      - tab: Month
+        - description-list
+          - entry: Visits
+            - label: 5 318
+          - entry: Orders
+            - label: 402
+  - card: avatar
+    - row
+      - avatar: Ada Lovelace
+      - label: Ada Lovelace
+        - secondary: Engineer
+    - row
+      - avatar: Alan Turing
+      - label: Alan Turing
+        - secondary: Researcher
+    - row
+      - badge: 2
+        - avatar: Grace Hopper
+      - label: Grace Hopper
+        - secondary: Admiral
+- label: Steps
+- card: stepper
+  - stepper
+    - step: Sign up
+    - step: Pay
+    - step: Ship
+  - pagination: 5

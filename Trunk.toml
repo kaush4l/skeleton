@@ -1,0 +1,11 @@
+# Trunk builds the browser app: `trunk build --release` writes dist/, static
+# files any plain file server can send (index.html, a .js loader, the .wasm).
+
+[build]
+# The page, in the app's crate, next to its Cargo.toml.
+target = "crates/app/index.html"
+dist = "dist"
+
+[serve]
+# A port of its own, so it runs beside other local servers.
+port = 8095

@@ -1,0 +1,57 @@
+# The app: opens the window. `cargo run` builds and starts this crate's binary, `skeleton`.
+[package]
+name = "skeleton"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+# Each line takes the version pinned in the root Cargo.toml.
+gpui.workspace = true
+gpui_platform.workspace = true
+gpui-component.workspace = true
+gpui-kit-assets.workspace = true
+skeleton-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+schemars.workspace = true
+inventory.workspace = true
+base64.workspace = true
+rusqlite.workspace = true
+image.workspace = true
+
+# Lists the fonts installed on the machine. A browser has no such list (and
+# this crate's C part does not build for wasm), so it is left out there.
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+font-kit.workspace = true
+
+# The browser's: its storage (OPFS) holds state.db; these reach it.
+[target.'cfg(target_family = "wasm")'.dependencies]
+wasm-bindgen.workspace = true
+wasm-bindgen-futures.workspace = true
+sqlite-wasm-rs.workspace = true
+# Only the browser APIs the app calls, each a feature.
+web-sys = { workspace = true, features = [
+    "Window",
+    "Navigator",
+    "StorageManager",
+    "FileSystemDirectoryHandle",
+    "FileSystemGetFileOptions",
+    "FileSystemFileHandle",
+    "File",
+    "Blob",
+    "FileSystemWritableFileStream",
+    "WritableStream",
+    "DomException",
+    "MediaQueryList",
+    "MediaQueryListEvent",
+    "console",
+] }
+
+[target.'cfg(target_family = "wasm")'.dev-dependencies]
+wasm-bindgen-test.workspace = true
+
+# The build script (build.rs) reads the component library's own module list,
+# asking cargo where its source is (cargo metadata answers in JSON).
+[build-dependencies]
+serde_json.workspace = true

@@ -1,0 +1,31 @@
+# Settings cargo reads for every command run in this folder.
+
+# Short names for the browser checks, so each is one command.
+[alias]
+# Compile the app for the browser (wasm32-unknown-unknown): it builds, but
+# nothing runs, so it shows only that the code is fit for the browser.
+check-web = "check -p skeleton --target wasm32-unknown-unknown"
+# Compile core to WebAssembly and run its tests there (WASI, so they can print).
+test-wasm = "test -p skeleton-core --target wasm32-wasip1"
+# Run the app's browser tests in a real browser: headless Chrome.
+test-browser = "test -p skeleton --target wasm32-unknown-unknown"
+
+# A test compiled to WebAssembly is no program the OS can start, so cargo
+# hands it to a runner: wasmtime for WASI.
+[target.wasm32-wasip1]
+runner = "wasmtime"
+
+# For the browser: wasm-bindgen-test-runner serves the test on a local page
+# and drives a browser to it.
+[target.wasm32-unknown-unknown]
+runner = "wasm-bindgen-test-runner"
+
+[env]
+# The runner takes the first browser driver it finds, and Safari's is also
+# on this Mac: this names Chrome's (ChromeDriver, matched to Chrome's version).
+CHROMEDRIVER = "chromedriver"
+# SQLite is C, compiled to WebAssembly and packed into a library archive for
+# the browser build. macOS's own `ar` drops every member that is not a Mac
+# object, leaving an empty archive (the link then misses every sqlite3_
+# function), so the archive is packed by LLVM's, which must be on PATH.
+AR_wasm32_unknown_unknown = "llvm-ar"

@@ -1,0 +1,86 @@
+# The workspace: one folder holding the app's crates (Java: a Maven parent POM).
+# The app draws; the core knows things and has no GPUI in it.
+[workspace]
+resolver = "3"
+members = ["crates/app", "crates/core"]
+
+# What every crate shares, set once here. Unlike a child POM, a crate takes
+# nothing by default: each field it shares says so, `<field>.workspace = true`.
+[workspace.package]
+version = "0.1.0"
+# The newest edition stable Rust has (2015, 2018, 2021, 2024; the next is due
+# in 2027). An edition only switches on changes that would break old code;
+# new features reach every edition with each compiler release.
+edition = "2024"
+# The compiler this is built and tested with: an older one is refused with a
+# clear message instead of trying an untested build. (Our dependencies alone
+# need 1.92.)
+rust-version = "1.100"
+
+# Versions are pinned once here; each crate asks for them by name.
+[workspace.dependencies]
+# GPUI draws the window and everything in it, on the GPU, from our own code.
+gpui = { package = "gpui-pre", version = "=0.3.12", default-features = false, features = ["font-kit"] }
+# The per-OS half of GPUI (macOS, Linux, Windows). runtime_shaders: Metal
+# shaders compile at startup, so no Xcode Metal toolchain is needed.
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.12", default-features = false, features = ["font-kit", "runtime_shaders"] }
+# Ready-made components (button, input, ...). 0.10.0 is the release built on
+# exactly gpui-pre 0.3.12, so both share one GPUI.
+gpui-component = "=0.10.0"
+# Its icons. Already in Cargo.lock under it, at this version.
+gpui-kit-assets = "=0.10.0"
+# Reads theme files. preserve_order: tokens keep the order the file lists them in.
+toml = { version = "1.2.3", features = ["preserve_order"] }
+# Tools: a tool's arguments are a struct read from JSON (serde, serde_json),
+# described by a JSON Schema made from that struct and its `///` docs
+# (schemars): the shape the MCP standard gives a tool. GPUI already uses all
+# three, at these versions.
+# The same JSON value is also the tree every kept document becomes, whatever
+# keeps it (a file, a database). preserve_order: a tree keeps the order its
+# file lists things in, so a document written back reads in the same order.
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = { version = "1.0.156", features = ["preserve_order"] }
+schemars = "1.2.3"
+# Each tool adds itself to one list while the app is built, so no list of
+# tools is kept by hand (GPUI's actions register the same way, with it).
+inventory = "0.3.25"
+# Pictures travel inside a theme's JSON as base64 text. Already in Cargo.lock
+# through GPUI's own dependencies, at this version.
+base64 = "0.22.1"
+# Keeps state in a SQLite database, when the app is told to. bundled:
+# SQLite's own C source is compiled in, so no system library is needed.
+# serialize: the whole database as bytes and back, so a place that keeps
+# bytes, not files (the browser's storage), can keep a database.
+rusqlite = { version = "=0.43.0", features = ["bundled", "serialize"] }
+# Asks the OS which fonts are installed: the font library GPUI itself uses
+# (Zed's build of font-kit), so both see the same fonts.
+font-kit = { package = "zed-font-kit", version = "=0.14.1-zed" }
+# Reads a picture's size and decodes it, and blurs a copy of it, for frosted
+# glass. GPUI already uses it, at this version; the app asks only for the
+# two formats it ships.
+image = { version = "=0.25.10", default-features = false, features = ["jpeg", "png"] }
+# Our own core crate.
+skeleton-core = { path = "crates/core" }
+
+# The browser build only. Each is pinned to the version GPUI's browser
+# build already uses, so the app adds no second copy.
+# Rust calling the browser's JavaScript, and JavaScript calling Rust
+# (Java: the bindings JNI generates, both ways).
+wasm-bindgen = "=0.2.130"
+# A browser Promise as a Rust future, so `.await` waits for the browser.
+wasm-bindgen-futures = "=0.4.80"
+# The browser's own APIs, each turned on by a feature (OPFS: files kept by
+# the browser for one site).
+web-sys = "=0.3.107"
+# SQLite for the browser, already under rusqlite. Named here only for its
+# wasm-bindgen feature: SQLite asks its host for five things (the time, a
+# sleep, random bytes, ...), and this feature answers them from the browser.
+sqlite-wasm-rs = { version = "=0.6.3", default-features = false, features = ["wasm-bindgen"] }
+# Tests that run inside a real browser (wasm-bindgen-test-runner starts it).
+wasm-bindgen-test = "=0.3.80"
+
+# Libraries are built optimised even in debug builds: unoptimised, GPUI took
+# 23 ms a frame while scrolling, and 120 Hz allows 8.3 ms. Our own crates
+# stay quick to compile and easy to debug.
+[profile.dev.package."*"]
+opt-level = 3

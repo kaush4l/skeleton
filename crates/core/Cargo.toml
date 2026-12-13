@@ -1,0 +1,18 @@
+# The core: what the app knows (today, the tokens and themes), with no GPUI
+# and no file access in it. Named skeleton-core because `core` is Rust's own.
+[package]
+name = "skeleton-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+toml.workspace = true
+# A kept document is a tree (a JSON value); serde maps a tree onto a struct.
+serde.workspace = true
+serde_json.workspace = true
+
+# The build script (build.rs) reads the default theme with the same reader.
+[build-dependencies]
+toml.workspace = true
+serde_json.workspace = true
