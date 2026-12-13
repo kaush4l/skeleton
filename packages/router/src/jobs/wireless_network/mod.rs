@@ -24,8 +24,8 @@
 //! Expert terms: an 802.11 access point ("AP mode"); security is WPA2
 //! (pre-shared key, CCMP) or WPA3 (SAE, the "dragonfly" handshake, RFC 7664)
 //! or both at once ("transition mode"); WPA3 requires protected management
-//! frames (802.11w). A 5 GHz channel can be 20, 40 or 80 MHz wide inside a
-//! fixed block; channels 52-64 and 100-144 are shared with radar (DFS) and
+//! frames (802.11w). A 5 GHz channel can be 20, 40, 80 or 160 MHz wide inside a
+//! fixed block (160 only where the radio lists it); channels 52-64 and 100-144 are shared with radar (DFS) and
 //! the radio must listen for at least a minute before it may send there,
 //! which only some radios can do as an access point. Both ways read the
 //! radio's own rules (`iw phy`), and a channel the radio may not start a
@@ -56,6 +56,8 @@ mod best_channel;
 pub mod channel_map;
 pub mod channel_plan;
 pub mod hostapd;
+#[cfg(test)]
+mod mt76_tests;
 pub mod nm_hotspot;
 pub mod pictures;
 
@@ -120,8 +122,10 @@ pub const RADAR_CHANNELS: std::ops::RangeInclusive<u32> = 52..=144;
 /// The longest network name, in bytes (`net.rs`).
 pub use crate::net::SSID_MOST_BYTES;
 
-/// The channel widths this job offers, in MHz.
-pub const WIDTHS_MHZ: [u32; 3] = [20, 40, 80];
+/// The channel widths this job offers, in MHz. 160 is taken only where the
+/// radio's own list says it can (`iw phy`, VHT's supported channel width
+/// set; AX6S-3), on a fixed channel of one of the two 160 MHz blocks.
+pub const WIDTHS_MHZ: [u32; 4] = [20, 40, 80, 160];
 
 /// The one 5 GHz channel with no neighbour to pair with in the US list.
 pub const LONE_CHANNEL: u32 = 165;
@@ -510,6 +514,11 @@ pub struct Seen {
     pub radio: Option<RadioRules>,
     /// Other networks this radio sends now (the guest network).
     pub also_on_air: Vec<OnAir>,
+    /// Other radios of the machine that send a network now (an access
+    /// point on a second radio, like the 2.4 GHz one beside the 5 GHz one
+    /// on a dual-radio router), each with its own rules (`iw phy`). One per
+    /// radio. Empty on a board with one radio (AX6S-2).
+    pub others: Vec<OtherRadio>,
     /// How loud the radio sends now, in mBm (hundredths of a dBm), if read.
     pub power_mbm: Option<i32>,
     /// The networks the radio heard in its last survey; `None` when they
@@ -530,6 +539,19 @@ pub struct Seen {
     /// The channel ranking made from this look, once, when first asked
     /// ([`channel_plan::rank_seen`], RUN-14).
     pub ranked: channel_plan::RankedOnce,
+}
+
+/// A second radio that is an access point now: its first interface, and the
+/// rules and abilities only it has (a radio has one set per band it lists:
+/// a 2.4 GHz radio may have no HE, the 5 GHz one has it).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct OtherRadio {
+    /// Its access point's interface (`phy0-ap0`).
+    pub interface: String,
+    /// Its rules and abilities (`iw phy`).
+    pub rules: RadioRules,
+    /// The interface's own hardware address (`iw dev`).
+    pub address: Option<[u8; 6]>,
 }
 
 /// What a radio in access-point mode is sending.
@@ -567,6 +589,7 @@ impl Job for WirelessNetwork {
         if problems.is_empty() && settings.on {
             match settings.channel_auto {
                 true => problems.extend(check_auto(seen)),
+                false if keeps_what_runs(settings, seen) => {}
                 false => problems.extend(check_radio(settings, seen.radio.as_ref(), seen.regulatory.as_ref())),
             }
             problems.extend(check_radio_more(settings, seen.radio.as_ref()));
@@ -593,6 +616,16 @@ impl Job for WirelessNetwork {
     fn metrics(&self, settings: &Settings, seen: &Seen) -> Vec<Metric> {
         metrics(settings, seen)
     }
+}
+
+/// The radio follows another country's rules than the one chosen, and the
+/// network already sends on the channel asked for: its channel list is the
+/// other country's, so it says nothing against a channel that works. A plan
+/// that only applies the country (AX6S-5) is not refused for the rules it
+/// is about to leave; asking for another channel is (the way says why).
+fn keeps_what_runs(s: &Settings, seen: &Seen) -> bool {
+    let other_rules = seen.regulatory.as_ref().is_some_and(|r| !r.self_managed && r.country != s.country.as_str());
+    other_rules && seen.on_air.as_ref().is_some_and(|a| a.channel == Some(s.channel))
 }
 
 /// The radio found for these settings, read with `iw dev` (which interface
@@ -756,10 +789,11 @@ fn fields(s: &Settings) -> Vec<Field> {
         Field::new(
             "width",
             "Channel width",
-            "20/40/80 MHz (HT40, VHT80/HE80)",
-            "Wider is faster, but uses more of the air and needs a 5 GHz channel inside one block.",
+            "20/40/80/160 MHz (HT40, VHT80/VHT160, HE80/HE160)",
+            "Wider is faster, but uses more of the air and needs a 5 GHz channel inside one block. 160 MHz only where the radio lists it, on a channel you pick yourself.",
             FieldKind::Choice {
                 options: vec![
+                    Choice::new("160", "160 MHz (fastest, 5 GHz, only on radios that list it)"),
                     Choice::new("80", "80 MHz (fastest, 5 GHz)"),
                     Choice::new("40", "40 MHz"),
                     Choice::new("20", "20 MHz (most compatible)"),
@@ -1199,6 +1233,12 @@ fn check(s: &Settings) -> Vec<Problem> {
         problems.push(Problem::general("The radio's name in wireless-network.json must be an interface name like wlp3s0."));
     }
     problems.extend(check_channel(s.band, s.channel, s.width));
+    if s.channel_auto && s.width == 160 {
+        problems.push(Problem::about(
+            "width",
+            "160 MHz needs a channel you pick yourself: both 160 MHz blocks hold radar channels, which the radio's own choice leaves out.",
+        ));
+    }
     problems.extend(check_guest(s));
     problems.extend(check_roaming(s));
     problems.extend(check_enterprise(s));
@@ -1453,10 +1493,18 @@ fn check_radio_more(s: &Settings, radio: Option<&RadioRules>) -> Vec<Problem> {
         if s.width >= 40 && !widths.contains(&40) {
             problems
                 .push(Problem::about("width", format!("This radio ({}) cannot use 40 MHz on this band (iw phy); use 20 MHz.", radio.phy)));
-        } else if s.width == 80 && !widths.contains(&80) {
+        } else if s.width >= 80 && !widths.contains(&80) {
             problems.push(Problem::about(
                 "width",
-                format!("This radio ({}) has no 802.11ac (VHT) on 5 GHz, so it cannot use 80 MHz (iw phy).", radio.phy),
+                format!("This radio ({}) has no 802.11ac (VHT) on 5 GHz, so it cannot use {} MHz (iw phy).", radio.phy, s.width),
+            ));
+        } else if s.width == 160 && !widths.contains(&160) {
+            problems.push(Problem::about(
+                "width",
+                format!(
+                    "This radio ({}) does not list 160 MHz on this band (iw phy, VHT supported channel width set); use 80 MHz or less.",
+                    radio.phy
+                ),
             ));
         }
     }
@@ -1511,15 +1559,15 @@ fn in_band(band: Band, channel: u32) -> bool {
 fn check_channel(band: Band, channel: u32, width: u32) -> Vec<Problem> {
     let problem = |says: String| vec![Problem::about("channel", says)];
     if !WIDTHS_MHZ.contains(&width) {
-        return vec![Problem::about("width", "The channel width must be 20, 40 or 80 MHz.")];
+        return vec![Problem::about("width", "The channel width must be 20, 40, 80 or 160 MHz.")];
     }
     match band {
         Band::TwoPointFour => {
             if !CHANNELS_2_4.contains(&channel) {
                 return problem(format!("Channel {channel} is not a 2.4 GHz channel here; use 1 to 11."));
             }
-            if width == 80 {
-                return vec![Problem::about("width", "80 MHz only exists on 5 GHz; use 20 or 40 MHz on 2.4 GHz.")];
+            if width >= 80 {
+                return vec![Problem::about("width", format!("{width} MHz only exists on 5 GHz; use 20 or 40 MHz on 2.4 GHz."))];
             }
         }
         Band::Five => {
@@ -1528,6 +1576,11 @@ fn check_channel(band: Band, channel: u32, width: u32) -> Vec<Problem> {
             }
             if channel == LONE_CHANNEL && width > 20 {
                 return problem(format!("Channel {LONE_CHANNEL} has no neighbour to pair with; it can only be 20 MHz wide."));
+            }
+            if width == 160 && (channel_plan::Block { band, channel, width }).parts().is_none() {
+                return problem(format!(
+                    "Channel {channel} is in no 160 MHz block: the two blocks are 36 to 64 (centre 50) and 100 to 128 (centre 114)."
+                ));
             }
         }
     }

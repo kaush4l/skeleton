@@ -242,6 +242,7 @@ pub const NOT_A_TABLE: &[(&str, &str)] = &[
     ("nmcli --version", "a program's version: one fact about the program"),
     ("hostapd -v", "a program's version: one fact about the program"),
     ("hostapd_cli -v", "a program's version: one fact about the program"),
+    ("grep -a -o -E bss_transition", "which features the installed hostapd was built with: one fact about a program"),
     ("od ", "random bytes for a new key: never kept, never shown"),
     ("modinfo ", "whether a kernel module is built: one fact about the kernel"),
     ("ping ", "a test sent through the network now, not something the machine keeps"),

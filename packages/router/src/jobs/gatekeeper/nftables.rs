@@ -77,7 +77,7 @@ use super::{
 use crate::firewall::{
     self, nft_list, nft_names, Label, NEVER_FROM_THE_INTERNET_V6, NOT_INTERNET_V4, PINHOLE_MARK, ROAD_MARK_MASK, UNIQUE_LOCAL_V6,
 };
-use crate::net::{Cidr, IfName};
+use crate::net::{is_interface_name, Cidr, IfName};
 use crate::programs::fetch_pin::{self, Near, Refused};
 use crate::programs::nft::{self, NewChain, OwnTable, TableState};
 use crate::programs::{date, ip, nmcli, resolvectl, ss, stat};
@@ -209,6 +209,38 @@ table inet wick_gatekeeper {
 }
 ";
 
+/// The home bridge of a board whose own bridge is not wick's `br-wick`,
+/// by its device tree name (`compatible`, the key of `board/profiles.rs`):
+/// OpenWrt's netifd makes the LAN bridge `br-lan` on every board it runs
+/// on, and the Xiaomi Redmi AX6S is one (AX6S-8). The first guard names
+/// the home bridge, so on such a board a guard that says `br-wick` would
+/// let in nothing, cut off ssh and the pages at every boot, and leave the
+/// router reachable by serial only.
+pub const OPENWRT_BRIDGE: &str = "br-lan";
+
+/// wick's own home bridge, the one [`FIRST_GUARD`] and [`FALLBACK_GUARD`]
+/// name (`programs/nmcli.rs`); a test keeps the texts and this name equal.
+pub const WICKS_BRIDGE: &str = crate::networks::MAIN.bridge;
+pub const BOARD_BRIDGES: &[(&str, &str)] = &[("xiaomi,redmi-router-ax6s", OPENWRT_BRIDGE)];
+
+/// The home bridge the first guard names on the board with one of these
+/// device tree names: its entry in [`BOARD_BRIDGES`], else wick's own.
+pub fn home_bridge_of(compatible: &[String]) -> &'static str {
+    BOARD_BRIDGES.iter().find(|(name, _)| compatible.iter().any(|c| c == name)).map_or(WICKS_BRIDGE, |(_, bridge)| bridge)
+}
+
+/// The first guard written for this home bridge (the text of
+/// [`FIRST_GUARD`] with the bridge's name in its place); `None` for a name
+/// that is not an interface name, which could not be written into a rule.
+pub fn first_guard(bridge: &str) -> Option<String> {
+    is_interface_name(bridge).then(|| FIRST_GUARD.replace(WICKS_BRIDGE, bridge))
+}
+
+/// The fallback guard for this home bridge ([`first_guard`]).
+pub fn fallback_guard(bridge: &str) -> Option<String> {
+    is_interface_name(bridge).then(|| FALLBACK_GUARD.replace(WICKS_BRIDGE, bridge))
+}
+
 /// `nft -f /usr/lib/wick/first-guard.nft`: put the first guard back (at
 /// boot when the kept rules cannot be used, and as the undo of the step
 /// that replaces or removes it).
@@ -218,7 +250,8 @@ pub fn load_first_guard() -> Command {
 
 /// Is the running gatekeeper table one the install loads at boot (the
 /// first guard or its fallback), not the gatekeeper's own rules? Its rules
-/// say so, comment for comment (every rule of each has one).
+/// say so, comment for comment (every rule of each has one). The comments
+/// never name the bridge, so a guard written for `br-lan` is known too.
 pub fn is_first_guard(ruleset: &nft::Ruleset) -> bool {
     runs_exactly(ruleset, FIRST_GUARD) || is_fallback_guard(ruleset)
 }
@@ -2020,6 +2053,45 @@ mod tests {
             assert!(quoted >= 2, "the input and forward chains let the main bridge in");
             assert_eq!(guard.matches("\"br-").count(), quoted, "no other bridge is named");
             assert!(guard.contains(&format!("the home bridge {main} and Tailscale")));
+        }
+    }
+
+    /// AX6S-8: the guard names the board's home bridge, not always `br-wick`.
+    #[test]
+    fn the_first_guard_names_the_boards_home_bridge() {
+        assert_eq!(WICKS_BRIDGE, "br-wick");
+        assert!(
+            FIRST_GUARD.contains("\"br-wick\"") && FALLBACK_GUARD.contains("\"br-wick\""),
+            "the texts are written for wick's own bridge"
+        );
+        let ax6s = ["xiaomi,redmi-router-ax6s".to_string()];
+        assert_eq!(home_bridge_of(&ax6s), "br-lan", "OpenWrt's netifd names the LAN bridge br-lan");
+        assert_eq!(home_bridge_of(&["raspberrypi,4-model-b".to_string()]), "br-wick");
+        assert_eq!(home_bridge_of(&[]), "br-wick", "a board not listed keeps wick's own");
+        assert_eq!(first_guard("br-wick").as_deref(), Some(FIRST_GUARD));
+        assert_eq!(fallback_guard("br-wick").as_deref(), Some(FALLBACK_GUARD));
+        let lan = first_guard("br-lan").unwrap_or_default();
+        assert!(lan.contains("iifname { \"br-lan\", \"tailscale0\" } accept") && lan.contains("iifname \"br-lan\" accept"));
+        assert!(!lan.contains("br-wick"), "nothing of wick's bridge is left on a board without it");
+        let fallback = fallback_guard("br-lan").unwrap_or_default();
+        assert!(fallback.contains("iifname \"br-lan\" accept") && !fallback.contains("br-wick"));
+        assert_eq!(nft::comments_in(&lan), nft::comments_in(FIRST_GUARD), "the same rules, one name changed");
+        assert!(first_guard("br lan\" accept").is_none() && fallback_guard("").is_none(), "only an interface name goes into a rule");
+        // The files the OpenWrt package ships beside the systemd ones.
+        assert_eq!(include_str!("../../../../../server/systemd/first-guard-br-lan.nft"), lan);
+        assert_eq!(include_str!("../../../../../server/systemd/first-guard-fallback-br-lan.nft"), fallback);
+    }
+
+    #[test]
+    fn a_running_first_guard_is_known_by_whichever_bridge_it_was_written_for() {
+        for text in [first_guard("br-lan").unwrap_or_default(), fallback_guard("br-lan").unwrap_or_default()] {
+            let board = running(Board::recorded(), &text);
+            let ruleset = match board.look(&WAY, &nft::ruleset()) {
+                Answer::Text(text) => text,
+                _ => String::new(),
+            };
+            let parsed = nft::parse_ruleset(&ruleset).unwrap_or_default();
+            assert!(is_first_guard(&parsed), "the comments are the same for every bridge");
         }
     }
 

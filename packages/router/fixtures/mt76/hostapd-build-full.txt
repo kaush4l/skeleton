@@ -1,0 +1,5 @@
+# synthesized: the same for wpad-mbedtls (the full build): every key; not run on a board
+bss_transition
+mobility_domain
+auth_server_addr
+sae_pwe
