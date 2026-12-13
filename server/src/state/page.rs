@@ -453,4 +453,44 @@ pub(crate) mod tests {
         }
         assert_eq!(asked.load(Ordering::SeqCst), 0, "the stages' tables ask the machine nothing");
     }
+    /// BB-23: what a table counts is what it draws. For every table whose
+    /// count is known and within `state_rows_shown`, the owner is given as
+    /// many rows as it counts, and is not told it was cut.
+    #[test]
+    fn every_table_draws_what_it_counts() {
+        let (wick, _, folder) = counted_wick("state-counts-drawn");
+        let _ = wick.guard.start_session([127, 0, 0, 1].into());
+        let most = rows_shown(&wick);
+        let ids: Vec<&str> = counts(&wick).iter().map(|c| c.table.id).collect();
+        let mut wrong = Vec::new();
+        for id in ids {
+            let Some(found) = one(&wick, id, most) else { panic!("{id} is read") };
+            let given = wick_core::state::given(&found.counted, Some(&found.rows), Viewer::Api, most);
+            let drawn = given.cells.as_ref().map_or(0, Vec::len);
+            if given.rows.is_some_and(|n| n <= most && n != drawn) || (given.cut && given.rows.is_some_and(|n| n <= most)) {
+                wrong.push(format!("{id}: counts {:?}, draws {drawn}, cut {}", given.rows, given.cut));
+            }
+        }
+        let _ = std::fs::remove_dir_all(folder);
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+    /// BB-24: wickd's settings say "kept secret" only on the rows that keep
+    /// a hash, "not set" for a hash no file holds, and a cap that bounds
+    /// this table, not the tokens.
+    #[test]
+    fn server_settings_say_secret_only_where_a_hash_is_kept() {
+        let (wick, _, folder) = counted_wick("state-server-settings");
+        let found = one(&wick, "server-settings", 200);
+        let _ = std::fs::remove_dir_all(folder);
+        let Some(found) = found else { panic!("server-settings is read") };
+        let given = wick_core::state::given(&found.counted, Some(&found.rows), Viewer::Api, 200);
+        let cells = given.cells.unwrap_or_default();
+        let row = |key: &str| cells.iter().find(|r| r.contains(&("key", key.to_string()))).cloned().unwrap_or_default();
+        let hash = |key: &str| row(key).into_iter().find(|(k, _)| *k == "hash").map(|(_, v)| v);
+        assert_ne!(hash("keep_window_seconds").as_deref(), Some(wick_core::state::KEPT_SECRET), "a number keeps no hash");
+        assert_eq!(hash("admin_password_hash").as_deref(), Some(wick_core::state::KEPT_SECRET), "the password's hash is kept");
+        assert!(row("mcp_tokens").contains(&("from", "wickd.json".to_string())), "the test wickd has a token");
+        assert!(!given.cap.contains("most_tokens"), "the cap: {}", given.cap);
+        assert_eq!(cells.iter().filter(|r| r.contains(&("hash", wick_core::state::KEPT_SECRET.to_string()))).count(), 2);
+    }
 }

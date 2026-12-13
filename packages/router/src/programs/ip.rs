@@ -414,10 +414,12 @@ pub fn addresses_rows(text: &str) -> Result<Vec<Row>, String> {
     Ok(parse_interfaces(text)?.into_iter().map(row).collect())
 }
 
-/// A road's columns, the same for both families.
+/// A road's columns, the same for both families. Where a road goes, and
+/// through which router, may be one device (a Tailscale peer's /32, a
+/// WireGuard peer, a home device), so both are personal (SEC-19).
 const ROAD_COLUMNS: &[Column] = &[
-    Column { key: "to", plain: "Where to", expert: "dst", shown: Shown::Open },
-    Column { key: "via", plain: "Next router", expert: "gateway", shown: Shown::Open },
+    Column { key: "to", plain: "Where to", expert: "dst", shown: Shown::Personal },
+    Column { key: "via", plain: "Next router", expert: "gateway", shown: Shown::Personal },
     Column { key: "interface", plain: "Leaves by", expert: "dev", shown: Shown::Open },
     Column { key: "metric", plain: "Cost", expert: "metric", shown: Shown::Open },
     Column { key: "table", plain: "Table", expert: "table", shown: Shown::Open },
@@ -466,11 +468,12 @@ fn road_rows(text: &str, ipv6: bool) -> Result<Vec<Row>, String> {
     Ok(parse_routes(text, ipv6)?.into_iter().map(row).collect())
 }
 
-/// A road rule's columns, the same for both families.
+/// A road rule's columns, the same for both families. A rule from or to
+/// one address (a fixed address's own road) names a device: personal.
 const RULE_COLUMNS: &[Column] = &[
     Column { key: "order", plain: "Order", expert: "priority", shown: Shown::Open },
-    Column { key: "from", plain: "From", expert: "src/srclen", shown: Shown::Open },
-    Column { key: "to", plain: "To", expert: "dst/dstlen", shown: Shown::Open },
+    Column { key: "from", plain: "From", expert: "src/srclen", shown: Shown::Personal },
+    Column { key: "to", plain: "To", expert: "dst/dstlen", shown: Shown::Personal },
     Column { key: "mark", plain: "Mark", expert: "fwmark/fwmask", shown: Shown::Open },
     Column { key: "then", plain: "Then", expert: "table or action", shown: Shown::Open },
 ];

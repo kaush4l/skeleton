@@ -1371,6 +1371,9 @@ async fn own_numbers(steady: web::Data<Steady>) -> HttpResponse {
 
 // ------------------------------------------------- the state view (ST-4)
 
+/// The answer-times table's row for the waits for a busy worker (BB-23).
+const WAITS_ROW: &str = "Waiting for a worker";
+
 /// wickd's own answer times, by kind, and each worker's lateness.
 pub static ANSWER_TIMES: Table = Table {
     id: "answer-times",
@@ -1393,15 +1396,19 @@ impl Steady {
     /// at most `rows` rows.
     pub fn answer_times_state(&self, rows: usize) -> (Counted, Vec<StateRow>) {
         let sample = std::mem::size_of::<wick_core::history::Sample>();
-        let held: Vec<(Kind, usize, Summary)> = KINDS.iter().map(|k| (*k, self.history(*k).samples().count(), self.summary(*k))).collect();
-        let samples: usize = held.iter().map(|(_, n, _)| n).sum::<usize>() + lock(&self.waits).samples().count();
-        let mut counted = Counted::new(&ANSWER_TIMES, KINDS.len() + 1, samples * sample);
-        counted.fullest = Some((KINDS.len() + 1) * self.kept * sample);
+        let mut held: Vec<(&str, usize, Summary)> =
+            KINDS.iter().map(|k| (k.plain(), self.history(*k).samples().count(), self.summary(*k))).collect();
+        // The waits for a busy worker are kept, and counted, as one more
+        // row, so they are drawn as one too (BB-23).
+        held.push((WAITS_ROW, lock(&self.waits).samples().count(), self.waits()));
+        let samples: usize = held.iter().map(|(_, n, _)| n).sum();
+        let mut counted = Counted::new(&ANSWER_TIMES, held.len(), samples * sample);
+        counted.fullest = Some(held.len() * self.kept * sample);
         counted.cap_in_use = i64::try_from(self.kept).ok();
         let shown = held
             .into_iter()
             .take(rows)
-            .map(|(k, n, s)| StateRow::new().cell("kind", k.plain()).cell("kept", n.to_string()).cell("usual", ms(s.p50)));
+            .map(|(kind, n, s)| StateRow::new().cell("kind", kind).cell("kept", n.to_string()).cell("usual", ms(s.p50)));
         (counted, shown.collect())
     }
 }
