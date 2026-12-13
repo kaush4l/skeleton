@@ -77,8 +77,18 @@ pub struct Loaded {
 /// variation and font, of `fonts`), then the page (what it shows). No
 /// window is needed, and nothing is written.
 pub fn load(store: &dyn Store, fonts: &[String]) -> Loaded {
+    load_as(store, fonts, None)
+}
+
+/// `load`, in the system's variation (`light` or `dark`) when the
+/// preferences pick none: the app follows the system until the person
+/// picks one, and nothing is written for it.
+pub fn load_as(store: &dyn Store, fonts: &[String], system: Option<&str>) -> Loaded {
     let (themes, mut notes) = read_themes(store);
-    let preferences: Preferences = read_or_new(store, PREFERENCES);
+    let mut preferences: Preferences = read_or_new(store, PREFERENCES);
+    if preferences.look.variation.is_none() {
+        preferences.look.variation = system.map(str::to_string);
+    }
     let (look, problems) = themes.with_preferences(&preferences, fonts);
     let page: Page = read_or_new(store, PAGE);
     notes.extend(preferences.notes);
@@ -115,7 +125,7 @@ pub fn shown_data(store: &dyn Store, look: &Look, notes: &mut Vec<String>) -> Da
     });
     // The shown theme's own records, after each place's: shown, never kept.
     data.add_theme(&look.current().name);
-    data.fill_live(|place, data| crate::live::records(place, look, data));
+    data.fill_live(|place, data| crate::live::records(place, look, data, store));
     data
 }
 
@@ -149,7 +159,9 @@ pub fn picture(store: &dyn Store, theme: &str, name: PictureName) -> Result<Pict
             let file = store.files(&folder).into_iter().find(|file| PictureName::from_file(file) == Ok(name));
             match file {
                 None => None,
-                Some(file) => store.read_bytes(&format!("{folder}/{file}")).map_err(|problem| format!("{theme}: {name}: {problem}"))?.map(Cow::Owned),
+                Some(file) => {
+                    store.read_bytes(&format!("{folder}/{file}")).map_err(|problem| format!("{theme}: {name}: {problem}"))?.map(Cow::Owned)
+                }
             }
         }
     };
@@ -203,7 +215,9 @@ pub fn read_themes(store: &dyn Store) -> (Look, Vec<String>) {
     for folder in store.names(THEMES) {
         let Some((theme, _)) = read_theme(store, &folder) else { continue };
         match themes.iter().any(|known| plain(&known.name) == plain(&theme.name)) {
-            true => notes.push(format!("{}: {}: a theme by that name is already shown, so this one is not", theme_name(&folder), theme.name)),
+            true => {
+                notes.push(format!("{}: {}: a theme by that name is already shown, so this one is not", theme_name(&folder), theme.name))
+            }
             false => themes.push(theme),
         }
     }
@@ -266,8 +280,8 @@ fn copy_one<D: Document>(from: &dyn Store, to: &dyn Store, name: &str) -> Result
 mod tests {
     use super::*;
     use crate::tools;
-    use skeleton_core::{Change, Picks, Placed, Region};
     use serde_json::{Value, json};
+    use skeleton_core::{Change, Picks, Placed, Region};
 
     /// What the tools would keep: a theme, the preferences and a page.
     fn fill(store: &dyn Store) {
@@ -276,7 +290,12 @@ mod tests {
         write(store, &theme_name("ocean"), Some("toml"), &theme).unwrap();
         let look = Picks { theme: Some("Ocean".to_string()), font: Some("Menlo".to_string()), ..Picks::default() };
         write(store, PREFERENCES, None, &Preferences { look, ..Preferences::default() }).unwrap();
-        let tag = Placed { id: "hello".to_string(), component: "tag".to_string(), data: vec![("text".to_string(), "Hi".to_string())], region: Region::Content };
+        let tag = Placed {
+            id: "hello".to_string(),
+            component: "tag".to_string(),
+            data: vec![("text".to_string(), "Hi".to_string())],
+            region: Region::Content,
+        };
         write(store, PAGE, None, &Page { components: vec![tag], notes: Vec::new() }).unwrap();
         store.write_bytes("themes/ocean/sea.jpg", b"pixels").unwrap();
     }

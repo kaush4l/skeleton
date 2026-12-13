@@ -21,6 +21,8 @@ The four layers, each using only the one above it:
 | indented `- call: save-data` | the element's other values, by name |
 | indented `- label: Hi` under one that holds | what it holds: elements, or its parts |
 | `- project-card: {data.projects}` | on a page: one component per record kept in `projects` |
+| indented `- only: group internet` under it | only the records whose `group` is `internet` |
+| `- progress: {level}` | in a component: a number taken from the record's words (0 when they are not one) |
 | `{title}` | in a component: the record's value; left out when blank |
 | `{typed.title}` | in a press: what is typed in the input `called: title` |
 | `{id}` | in a component's press: the record's id |
@@ -82,7 +84,9 @@ One section per region. Rows say `height`; columns say `width`, and may say
 content may say `min`. Any region but the content may say `shows`: what of
 the app's own it shows before what a page puts there (`pages`: the list of
 pages, a click opens one; `themes`: a dropdown of the themes; `variations`:
-the shown theme's variations, one picked), or `nothing`.
+the shown theme's variations, one picked), or `nothing`; and `pages`: which
+pages its list names, in order (`home as Dashboard, status`; left out, every
+page, by its name).
 
 A narrow window needs no rule of its own: the content keeps its `min`; the
 end column narrows towards its `min`, then the start; still short, the end
@@ -98,7 +102,7 @@ row's `height` is its least: when what it holds wraps, it grows.
 | `end` | 280 | 200 | 480 | yes | no | — |
 | `footer` | 44 | — | — | — | — | — |
 
-## Elements (41)
+## Elements (43)
 
 Each is one file in `ui/elements/`, drawn by the library. The first value is
 the words on the element's own line; the rest go inside it, by name. The
@@ -193,13 +197,13 @@ Looks: `primary` (default), `quiet`, `danger` · Sizes: `medium` (default), `sma
 
 ### card
 
-A box with a title, around things that belong together. Its first look, glass, is the theme's: a theme's `components.md` may pick another.
+A box with a title, around things that belong together. Its first look, glass, is the theme's: a theme's `components.md` may pick another. Success, warning, danger and quiet are glass tinted with the colour of how the thing it holds stands.
 
 | Key | Takes |
 |---|---|
 | `title` | text, optional (on its own line) |
 
-Looks: `glass` (default), `filled`, `outlined`, `plain` · Holds: any elements
+Looks: `glass` (default), `filled`, `outlined`, `plain`, `success`, `warning`, `danger`, `quiet` · Holds: any elements
 
 ```markdown
 - card: button
@@ -242,12 +246,13 @@ Holds: nothing
 
 ### collapsible
 
-Words that show or hide what is under them.
+Words that show or hide what is under them. Collapsibles of one group on a page open one at a time: opening one closes the others.
 
 | Key | Takes |
 |---|---|
 | `title` | text (on its own line) |
 | `open` | yes or no |
+| `group` | text, optional |
 
 Holds: any elements
 
@@ -371,6 +376,20 @@ Holds: any elements
   - label: More about them.
 ```
 
+### icon
+
+A small picture that says what something is, by its name in the app's set (`globe`, `wifi`, `shield`...). A name the set lacks shows a question mark, so the gap is seen, never a blank.
+
+| Key | Takes |
+|---|---|
+| `name` | text (on its own line) |
+
+Looks: `quiet` (default), `primary`, `success`, `warning`, `danger` · Holds: nothing
+
+```markdown
+- icon: globe
+```
+
 ### input
 
 A box to type one line in.
@@ -431,6 +450,21 @@ Holds: nothing
 ```markdown
 - link: The component library
   - address: https://github.com/longbridge/gpui-component
+```
+
+### markdown
+
+Words written in Markdown, drawn as a document: headings, lists, tables and code. A link to another Markdown file calls `opens`, with the link's address as `path`; a link to a web page opens it.
+
+| Key | Takes |
+|---|---|
+| `words` | text (on its own line) |
+| `opens` | tool: the lines inside are what it is called with |
+
+Holds: nothing
+
+```markdown
+- markdown: Words in **Markdown**: a heading, a `code` span, and a [link](https://www.gpui.rs).
 ```
 
 ### menu
@@ -504,13 +538,13 @@ Holds: any elements
 
 ### progress
 
-How far something has come, out of 100.
+How far something has come, out of 100. Its first look is the accent; the others are the colours of how a thing stands.
 
 | Key | Takes |
 |---|---|
 | `percent` | number (on its own line) |
 
-Holds: nothing
+Looks: `accent` (default), `success`, `warning`, `danger`, `quiet` · Holds: nothing
 
 ```markdown
 - progress: 60
@@ -690,11 +724,12 @@ Holds: `tab` parts: its words, then elements inside
 
 ### tag
 
-A short word that marks what something is.
+A short word that marks what something is. Given a call, pressing it does that (a chip that leads to its page).
 
 | Key | Takes |
 |---|---|
 | `text` | text (on its own line) |
+| `call` | tool: the lines inside are what it is called with |
 
 Looks: `primary` (default), `quiet`, `success`, `warning`, `danger` · Sizes: `medium` (default), `small` · Holds: nothing
 
@@ -723,7 +758,10 @@ What the server keeps, one file each in `ui/objects/`: `## values` (each
 `text`, `text, optional` or `list`, commas between), then `## place`, where
 they are kept. Every record also has an `id`. A place marked `- live: yes`
 is filled by the app while it runs (`live.rs`) and never saved; the rest
-ship from `ui/data/<place>/` and are saved by `save-data`.
+ship from `ui/data/<place>/` and are saved by `save-data`. A place may say
+`- from: <route> <part>`: where a running app fills it from when another
+program keeps it (the router's server, `store/remote.rs`); then what ships
+is what shows when the app is not connected.
 
 ### app (place `app`, live)
 
@@ -736,6 +774,102 @@ The app itself, as it runs: the theme it shows, in which variation and font, and
 | `font` | text |
 | `projects` | text |
 
+### blocklist (place `blocklist`, from `GET /api/live shield.top`)
+
+A name the ad block turned away today, and how many times: the ad block's own list of what it stopped most.
+
+| Value | Kind |
+|---|---|
+| `name` | text |
+| `times` | text |
+
+### device (place `devices`, from `GET /api/live devices`)
+
+A phone, laptop or other device in the house that has an address from the router: its name, its address, how it is joined and how much it moved.
+
+| Value | Kind |
+|---|---|
+| `name` | text |
+| `address` | text |
+| `joined` | text |
+| `signal` | text, optional |
+| `usage` | text, optional |
+
+### document (place `book`, live)
+
+One Markdown file of the book: its title and the folder it sits in. The Learn page lists every one, in the book's own order; heading is set on the first file of a folder, so the list reads as the folder tree.
+
+| Value | Kind |
+|---|---|
+| `title` | text |
+| `heading` | text, optional |
+
+### incident (place `incidents`, from `GET /api/live incidents`)
+
+A problem the router's monitor saw in the last day (an outage, a slowdown, a signal drop): what, of what, when (UTC) and what it read. Trouble holds "Going on" while it lasts, attention "Over" once it ended.
+
+| Value | Kind |
+|---|---|
+| `line` | text |
+| `trouble` | text, optional |
+| `attention` | text, optional |
+
+### job (place `jobs`, from `GET /api/jobs jobs`)
+
+One job the router does (its uplink, its Wi-Fi, its ad block...) and the way it does it now. The developer page lists every one.
+
+| Value | Kind |
+|---|---|
+| `title` | text |
+| `summary` | text |
+| `way` | text, optional |
+| `ways` | list |
+
+### link (place `link`, live)
+
+The app's line to the router it shows: which router, whether its last reading came through, and why not. When there is no router to read, the pages show what ships in ui/data, as a demo.
+
+| Value | Kind |
+|---|---|
+| `router` | text |
+| `state` | text |
+| `good` | text, optional |
+| `trouble` | text, optional |
+
+### mode (place `mode`, from `GET /api/live mode`)
+
+How the router runs: look-only (it plans changes and runs none) or apply (it runs what the owner applies). Set when the router starts.
+
+| Value | Kind |
+|---|---|
+| `name` | text |
+| `line` | text |
+| `details` | list |
+
+### passage (place `reading`, live)
+
+One part of the file being read, in order: words in Markdown, or the answers to the questions before them, kept folded until asked for.
+
+| Value | Kind |
+|---|---|
+| `words` | text, optional |
+| `fold` | text, optional |
+| `answers` | text, optional |
+
+### plan (place `plans`, from `GET /api/plans plans`)
+
+A change the router has worked out and not finished: one waiting for the owner to apply or turn down, or one applied and waiting to be kept (when nobody keeps it, the router undoes it by itself). Only the buttons for its stage are given words, so only those show.
+
+| Value | Kind |
+|---|---|
+| `title` | text |
+| `says` | text |
+| `stage` | text |
+| `high` | text, optional |
+| `apply` | text, optional |
+| `keep` | text, optional |
+| `undo` | text, optional |
+
 ### project (place `projects`)
 
 One thing built on purpose: what it is called, what it is, and what it is made with. Kept in `projects`; some ship with the app (`ui/data/projects/`), the rest are saved by `save-data`.
@@ -746,6 +880,14 @@ One thing built on purpose: what it is called, what it is, and what it is made w
 | `about` | text, optional |
 | `uses` | list |
 
+### reading (place `readings`, from `GET /api/live asks`)
+
+How many readings the router made for the update the Dashboard shows, in one line, as its old footer said it.
+
+| Value | Kind |
+|---|---|
+| `line` | text |
+
 ### theme (place `themes`, live)
 
 A theme the app can show: every one it ships, then every one saved. The app lists them from what it holds now; nothing is saved here.
@@ -754,6 +896,26 @@ A theme the app can show: every one it ships, then every one saved. The app list
 |---|---|
 | `name` | text |
 
+### tile (place `tiles`, from `GET /api/live cards`)
+
+One thing the Dashboard watches (the way in, the Wi-Fi, the ad block...), with its state in one line. Exactly one of good, attention, trouble and quiet holds words, the tile's name: which one is its colour. The state says it in words ("OK", "Needs a look", "Problem", "Off or not known"). The group says which part of the Dashboard it sits in (internet, home, privacy, router), the icon what it is, the level how full its bar is (0 to 100), the details what it shows opened, and page the page of this app it opens, with the button's words in opens.
+
+| Value | Kind |
+|---|---|
+| `name` | text |
+| `line` | text |
+| `state` | text |
+| `good` | text, optional |
+| `attention` | text, optional |
+| `trouble` | text, optional |
+| `quiet` | text, optional |
+| `group` | text |
+| `icon` | text |
+| `level` | text, optional |
+| `details` | list |
+| `page` | text, optional |
+| `opens` | text, optional |
+
 ### variation (place `variations`, live)
 
 A variation the shown theme has: light and dark, which every theme has, then any of the theme's own. The app lists them from the theme it shows now; nothing is saved here.
@@ -761,6 +923,31 @@ A variation the shown theme has: light and dark, which every theme has, then any
 | Value | Kind |
 |---|---|
 | `name` | text |
+
+### verdict-part (place `verdict-parts`, from `GET /api/live verdict.parts`)
+
+One part of the router's one line (the internet, the ad block, who is online, the problems of the last day), lit on its own: exactly one of good, attention, trouble and quiet holds its words. Page is the page of this app it leads to.
+
+| Value | Kind |
+|---|---|
+| `words` | text |
+| `good` | text, optional |
+| `attention` | text, optional |
+| `trouble` | text, optional |
+| `quiet` | text, optional |
+| `page` | text |
+
+### verdict (place `verdict`, from `GET /api/live verdict`)
+
+The router's one line about the house: is the internet up, is the ad block on, who is online, and what went wrong lately. Exactly one of good, attention, trouble and quiet holds the line, so the banner of that colour shows it. Each part of the line, lit on its own, is a verdict-part.
+
+| Value | Kind |
+|---|---|
+| `line` | text |
+| `good` | text, optional |
+| `attention` | text, optional |
+| `trouble` | text, optional |
+| `quiet` | text, optional |
 
 ## Components
 
@@ -771,7 +958,20 @@ A page shows one per record: `- some-card: {data.place}`.
 | Component | Shows |
 |---|---|
 | `app-card` | `app` |
+| `blocklist-row` | `blocklist` |
+| `device-row` | `device` |
+| `document-link` | `document` |
+| `incident-row` | `incident` |
+| `job-card` | `job` |
+| `link-card` | `link` |
+| `mode-card` | `mode` |
+| `passage-view` | `passage` |
+| `plan-card` | `plan` |
 | `project-card` | `project` |
+| `reading-line` | `reading` |
+| `tile-card` | `tile` |
+| `verdict-banner` | `verdict` |
+| `verdict-chip` | `verdict-part` |
 
 ## Pages
 
@@ -781,6 +981,12 @@ One file each in `ui/pages/`: a section per region (`header`, `start`,
 
 | Page | Regions |
 |---|---|
+| `control` | content, end |
+| `dev` | content, end |
 | `gallery` | content |
-| `home` | content, end |
-| `showcase` | content |
+| `home` | content, end, footer |
+| `household` | content, end |
+| `learn` | start, content, end |
+| `plans` | content, end |
+| `showcase` | content, end |
+| `status` | content, end, footer |

@@ -1,0 +1,49 @@
+[package]
+name = "wick-router"
+version.workspace = true
+# The router keeps its own edition (it was written against 2021).
+edition = "2021"
+license = "MIT OR Apache-2.0"
+publish = false
+rust-version.workspace = true
+description = "The router package: one folder per router job (the job and one file per way), the machine seam with its Linux and simulated adapters, the applier and the layouts."
+
+[dependencies]
+wick-core = { workspace = true }
+# Settings files and layout files are JSON; serde turns them into Rust values.
+serde = { workspace = true }
+# Reads `ip -j` output (iproute2's JSON) and writes settings files.
+serde_json = { workspace = true }
+# The WireGuard public key from the router's private key (X25519, RFC
+# 7748), from an audited crate instead of our own arithmetic (A27).
+x25519-dalek = { workspace = true }
+# Ed25519 and BLAKE2b-512 to check a release's signature (release.rs); both
+# audited pure-Rust crates, already in the build (A27).
+ed25519-dalek = { workspace = true }
+blake2 = { workspace = true }
+# A new tunnel end's one-time config as a QR code (SVG), for the phone's
+# WireGuard app to scan; pure Rust, no other crate.
+qrcode = { workspace = true }
+# Only the open flags O_NOFOLLOW, O_NONBLOCK and O_DIRECTORY, whose values
+# differ by processor (no_links.rs); no function of it is called, so no
+# unsafe code. Already in the build through tokio and mio.
+libc = { workspace = true }
+
+[features]
+# Each job's guide chapter (docs/manual/<job>.md, About::guide), built in.
+# On by default; wickd turns it on only with its Learn add-on, so the small
+# router image leaves the chapters (about 600 KB) out and a job's page has
+# no link to a chapter that is not there.
+default = ["guides"]
+guides = []
+
+# The router's rules, enforced by the compiler and clippy rather than by
+# care (docs/judging CD-11): no unsafe code at all, and no unwrap or expect
+# (a bad value is a sentence, never a crash). Its own, not the workspace's:
+# the app's crates follow theirs.
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"

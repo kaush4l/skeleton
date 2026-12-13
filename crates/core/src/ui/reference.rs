@@ -36,6 +36,8 @@ const GRAMMAR: &str = "\
 | indented `- call: save-data` | the element's other values, by name |
 | indented `- label: Hi` under one that holds | what it holds: elements, or its parts |
 | `- project-card: {data.projects}` | on a page: one component per record kept in `projects` |
+| indented `- only: group internet` under it | only the records whose `group` is `internet` |
+| `- progress: {level}` | in a component: a number taken from the record's words (0 when they are not one) |
 | `{title}` | in a component: the record's value; left out when blank |
 | `{typed.title}` | in a press: what is typed in the input `called: title` |
 | `{id}` | in a component's press: the record's id |
@@ -73,7 +75,7 @@ fn root(out: &mut String, parts: &Parts) {
     for (name, about, value) in parts.tokens {
         writeln!(out, "| `{name}` | {about} | `{value}` |").unwrap();
     }
-    out.push_str("\n## Root: the frame (`ui/layout.md`)\n\nOne section per region. Rows say `height`; columns say `width`, and may say\n`min`, `max` (px; left out, the width), `resizable` and `overlay` (`yes` or\n`no`: floats over the content at its edge, instead of beside it); the\ncontent may say `min`. Any region but the content may say `shows`: what of\nthe app's own it shows before what a page puts there (`pages`: the list of\npages, a click opens one; `themes`: a dropdown of the themes; `variations`:\nthe shown theme's variations, one picked), or `nothing`.\n\nA narrow window needs no rule of its own: the content keeps its `min`; the\nend column narrows towards its `min`, then the start; still short, the end\nfolds into the content (after it), then the start (before it). Inside, each\nelement fills the width it is given, and a row wraps what does not fit. A\nrow's `height` is its least: when what it holds wraps, it grows.\n\n| Region | Size | Min | Max | Resizable | Overlay | Shows |\n|---|---|---|---|---|---|---|\n");
+    out.push_str("\n## Root: the frame (`ui/layout.md`)\n\nOne section per region. Rows say `height`; columns say `width`, and may say\n`min`, `max` (px; left out, the width), `resizable` and `overlay` (`yes` or\n`no`: floats over the content at its edge, instead of beside it); the\ncontent may say `min`. Any region but the content may say `shows`: what of\nthe app's own it shows before what a page puts there (`pages`: the list of\npages, a click opens one; `themes`: a dropdown of the themes; `variations`:\nthe shown theme's variations, one picked), or `nothing`; and `pages`: which\npages its list names, in order (`home as Dashboard, status`; left out, every\npage, by its name).\n\nA narrow window needs no rule of its own: the content keeps its `min`; the\nend column narrows towards its `min`, then the start; still short, the end\nfolds into the content (after it), then the start (before it). Inside, each\nelement fills the width it is given, and a row wraps what does not fit. A\nrow's `height` is its least: when what it holds wraps, it grows.\n\n| Region | Size | Min | Max | Resizable | Overlay | Shows |\n|---|---|---|---|---|---|---|\n");
     for area in parts.areas {
         let yes = |on: bool| if on { "yes" } else { "no" };
         let row = match area.region.as_str() {
@@ -99,7 +101,14 @@ fn elements(out: &mut String, parts: &Parts) {
             }
             out.push('\n');
         }
-        let listed = |names: &[String]| names.iter().enumerate().map(|(index, name)| if index == 0 { format!("`{name}` (default)") } else { format!("`{name}`") }).collect::<Vec<_>>().join(", ");
+        let listed = |names: &[String]| {
+            names
+                .iter()
+                .enumerate()
+                .map(|(index, name)| if index == 0 { format!("`{name}` (default)") } else { format!("`{name}`") })
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
         let mut facts = Vec::new();
         if !contract.looks.is_empty() {
             facts.push(format!("Looks: {}", listed(&contract.looks)));
@@ -116,10 +125,12 @@ fn elements(out: &mut String, parts: &Parts) {
 }
 
 fn objects(out: &mut String, parts: &Parts) {
-    out.push_str("\n## Objects\n\nWhat the server keeps, one file each in `ui/objects/`: `## values` (each\n`text`, `text, optional` or `list`, commas between), then `## place`, where\nthey are kept. Every record also has an `id`. A place marked `- live: yes`\nis filled by the app while it runs (`live.rs`) and never saved; the rest\nship from `ui/data/<place>/` and are saved by `save-data`.\n");
+    out.push_str("\n## Objects\n\nWhat the server keeps, one file each in `ui/objects/`: `## values` (each\n`text`, `text, optional` or `list`, commas between), then `## place`, where\nthey are kept. Every record also has an `id`. A place marked `- live: yes`\nis filled by the app while it runs (`live.rs`) and never saved; the rest\nship from `ui/data/<place>/` and are saved by `save-data`. A place may say\n`- from: <route> <part>`: where a running app fills it from when another\nprogram keeps it (the router's server, `store/remote.rs`); then what ships\nis what shows when the app is not connected.\n");
     for object in parts.objects {
         let live = if object.live { ", live" } else { "" };
-        writeln!(out, "\n### {} (place `{}`{live})\n\n{}\n\n| Value | Kind |\n|---|---|", object.name, object.place, object.about).unwrap();
+        let from = object.from.as_deref().map(|from| format!(", from `{from}`")).unwrap_or_default();
+        writeln!(out, "\n### {} (place `{}`{live}{from})\n\n{}\n\n| Value | Kind |\n|---|---|", object.name, object.place, object.about)
+            .unwrap();
         for (name, value) in &object.values {
             writeln!(out, "| `{name}` | {} |", value.written()).unwrap();
         }
@@ -184,7 +195,9 @@ fn example(gallery: &str, name: &str) -> Option<String> {
     let indent = |line: &str| line.len() - line.trim_start().len();
     let first = indent(lines[start]);
     let mut example = String::new();
-    for line in std::iter::once(lines[start]).chain(lines[start + 1..].iter().copied().take_while(|line| !line.trim().is_empty() && indent(line) > first)) {
+    for line in std::iter::once(lines[start])
+        .chain(lines[start + 1..].iter().copied().take_while(|line| !line.trim().is_empty() && indent(line) > first))
+    {
         writeln!(example, "{}", &line[first..]).unwrap();
     }
     Some(example)
@@ -204,10 +217,32 @@ mod tests {
 
     #[test]
     fn the_reference_lists_every_part() {
-        let button = super::super::check::contract("button.md", "button", "Does one thing.\n## data\n- label: text\n- call: tool\n## looks\n- primary\n- quiet\n## sizes\n- medium\n- small\n").unwrap();
+        let button = super::super::check::contract(
+            "button.md",
+            "button",
+            "Does one thing.\n## data\n- label: text\n- call: tool\n## looks\n- primary\n- quiet\n## sizes\n- medium\n- small\n",
+        )
+        .unwrap();
         let tokens = [("color-accent".to_string(), "Primary buttons".to_string(), "#0A84FF".to_string())];
-        let areas = [Area { region: "start".into(), size: 240., min: 160., max: 400., resizable: true, overlay: false, shows: Vec::new() }];
-        let text = reference(&Parts { tokens: &tokens, areas: &areas, contracts: &[button], objects: &[], components: &[], pages: &[], gallery: "- button: Go\n" });
+        let areas = [Area {
+            region: "start".into(),
+            size: 240.,
+            min: 160.,
+            max: 400.,
+            resizable: true,
+            overlay: false,
+            shows: Vec::new(),
+            pages: Vec::new(),
+        }];
+        let text = reference(&Parts {
+            tokens: &tokens,
+            areas: &areas,
+            contracts: &[button],
+            objects: &[],
+            components: &[],
+            pages: &[],
+            gallery: "- button: Go\n",
+        });
         for expected in [
             "| `color-accent` | Primary buttons | `#0A84FF` |",
             "| `start` | 240 | 160 | 400 | yes | no |",

@@ -12,6 +12,7 @@
 //! ```markdown
 //! ## start
 //! - width: 240
+//! - pages: home as Dashboard, status, learn
 //! - min: 160
 //! - max: 420
 //! - resizable: yes
@@ -35,6 +36,10 @@ pub struct Area {
     /// What of the app's own the region shows, before what a page puts
     /// there: `pages`, `themes`, `variations` (`SHOWS`).
     pub shows: Vec<String>,
+    /// Which pages its list of pages names, in order, each with the words
+    /// it shows (`- pages: home as Dashboard, status`); empty: every page,
+    /// by its name. A page left out is still a page, only not listed.
+    pub pages: Vec<(String, String)>,
 }
 
 /// What a region may show of the app's own: the list of pages, a dropdown
@@ -44,9 +49,9 @@ pub const SHOWS: [&str; 3] = ["pages", "themes", "variations"];
 /// What each kind of region may say, and what it must.
 fn keys(region: &str) -> (&'static [&'static str], &'static str) {
     match region {
-        "header" | "footer" => (&["height", "shows"], "height"),
+        "header" | "footer" => (&["height", "shows", "pages"], "height"),
         "content" => (&["min"], ""),
-        _ => (&["width", "min", "max", "resizable", "overlay", "shows"], "width"),
+        _ => (&["width", "min", "max", "resizable", "overlay", "shows", "pages"], "width"),
     }
 }
 
@@ -71,7 +76,16 @@ pub fn layout(file: &str, text: &str) -> Result<Vec<Area>, Vec<String>> {
             continue;
         }
         let (allowed, needed) = keys(region);
-        let mut area = Area { region: region.to_string(), size: 0., min: 0., max: 0., resizable: false, overlay: false, shows: Vec::new() };
+        let mut area = Area {
+            region: region.to_string(),
+            size: 0.,
+            min: 0.,
+            max: 0.,
+            resizable: false,
+            overlay: false,
+            shows: Vec::new(),
+            pages: Vec::new(),
+        };
         let (mut min, mut max) = (None, None);
         let mut seen: Vec<&str> = Vec::new();
         for line in &section.lines {
@@ -94,6 +108,10 @@ pub fn layout(file: &str, text: &str) -> Result<Vec<Area>, Vec<String>> {
                 },
                 "shows" => match shows(line) {
                     Ok(shown) => area.shows = shown,
+                    Err(problem) => add(line.number, problem),
+                },
+                "pages" => match pages(line) {
+                    Ok(listed) => area.pages = listed,
                     Err(problem) => add(line.number, problem),
                 },
                 key => match px(line) {
@@ -187,6 +205,10 @@ pub fn over(file: &str, text: &str, base: &[Area]) -> Result<Vec<Area>, Vec<Stri
                     Ok(shown) => area.shows = shown,
                     Err(problem) => add(line.number, problem),
                 },
+                "pages" => match pages(line) {
+                    Ok(listed) => area.pages = listed,
+                    Err(problem) => add(line.number, problem),
+                },
                 key => match px(line) {
                     Ok(size) if key == "min" => area.min = size,
                     Ok(size) if key == "max" => area.max = size,
@@ -235,6 +257,34 @@ fn shows(line: &Line) -> Result<Vec<String>, String> {
     Ok(shown)
 }
 
+/// The pages a list of pages names, in order: `home as Dashboard` shows
+/// the page `home` as "Dashboard"; `status` alone shows it as "Status".
+/// Whether each is a page the build checks, once it has read the pages.
+fn pages(line: &Line) -> Result<Vec<(String, String)>, String> {
+    let written = line.value.as_deref().unwrap_or_default();
+    let mut listed: Vec<(String, String)> = Vec::new();
+    for one in written.split(',').map(str::trim) {
+        let (name, words) = match one.split_once(" as ") {
+            Some((name, words)) => (name.trim(), words.trim().to_string()),
+            None => (one, capital(one)),
+        };
+        if name.is_empty() || name.contains(' ') || words.is_empty() {
+            return Err(format!("`pages: {written}`: `{one}` is a page's name, or `name as Its Words`"));
+        }
+        if listed.iter().any(|(known, _)| known == name) {
+            return Err(format!("`pages: {written}`: `{name}` twice"));
+        }
+        listed.push((name.to_string(), words));
+    }
+    Ok(listed)
+}
+
+/// A name as the person reads it: `status` is Status.
+fn capital(name: &str) -> String {
+    let mut letters = name.chars();
+    letters.next().map(|first| first.to_uppercase().chain(letters).collect()).unwrap_or_default()
+}
+
 fn yes_or_no(line: &Line) -> Result<bool, String> {
     match line.value.as_deref() {
         Some("yes") => Ok(true),
@@ -254,8 +304,8 @@ pub fn expression(areas: &[Area]) -> String {
     for area in areas {
         writeln!(
             out,
-            "    {}: Area {{ size: {:?}, min: {:?}, max: {:?}, resizable: {}, overlay: {}, shows: &{:?} }},",
-            area.region, area.size, area.min, area.max, area.resizable, area.overlay, area.shows
+            "    {}: Area {{ size: {:?}, min: {:?}, max: {:?}, resizable: {}, overlay: {}, shows: &{:?}, pages: &{:?} }},",
+            area.region, area.size, area.min, area.max, area.resizable, area.overlay, area.shows, area.pages
         )
         .unwrap();
     }
@@ -274,20 +324,47 @@ mod tests {
         let areas = layout("layout.md", ALL).unwrap();
         let regions: Vec<&str> = areas.iter().map(|area| area.region.as_str()).collect();
         assert_eq!(regions, REGIONS);
-        assert_eq!(areas[1], Area { region: "start".into(), size: 240., min: 160., max: 400., resizable: true, overlay: false, shows: Vec::new() });
+        assert_eq!(
+            areas[1],
+            Area {
+                region: "start".into(),
+                size: 240.,
+                min: 160.,
+                max: 400.,
+                resizable: true,
+                overlay: false,
+                shows: Vec::new(),
+                pages: Vec::new()
+            }
+        );
         // Left out, min and max are the width.
         assert_eq!((areas[3].min, areas[3].max, areas[3].overlay), (280., 280., true));
         assert_eq!(areas[2].min, 320.);
-        assert!(code(&areas).contains("start: Area { size: 240.0, min: 160.0, max: 400.0, resizable: true, overlay: false, shows: &[] },"));
+        assert!(
+            code(&areas)
+                .contains("start: Area { size: 240.0, min: 160.0, max: 400.0, resizable: true, overlay: false, shows: &[], pages: &[] },")
+        );
+        let listed = layout("layout.md", &ALL.replace("- width: 240", "- width: 240\n- pages: home as Dashboard, status")).unwrap();
+        assert_eq!(listed[1].pages, [("home".to_string(), "Dashboard".to_string()), ("status".to_string(), "Status".to_string())]);
+        assert!(code(&listed).contains("pages: &[(\"home\", \"Dashboard\"), (\"status\", \"Status\")]"));
     }
 
     #[test]
     fn a_mistake_names_its_line() {
         let wrong = |from: &str, to: &str| layout("layout.md", &ALL.replace(from, to)).unwrap_err();
-        assert_eq!(wrong("- min: 160", "- min: 300"), ["layout.md, line 6: `## start`: min 300 ≤ width 240 ≤ max 400, so it starts inside its bounds"]);
-        assert_eq!(wrong("- height: 44", "- width: 44"), ["layout.md, line 4: `width`: header says only height, shows", "layout.md, line 3: `## header` needs `- height: ...`"]);
+        assert_eq!(
+            wrong("- min: 160", "- min: 300"),
+            ["layout.md, line 6: `## start`: min 300 ≤ width 240 ≤ max 400, so it starts inside its bounds"]
+        );
+        assert_eq!(
+            wrong("- height: 44", "- width: 44"),
+            ["layout.md, line 4: `width`: header says only height, shows, pages", "layout.md, line 3: `## header` needs `- height: ...`"]
+        );
         assert_eq!(wrong("- resizable: yes", "- resizable: maybe"), ["layout.md, line 10: `resizable: maybe`: write yes or no"]);
-        assert_eq!(wrong("- overlay: yes", "- overlay: yes\n- resizable: yes\n- min: 1\n- max: 900"), ["layout.md, line 15: `## end`: an overlay floats at its width, so it is not also resizable"]);
+        assert_eq!(
+            wrong("- overlay: yes", "- overlay: yes\n- resizable: yes\n- min: 1\n- max: 900"),
+            ["layout.md, line 15: `## end`: an overlay floats at its width, so it is not also resizable"]
+        );
         assert_eq!(wrong("## footer\n- height: 40\n", ""), ["layout.md: `## footer` is missing; every region is laid out"]);
         assert_eq!(wrong("- height: 40", "- height: -4"), ["layout.md, line 20: `height: -4`: a size in px, a number from 0 to 4000"]);
     }
@@ -301,10 +378,16 @@ mod tests {
         // Not resizable, no bounds given: fixed at its width.
         assert_eq!((start.size, start.min, start.max, start.resizable), (200., 200., 200., false));
         // The rest as it was.
-        assert_eq!(theme.iter().filter(|area| area.region != "start").collect::<Vec<_>>(), base.iter().filter(|area| area.region != "start").collect::<Vec<_>>());
+        assert_eq!(
+            theme.iter().filter(|area| area.region != "start").collect::<Vec<_>>(),
+            base.iter().filter(|area| area.region != "start").collect::<Vec<_>>()
+        );
         assert_eq!(
             over("t.md", "Wrong.\n\n## side\n- width: 1\n\n## start\n- min: 300\n", &base).unwrap_err(),
-            ["t.md, line 3: `## side`: not a region (header, start, content, end, footer)", "t.md, line 6: `## start`: min 300 ≤ width 240 ≤ max 400, so it starts inside its bounds"]
+            [
+                "t.md, line 3: `## side`: not a region (header, start, content, end, footer)",
+                "t.md, line 6: `## start`: min 300 ≤ width 240 ≤ max 400, so it starts inside its bounds"
+            ]
         );
     }
 }

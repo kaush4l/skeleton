@@ -16,11 +16,11 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use skeleton_core::{Page, Placed};
 use gpui::{AnyElement, AnyEntity, App, Entity, Window};
 use schemars::{JsonSchema, Schema};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
+use skeleton_core::{Page, Placed};
 
 use crate::describe::{self, Description};
 

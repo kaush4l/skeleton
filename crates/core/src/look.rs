@@ -2,9 +2,7 @@
 //! and which font are picked. The one place that answers "what colour (or
 //! size, or picture) is this token now?" and "which font draws the text?".
 
-use crate::{
-    ColourToken, DEFAULT_FONT, PictureName, PictureToken, Preferences, Rgba, Setting, SizeToken, Theme, TokenId, VARIATIONS,
-};
+use crate::{ColourToken, DEFAULT_FONT, PictureName, PictureToken, Preferences, Rgba, Setting, SizeToken, Theme, TokenId, VARIATIONS};
 
 #[derive(Debug)]
 pub struct Look {
@@ -120,11 +118,8 @@ mod tests {
     }
 
     fn preferring(theme: Option<&str>, variation: Option<&str>, font: Option<&str>) -> Preferences {
-        let look = crate::Picks {
-            theme: theme.map(str::to_string),
-            variation: variation.map(str::to_string),
-            font: font.map(str::to_string),
-        };
+        let look =
+            crate::Picks { theme: theme.map(str::to_string), variation: variation.map(str::to_string), font: font.map(str::to_string) };
         Preferences { look, ..Preferences::default() }
     }
 
@@ -160,8 +155,8 @@ mod tests {
     #[test]
     fn a_look_gives_sizes_and_pictures() {
         let cat = Theme::built_in().into_iter().find(|theme| theme.name == "Cat").unwrap();
-        let (look, _) = Look::new(vec![Theme::default_theme(), cat])
-            .with_preferences(&preferring(Some("Cat"), Some("dark"), None), &fonts());
+        let (look, _) =
+            Look::new(vec![Theme::default_theme(), cat]).with_preferences(&preferring(Some("Cat"), Some("dark"), None), &fonts());
         assert_eq!(look.size(crate::id::RADIUS_MD), 12.0);
         assert_eq!(look.picture(crate::id::PICTURE_BACKGROUND), Some(PictureName::new("pebbles-dark").unwrap()));
         let (plain, _) = two_themes().with_preferences(&Preferences::default(), &fonts());

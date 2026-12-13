@@ -1,0 +1,53 @@
+#!/bin/sh /etc/rc.common
+# shellcheck shell=sh disable=SC2034
+# Put back the firewall the owner kept, before the network (wickd apply-kept --stage before-network):
+# the mirror of server/systemd/wick-apply-kept.service. It runs once, as the user wick,
+# through the root helper, and puts back nothing unless /etc/wick/wickd.json
+# exists and says "mode": "apply" (wickd decides that, not this script).
+#
+# It is not a daemon, so it does not use procd's instances: start() runs it
+# to the end before the next boot script starts, which is what the unit's
+# Type=oneshot with Before= and After= gives. A failure is logged and never
+# stops the boot: the first guard already guards the router. The wait for the
+# helper's socket (10 seconds at most) is by design: this stage must be done
+# before the network starts. The run has umask 077, like wickd.
+#
+# Not yet tried on a router. The run is made as the user wick with BusyBox
+# su (-s picks a shell, because wick may have no login shell) [estimated]; the
+# unit's sandbox has no copy here (see wick-helper in this folder).
+START=18
+STOP=90
+
+PROG=/usr/local/bin/wickd
+SETTINGS=/etc/wick
+HELPER_SOCKET=/run/wick/helper.sock
+# The unit's TimeoutStartSec.
+LIMIT=60
+
+start() {
+	# Without wickd.json there is no owner yet: nothing to put back.
+	[ -e "$SETTINGS/wickd.json" ] || return 0
+	if ! grep -q '^wick:' /etc/passwd; then
+		logger -t wick-apply-kept "the user wick does not exist: install the wick-router package again (docs/install.md)"
+		return 1
+	fi
+	tries=0
+	while [ ! -S "$HELPER_SOCKET" ] && [ "$tries" -lt 10 ]; do
+		sleep 1
+		tries=$((tries + 1))
+	done
+	if [ ! -S "$HELPER_SOCKET" ]; then
+		logger -t wick-apply-kept "the helper's socket $HELPER_SOCKET is not there after 10 seconds"
+		return 1
+	fi
+	# timeout is BusyBox's: it stops a run that goes past LIMIT seconds.
+	if ! timeout "$LIMIT" su -s /bin/sh wick -c "umask 077; exec $PROG apply-kept --stage before-network --settings $SETTINGS --helper $HELPER_SOCKET"; then
+		logger -t wick-apply-kept "apply-kept --stage before-network did not finish cleanly: see the journal"
+		return 1
+	fi
+}
+
+# Nothing keeps running, so there is nothing to stop.
+stop() {
+	return 0
+}

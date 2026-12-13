@@ -1,0 +1,5 @@
+# synthetic: 64 fixed "random" bytes, as od -A n -t x1 -N 64 /dev/urandom prints them; for tests only
+ 19 7c 2e 88 41 d3 0a 6f 95 b2 3c 57 e1 04 9d 28
+ f6 13 8a 4b c0 75 2d e9 36 51 ab 0e 7f 92 c4 68
+ 03 da 5e 71 b8 26 9f 4c e3 17 80 a5 3b 6d f2 09
+ 44 c9 1d 62 87 f0 2a 5b 98 e7 33 0c 76 bd 41 5c

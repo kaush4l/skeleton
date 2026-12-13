@@ -25,11 +25,7 @@ impl Rgba {
 
     /// As theme files write it: `#RRGGBB`, plus `AA` when not fully opaque.
     pub fn to_text(self) -> String {
-        if self.0 & 0xFF == 0xFF {
-            format!("#{:06X}", self.0 >> 8)
-        } else {
-            format!("#{:08X}", self.0)
-        }
+        if self.0 & 0xFF == 0xFF { format!("#{:06X}", self.0 >> 8) } else { format!("#{:08X}", self.0) }
     }
 }
 

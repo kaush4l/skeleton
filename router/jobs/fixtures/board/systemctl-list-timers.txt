@@ -1,0 +1,10 @@
+# synthetic: the shape of `systemctl list-units --all --type=timer --plain --no-legend` on a stock Ubuntu 24.04 (systemd 255); not recorded from the board, and the board runs no wick-schedule-* timers
+apt-daily-upgrade.timer      loaded active waiting Daily apt upgrade and clean activities
+apt-daily.timer              loaded active waiting Daily apt download activities
+dpkg-db-backup.timer         loaded active waiting Daily dpkg database backup timer
+e2scrub_all.timer            loaded active waiting Periodic ext4 Online Metadata Check for All Filesystems
+fstrim.timer                 loaded active waiting Discard unused filesystem blocks once a week
+logrotate.timer              loaded active waiting Daily rotation of log files
+man-db.timer                 loaded active waiting Daily man-db regeneration
+motd-news.timer              loaded active waiting Message of the Day
+systemd-tmpfiles-clean.timer loaded active waiting Daily Cleanup of Temporary Directories

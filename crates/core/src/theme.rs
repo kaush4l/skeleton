@@ -75,12 +75,7 @@ pub struct Row {
 impl Theme {
     /// A theme that sets nothing yet: every value is its default.
     pub fn new(name: &str) -> Theme {
-        Theme {
-            name: name.to_string(),
-            values: vec![vec![None; VARIATIONS.len()]; TOKENS.len()],
-            own: Vec::new(),
-            notes: Vec::new(),
-        }
+        Theme { name: name.to_string(), values: vec![vec![None; VARIATIONS.len()]; TOKENS.len()], own: Vec::new(), notes: Vec::new() }
     }
 
     /// The default theme: it sets nothing, so every value is its default.
@@ -106,9 +101,10 @@ impl Theme {
 
     /// A variation's place in `variations`, by its name, or why it has none.
     pub fn variation(&self, name: &str) -> Result<usize, String> {
-        self.variations().iter().position(|&known| known == name).ok_or_else(|| {
-            format!("{name}: not a variation {} has ({})", self.called(), self.variations().join(", "))
-        })
+        self.variations()
+            .iter()
+            .position(|&known| known == name)
+            .ok_or_else(|| format!("{name}: not a variation {} has ({})", self.called(), self.variations().join(", ")))
     }
 
     /// The name of the variation at `variation` in `variations`.
@@ -229,9 +225,8 @@ impl Theme {
         };
         // A value is read as its token's kind, which the token's default gives:
         // so a theme holds a colour only where the default holds one.
-        let setting = TOKENS[t].defaults[self.base(v)]
-            .read_like(value)
-            .map_err(|problem| format!("[{name}] {token} = \"{value}\": {problem}"))?;
+        let setting =
+            TOKENS[t].defaults[self.base(v)].read_like(value).map_err(|problem| format!("[{name}] {token} = \"{value}\": {problem}"))?;
         match v.checked_sub(VARIATIONS.len()) {
             None => self.values[t][v] = Some(setting),
             Some(own) => self.own[own].values[t] = Some(setting),
@@ -289,10 +284,9 @@ impl Document for Theme {
                         let from = pairs.iter().position(|(token, _)| token == FROM).map(|at| pairs.remove(at).1);
                         let made = match from {
                             Some(from) => theme.start_from(&key, &from),
-                            None => Err(format!(
-                                "{key}: not a base variation ({}), and gives no `from` to start from",
-                                VARIATIONS.join(", ")
-                            )),
+                            None => {
+                                Err(format!("{key}: not a base variation ({}), and gives no `from` to start from", VARIATIONS.join(", ")))
+                            }
                         };
                         if let Err(problem) = made {
                             theme.notes.push(problem);
@@ -417,16 +411,11 @@ mod tests {
 
     #[test]
     fn a_markdown_theme_reads_like_its_toml_twin() {
-        let toml = Theme::from_file(
-            "theme.toml",
-            "name = \"Twin\"\n[dark]\ncolor-accent = \"#33FF66\"\n[light]\ncolor-error = \"#C4001A\"\n",
-        )
-        .unwrap();
-        let markdown = Theme::from_file(
-            "theme.md",
-            "# Twin\n\n## dark\n- color-accent: #33FF66\n\n## light\n- color-error: #C4001A\n",
-        )
-        .unwrap();
+        let toml =
+            Theme::from_file("theme.toml", "name = \"Twin\"\n[dark]\ncolor-accent = \"#33FF66\"\n[light]\ncolor-error = \"#C4001A\"\n")
+                .unwrap();
+        let markdown =
+            Theme::from_file("theme.md", "# Twin\n\n## dark\n- color-accent: #33FF66\n\n## light\n- color-error: #C4001A\n").unwrap();
         assert_eq!(markdown, toml);
         assert_eq!(markdown.set_count(), 2);
     }
@@ -464,10 +453,7 @@ color-error = \"#FF0000\"
 
     #[test]
     fn a_file_name_no_format_has_is_refused() {
-        assert_eq!(
-            Theme::from_file("theme.yaml", "").unwrap_err(),
-            "theme.yaml: not a file this app reads (.toml, .md)"
-        );
+        assert_eq!(Theme::from_file("theme.yaml", "").unwrap_err(), "theme.yaml: not a file this app reads (.toml, .md)");
     }
 
     #[test]
@@ -549,10 +535,7 @@ color-error = \"#FF0000\"
     fn a_written_theme_reads_back_the_same_in_both_formats() {
         let mut theme = Theme::new("Say \"hi\"");
         theme
-            .set_values(&[
-                Change::new("light", "color-accent", "#0A6B1F"),
-                Change::new("dark", "color-accent-muted", "#33FF6633"),
-            ])
+            .set_values(&[Change::new("light", "color-accent", "#0A6B1F"), Change::new("dark", "color-accent-muted", "#33FF6633")])
             .unwrap();
         for file_name in crate::format::file_names("theme") {
             let text = theme.to_file(&file_name).unwrap();
@@ -606,11 +589,7 @@ color-error = \"#FF0000\"
         assert_eq!(theme.variations(), ["light", "dark", "dim"]);
         assert_eq!(theme.value(id::RADIUS_MD.0, 2).setting, Setting::Size(4.0));
         let problems = theme
-            .set_values(&[
-                Change::new("dark", "from", "light"),
-                Change::new("Dusk", "from", "dark"),
-                Change::new("dusk", "from", "dim"),
-            ])
+            .set_values(&[Change::new("dark", "from", "light"), Change::new("Dusk", "from", "dark"), Change::new("dusk", "from", "dim")])
             .unwrap_err();
         assert_eq!(
             problems,

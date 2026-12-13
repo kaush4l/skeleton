@@ -5,8 +5,8 @@
 
 use std::borrow::Cow;
 
-use skeleton_core::DEFAULT_FONT;
 use gpui::App;
+use skeleton_core::DEFAULT_FONT;
 
 /// The built-in font's file, compiled into the app. SIL Open Font License
 /// 1.1: fonts/amarante/OFL.txt travels with it.

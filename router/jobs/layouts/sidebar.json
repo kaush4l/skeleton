@@ -1,0 +1,1001 @@
+{
+  "id": "sidebar",
+  "title": "Side menu (OpenWrt LuCI order)",
+  "frame": "sidebar",
+  "follows": "OpenWrt",
+  "skin": "dark-bar",
+  "words": {
+    "uplink.way": "Protocol (DHCP or static on the cable, PPPoE, client Wi-Fi)",
+    "uplink.addressing": "Protocol: DHCP client / Static address",
+    "uplink.address": "IPv4 address / netmask",
+    "uplink.gateway": "IPv4 gateway",
+    "uplink.name_servers": "Use custom DNS servers",
+    "uplink.wifi_network": "ESSID (join network)",
+    "home-network.address": "IPv4 address / netmask (lan)",
+    "home-network.spanning_tree": "Enable STP",
+    "address-pool.first": "Start",
+    "address-pool.last": "Limit (here: the last address)",
+    "address-pool.lease_seconds": "Lease time",
+    "address-pool.fixed": "Static Leases",
+    "address-pool.options": "DHCP-Options (Advanced Settings)",
+    "home-network.networks": "Add new interface (bridge device, static address, DHCP server)",
+    "home-network.vlans": "Devices: Add device configuration (VLAN 802.1q)",
+    "name-lookup.servers": "DNS forwardings",
+    "name-lookup.local_names": "Hostnames",
+    "name-lookup.rebinding_protection": "Rebind protection",
+    "name-lookup.rebinding_exceptions": "Domain whitelist",
+    "name-lookup.local_domain": "Local domain",
+    "name-lookup.names_remembered": "Size of DNS query cache",
+    "name-lookup.domain_servers": "Forwards",
+    "name-lookup.records": "DNS records",
+    "name-lookup.dnssec": "DNSSEC",
+    "system.hostname": "Hostname",
+    "system.time_zone": "Timezone",
+    "system.ntp": "Enable NTP client",
+    "system.reboot": "Perform reboot",
+    "wireless-network.on": "Enable / Disable",
+    "wireless-network.name": "ESSID",
+    "wireless-network.password": "Key",
+    "wireless-network.security": "Encryption",
+    "wireless-network.band": "Mode / Band",
+    "wireless-network.channel": "Channel",
+    "wireless-network.width": "Width",
+    "wireless-network.hidden": "Hide ESSID",
+    "wireless-network.isolation": "Isolate Clients",
+    "wireless-network.most_devices": "Max. Associations",
+    "wireless-network.beacon_interval": "Beacon Interval",
+    "wireless-network.dtim_period": "DTIM Interval",
+    "wireless-network.transmit_power": "Maximum transmit power",
+    "wireless-network.neighbour_report": "802.11k RRM",
+    "wireless-network.transition_help": "802.11v BSS Transition Management",
+    "wireless-network.fast_roaming": "802.11r Fast Transition",
+    "wireless-network.radius_server": "RADIUS Authentication Server",
+    "wireless-network.radius_port": "RADIUS Authentication Port",
+    "wireless-network.radius_secret": "RADIUS Authentication Secret",
+    "wireless-network.guest_name": "ESSID (guest network)",
+    "wireless-network.survey": "Scan",
+    "gatekeeper.on": "Firewall (fw4)",
+    "gatekeeper.home": "Zone lan: Input / Forward",
+    "gatekeeper.uplink": "Zone wan: Input / Forward",
+    "gatekeeper.answer_pings": "Traffic rule Allow-Ping",
+    "gatekeeper.new_connections_per_second": "Limit (SYN flood protection)",
+    "address-sharing.share": "Masquerading",
+    "address-sharing.fix_packet_size": "MSS clamping",
+    "door-forwarding.doors": "Port Forwards",
+    "door-forwarding.hairpin": "Enable NAT Loopback",
+    "door-forwarding.pinholes": "Traffic Rules (IPv6, accept to one device)",
+    "traffic-shaping.download_kbit": "Download speed (ingress)",
+    "traffic-shaping.upload_kbit": "Upload speed (egress)",
+    "traffic-shaping.link": "Link Layer Adaptation",
+    "traffic-shaping.overhead_bytes": "Per Packet Overhead",
+    "road-map.roads": "Static IPv4 Routes",
+    "road-rules.rules": "IPv4 Rules",
+    "load-balancing.uplinks": "Interfaces and Members",
+    "health-checks.checks": "Tracking hostname or IP address",
+    "schedules.entries": "Scheduled Tasks (crontab)",
+    "hosting.provider": "Service",
+    "hosting.public_name": "Lookup Hostname",
+    "diagnostics.tool": "Ping / Traceroute / Nslookup",
+    "ipv6.local_prefix": "IPv6 ULA-Prefix",
+    "ipv6.delegated": "Delegate IPv6 prefixes (wan6: DHCPv6 client, Request IPv6-prefix)",
+    "ipv6.dhcpv6": "DHCPv6-Service (server / relay / disabled)",
+    "usage.count_devices": "Monitor per device"
+  },
+  "sections": [
+    {
+      "label": "Status",
+      "pages": [
+        {
+          "label": "Overview",
+          "job": "system",
+          "section": "status",
+          "part": "System",
+          "shows": "state",
+          "also": [
+            {
+              "job": "uplink",
+              "label": "Network (IPv4 / IPv6 Upstream)",
+              "section": "status"
+            },
+            {
+              "job": "devices",
+              "label": "DHCP Leases and Associated Stations",
+              "section": "list"
+            },
+            {
+              "job": "wireless-network",
+              "label": "Wireless",
+              "section": "radio"
+            },
+            {
+              "job": "board",
+              "label": "System (Model)",
+              "section": "identity"
+            }
+          ]
+        },
+        {
+          "label": "Routing",
+          "job": "road-map",
+          "section": "table",
+          "part": "Routes",
+          "shows": "state",
+          "also": [
+            {
+              "job": "devices",
+              "label": "ARP (neighbours)",
+              "section": "list"
+            }
+          ]
+        },
+        {
+          "label": "Firewall",
+          "job": "gatekeeper",
+          "section": "live"
+        },
+        {
+          "label": "System Log",
+          "job": "system",
+          "section": "logs"
+        },
+        {
+          "label": "System Log › System Log",
+          "job": "system",
+          "section": "logs"
+        },
+        {
+          "label": "System Log › Kernel Log",
+          "job": "system",
+          "section": "logs"
+        },
+        {
+          "label": "Babeld",
+          "not_planned": "Dynamic routing protocols are not planned."
+        },
+        {
+          "label": "Processes",
+          "job": "system",
+          "section": "processes"
+        },
+        {
+          "label": "Channel Analysis",
+          "job": "wireless-network",
+          "section": "scan"
+        },
+        {
+          "label": "xDSL (Stats, Spectrum)",
+          "not_planned": "There is no DSL hardware to drive."
+        },
+        {
+          "label": "Realtime Graphs › Load",
+          "job": "system",
+          "section": "status"
+        },
+        {
+          "label": "Realtime Graphs › Bandwidth",
+          "job": "usage",
+          "section": "now"
+        },
+        {
+          "label": "Realtime Graphs › Wireless",
+          "job": "devices",
+          "section": "details"
+        },
+        {
+          "label": "Realtime Graphs › Connections",
+          "job": "usage",
+          "section": "conntrack"
+        },
+        {
+          "label": "Realtime Graphs › Rate",
+          "job": "usage",
+          "section": "per-device"
+        },
+        {
+          "label": "VRRP",
+          "not_planned": "A spare router (VRRP) needs a second board to fail over to; there is one."
+        },
+        {
+          "label": "DAWN (Network Overview, Hearing Map)",
+          "job": "wireless-network",
+          "section": "roaming"
+        },
+        {
+          "label": "strongSwan IPsec",
+          "not_planned": "IPsec tunnels are not planned now."
+        },
+        {
+          "label": "Traffic Monitor",
+          "job": "usage",
+          "section": "history"
+        },
+        {
+          "label": "Traffic Monitor › Graphs",
+          "job": "usage",
+          "section": "history"
+        },
+        {
+          "label": "Traffic Monitor › Configuration",
+          "job": "usage",
+          "section": "settings"
+        },
+        {
+          "label": "WireGuard",
+          "job": "tunnel",
+          "section": "status"
+        },
+        {
+          "label": "SoftEther Status",
+          "not_planned": "SoftEther VPN is not planned."
+        },
+        {
+          "label": "MultiWAN Manager",
+          "job": "load-balancing",
+          "section": "status"
+        },
+        {
+          "label": "MultiWAN Manager › Overview",
+          "job": "load-balancing",
+          "section": "status"
+        },
+        {
+          "label": "MultiWAN Manager › Status",
+          "job": "health-checks",
+          "section": "history"
+        },
+        {
+          "label": "MultiWAN Manager › Diagnostics",
+          "job": "diagnostics",
+          "section": "ping"
+        },
+        {
+          "label": "MultiWAN Manager › Troubleshooting",
+          "job": "diagnostics",
+          "section": "doctor"
+        }
+      ]
+    },
+    {
+      "label": "System",
+      "pages": [
+        {
+          "label": "System",
+          "job": "system",
+          "section": "name"
+        },
+        {
+          "label": "System › Logging",
+          "job": "system",
+          "section": "remote-log"
+        },
+        {
+          "label": "Administration › Router Password",
+          "job": "admin-access",
+          "section": "password"
+        },
+        {
+          "label": "Administration › SSH Access",
+          "job": "admin-access",
+          "section": "ssh"
+        },
+        {
+          "label": "Administration › SSH-Keys",
+          "job": "admin-access",
+          "section": "ssh"
+        },
+        {
+          "label": "Administration › HTTP(S) Access",
+          "job": "admin-access",
+          "section": "https"
+        },
+        {
+          "label": "Administration › Repo Public Keys",
+          "job": "software",
+          "section": "repo-keys"
+        },
+        {
+          "label": "ACL Settings",
+          "job": "admin-access",
+          "section": "users"
+        },
+        {
+          "label": "Software",
+          "job": "software",
+          "section": "missing"
+        },
+        {
+          "label": "Startup",
+          "not_planned": "Starting arbitrary services and local scripts is never offered (no shell); the System page lists the services wick's ways use."
+        },
+        {
+          "label": "Scheduled Tasks",
+          "job": "schedules",
+          "section": "timetable"
+        },
+        {
+          "label": "Mount Points",
+          "not_planned": "Drives and file sharing belong to a later storage package."
+        },
+        {
+          "label": "Attended Sysupgrade",
+          "job": "software",
+          "section": "updates"
+        },
+        {
+          "label": "Attended Sysupgrade › Overview",
+          "job": "software",
+          "section": "updates"
+        },
+        {
+          "label": "Attended Sysupgrade › Configuration",
+          "job": "software",
+          "section": "settings"
+        },
+        {
+          "label": "LED Configuration",
+          "not_planned": "LEDs and pins are board-specific; revisit per board."
+        },
+        {
+          "label": "Backup / Flash Firmware",
+          "job": "backup",
+          "section": "save"
+        },
+        {
+          "label": "Custom Commands (Dashboard, Configure)",
+          "not_planned": "Running shell commands is never offered (no shell, every change is a plan of commands)."
+        },
+        {
+          "label": "File Browser",
+          "not_planned": "File sharing belongs to a later storage package."
+        },
+        {
+          "label": "File Manager",
+          "not_planned": "File sharing belongs to a later storage package."
+        },
+        {
+          "label": "Advanced Reboot",
+          "not_planned": "Booting from a second partition is board-specific."
+        },
+        {
+          "label": "Reboot",
+          "job": "system",
+          "section": "reboot"
+        }
+      ]
+    },
+    {
+      "label": "Services",
+      "pages": [
+        {
+          "label": "VRRP (Globals, IP Address, Route, URLs, Scripts, Interfaces, Peers, Instance, Servers, Sync Group, Notification)",
+          "not_planned": "A spare router (VRRP) needs a second board to fail over to; there is one."
+        },
+        {
+          "label": "Aria2 (Configuration, Files, Log)",
+          "not_planned": "Downloading belongs to a later media package."
+        },
+        {
+          "label": "Chrony",
+          "job": "system",
+          "section": "clock",
+          "also": [
+            {
+              "job": "time-server",
+              "label": "Serve time to the LAN (NTP server)"
+            }
+          ]
+        },
+        {
+          "label": "ACME certificates",
+          "job": "hosting",
+          "section": "certificates"
+        },
+        {
+          "label": "Dynamic DNS",
+          "job": "hosting",
+          "section": "public-name"
+        },
+        {
+          "label": "Privoxy WEB proxy",
+          "not_planned": "A filtering web proxy cannot see inside HTTPS; blocking ads by name is the Blocklist page."
+        },
+        {
+          "label": "Adblock",
+          "job": "blocklist"
+        },
+        {
+          "label": "Adblock › Shield (what is on, what it costs)",
+          "job": "blocklist",
+          "section": "shield"
+        },
+        {
+          "label": "Adblock › Devices that skip it",
+          "job": "blocklist",
+          "section": "exempt"
+        },
+        {
+          "label": "Adblock › Overview",
+          "job": "blocklist",
+          "section": "lists"
+        },
+        {
+          "label": "Adblock › Edit Allowlist",
+          "job": "blocklist",
+          "section": "allow"
+        },
+        {
+          "label": "Adblock › Edit Blocklist",
+          "job": "blocklist",
+          "section": "block"
+        },
+        {
+          "label": "Adblock › Custom Feed Editor",
+          "job": "blocklist",
+          "section": "lists"
+        },
+        {
+          "label": "Adblock › DNS Report",
+          "job": "blocklist",
+          "section": "report"
+        },
+        {
+          "label": "Adblock › Log View",
+          "job": "system",
+          "section": "logs"
+        },
+        {
+          "label": "banIP (Overview, Edit Allowlist, Edit Blocklist, Custom Feed Editor, Set Reporting, Firewall Log, Processing Log)",
+          "job": "gatekeeper",
+          "section": "ip-sets"
+        },
+        {
+          "label": "HDD Idle",
+          "not_planned": "Drives belong to a later storage package."
+        },
+        {
+          "label": "NextDNS (Overview, Logs)",
+          "job": "name-lookup",
+          "section": "upstream"
+        },
+        {
+          "label": "QoS over Nftables",
+          "job": "traffic-shaping",
+          "section": "per-device"
+        },
+        {
+          "label": "p910nd - Printer server",
+          "not_planned": "Printer sharing belongs to a later package."
+        },
+        {
+          "label": "Tor onion router (Tor Onion Services, Tor Onion router)",
+          "not_planned": "Anonymity networks and proxies are not a router job."
+        },
+        {
+          "label": "Travelmate",
+          "job": "uplink",
+          "section": "wifi"
+        },
+        {
+          "label": "Travelmate › Overview",
+          "job": "uplink",
+          "section": "status"
+        },
+        {
+          "label": "Travelmate › Wireless Stations",
+          "job": "uplink",
+          "section": "wifi"
+        },
+        {
+          "label": "Travelmate › Log View",
+          "job": "system",
+          "section": "logs"
+        },
+        {
+          "label": "LLDP (Status, Settings)",
+          "not_planned": "Neighbour discovery protocols are not planned now."
+        },
+        {
+          "label": "Bandwidth Monitor",
+          "job": "usage"
+        },
+        {
+          "label": "Bandwidth Monitor › Display",
+          "job": "usage",
+          "section": "per-device"
+        },
+        {
+          "label": "Bandwidth Monitor › Configuration",
+          "job": "usage",
+          "section": "settings"
+        },
+        {
+          "label": "Bandwidth Monitor › Backup",
+          "job": "backup",
+          "section": "save"
+        },
+        {
+          "label": "HTTPS DNS Proxy",
+          "job": "name-lookup",
+          "section": "doh"
+        },
+        {
+          "label": "Policy Routing",
+          "job": "road-rules",
+          "section": "by-device"
+        },
+        {
+          "label": "Policy Routing › Rules by port or protocol (marks)",
+          "job": "gatekeeper",
+          "section": "marks"
+        },
+        {
+          "label": "Watchcat",
+          "job": "health-checks",
+          "section": "recovery",
+          "part": "Watchcat",
+          "also": [
+            {
+              "job": "schedules",
+              "label": "Periodic reboot",
+              "section": "reboot"
+            }
+          ]
+        },
+        {
+          "label": "Wake on LAN",
+          "job": "devices",
+          "section": "wake"
+        },
+        {
+          "label": "AdBlock Fast",
+          "job": "blocklist",
+          "section": "lists"
+        },
+        {
+          "label": "CoovaChilli",
+          "not_planned": "A captive portal for guests is not planned now; the Guest network page covers guest access."
+        },
+        {
+          "label": "frp Client",
+          "not_planned": "Not planned: the Hosting page covers reaching a home service from outside."
+        },
+        {
+          "label": "frp Server",
+          "not_planned": "Not planned: a relay server for others is not a home router's job."
+        },
+        {
+          "label": "Network Shares",
+          "not_planned": "File sharing belongs to a later storage package."
+        },
+        {
+          "label": "miniDLNA",
+          "not_planned": "Media serving belongs to a later media package."
+        },
+        {
+          "label": "NATMap",
+          "not_planned": "Not planned: the Hosting page covers reaching a home service from outside."
+        },
+        {
+          "label": "Network UPS Tools (NUT Server, NUT Monitor, NUT CGI)",
+          "not_planned": "Extra servers such as UPS tools are not router jobs."
+        },
+        {
+          "label": "omcproxy",
+          "not_planned": "Group TV (multicast routing) is not planned: there is no IPTV provider to test against."
+        },
+        {
+          "label": "RP PPPoE Relay",
+          "not_planned": "A dial-in (PPPoE) server or relay is an internet provider's job."
+        },
+        {
+          "label": "RP PPPoE Server",
+          "not_planned": "A dial-in (PPPoE) server is an internet provider's job."
+        },
+        {
+          "label": "SmartDNS",
+          "not_planned": "Another name resolver is not planned; the Name lookup page covers the job."
+        },
+        {
+          "label": "SNMPD",
+          "not_planned": "Long-term monitoring exports would add another listener; the JSON API and MCP look already serve reads."
+        },
+        {
+          "label": "Squid",
+          "not_planned": "Anonymity networks and proxies are not a router job."
+        },
+        {
+          "label": "Tinyproxy",
+          "not_planned": "Anonymity networks and proxies are not a router job."
+        },
+        {
+          "label": "Transmission",
+          "not_planned": "Downloading belongs to a later media package."
+        },
+        {
+          "label": "Terminal (Terminal, Config)",
+          "not_planned": "A web terminal is never offered (no shell, every change is a plan of commands)."
+        },
+        {
+          "label": "udpxy",
+          "not_planned": "Group TV (multicast routing) is not planned: there is no IPTV provider to test against."
+        },
+        {
+          "label": "uHTTPd",
+          "job": "admin-access",
+          "section": "https"
+        },
+        {
+          "label": "UPnP IGD & PCP",
+          "job": "door-forwarding",
+          "section": "auto"
+        },
+        {
+          "label": "wifischedule",
+          "job": "schedules",
+          "section": "wifi-off"
+        },
+        {
+          "label": "Reverse proxy",
+          "job": "hosting",
+          "section": "reverse-proxy"
+        }
+      ]
+    },
+    {
+      "label": "Network",
+      "pages": [
+        {
+          "label": "Interfaces",
+          "job": "home-network",
+          "part": "Interface lan",
+          "fields": [
+            "address",
+            "spanning_tree",
+            "networks",
+            "vlans"
+          ],
+          "also": [
+            {
+              "job": "uplink",
+              "label": "Interface wan: Protocol",
+              "section": "kind"
+            },
+            {
+              "job": "tunnel",
+              "label": "Interface wg0: WireGuard (peers)",
+              "section": "wireguard"
+            },
+            {
+              "job": "ipv6",
+              "label": "Interface wan6 and lan IPv6",
+              "section": "uplink-v6"
+            },
+            {
+              "job": "address-pool",
+              "label": "Interface lan: DHCP Server",
+              "fields": [
+                "first",
+                "last",
+                "lease_seconds",
+                "options"
+              ]
+            },
+            {
+              "job": "gatekeeper",
+              "label": "Interface lan and wan: Firewall Settings (zones)",
+              "section": "zones",
+              "fields": [
+                "home",
+                "uplink"
+              ]
+            }
+          ]
+        },
+        {
+          "label": "Wireless",
+          "job": "wireless-network",
+          "part": "Wireless Overview: radio0",
+          "also": [
+            {
+              "job": "uplink",
+              "label": "Scan and Join Network (client)",
+              "section": "wifi",
+              "fields": [
+                "wifi_network",
+                "wifi_security",
+                "wifi_password"
+              ]
+            },
+            {
+              "job": "guest-network",
+              "label": "Add a second network (guest)"
+            }
+          ]
+        },
+        {
+          "label": "Switch",
+          "job": "home-network",
+          "section": "vlans"
+        },
+        {
+          "label": "Routing",
+          "job": "road-map",
+          "section": "routes",
+          "part": "Static IPv4 Routes",
+          "also": [
+            {
+              "job": "road-rules",
+              "label": "IPv4 Rules",
+              "section": "by-device"
+            }
+          ]
+        },
+        {
+          "label": "DHCP and DNS",
+          "job": "name-lookup",
+          "section": "upstream",
+          "part": "General Settings, Forwards, Cache (DNS)",
+          "also": [
+            {
+              "job": "address-pool",
+              "label": "Static Leases",
+              "section": "fixed",
+              "fields": [
+                "fixed"
+              ]
+            },
+            {
+              "job": "address-pool",
+              "label": "Interface lan: DHCP range",
+              "fields": [
+                "first",
+                "last",
+                "lease_seconds",
+                "options"
+              ]
+            }
+          ]
+        },
+        {
+          "label": "Diagnostics",
+          "job": "diagnostics",
+          "section": "ping"
+        },
+        {
+          "label": "SQM QoS",
+          "job": "traffic-shaping",
+          "section": "line"
+        },
+        {
+          "label": "DAWN",
+          "not_planned": "Not planned: the Wireless network page covers roaming (802.11k/v)."
+        },
+        {
+          "label": "Firewall",
+          "job": "gatekeeper"
+        },
+        {
+          "label": "Firewall › General Settings",
+          "job": "gatekeeper",
+          "section": "zones",
+          "part": "Zones",
+          "also": [
+            {
+              "job": "address-sharing",
+              "label": "Zone wan: Masquerading and MSS clamping",
+              "section": "masquerade",
+              "fields": [
+                "share",
+                "fix_packet_size"
+              ]
+            }
+          ]
+        },
+        {
+          "label": "Interfaces › wan › Advanced Settings (Override MAC address, Override MTU)",
+          "job": "uplink",
+          "section": "mac-clone"
+        },
+        {
+          "label": "Interfaces › Devices (VLAN 802.1q on the wan port)",
+          "job": "uplink",
+          "section": "vlan"
+        },
+        {
+          "label": "Interfaces › wan › Protocol: ModemManager (LTE)",
+          "job": "uplink",
+          "section": "modem"
+        },
+        {
+          "label": "Interfaces › Protocol: IPv6-in-IPv4 (6in4, 6rd)",
+          "job": "ipv6",
+          "section": "tunnels"
+        },
+        {
+          "label": "Firewall › Zones › IPv6 Masquerading (NAT66)",
+          "job": "ipv6",
+          "section": "nptv6"
+        },
+        {
+          "label": "Firewall › Port Forwards",
+          "job": "door-forwarding",
+          "section": "forwards"
+        },
+        {
+          "label": "Firewall › Traffic Rules (IPv6 pinholes)",
+          "job": "door-forwarding",
+          "section": "pinholes"
+        },
+        {
+          "label": "Firewall › Traffic Rules",
+          "job": "gatekeeper",
+          "section": "rules",
+          "part": "Traffic Rules",
+          "also": [
+            {
+              "job": "access-rules",
+              "label": "Time Restrictions (per device)",
+              "section": "block-device"
+            }
+          ]
+        },
+        {
+          "label": "Firewall › NAT Rules",
+          "job": "address-sharing",
+          "section": "snat"
+        },
+        {
+          "label": "Firewall › IP Sets",
+          "job": "gatekeeper",
+          "section": "ip-sets"
+        },
+        {
+          "label": "Firewall › Hardening presets",
+          "job": "gatekeeper",
+          "section": "presets"
+        },
+        {
+          "label": "Firewall › Known bad address lists (Spamhaus DROP)",
+          "job": "gatekeeper",
+          "section": "known-lists"
+        },
+        {
+          "label": "Firewall › BCP38",
+          "job": "gatekeeper",
+          "section": "shields"
+        },
+        {
+          "label": "Firewall › Logged drops (kernel log)",
+          "job": "gatekeeper",
+          "section": "log"
+        },
+        {
+          "label": "Firewall › Custom Rules",
+          "not_planned": "Raw firewall rule text skips check and plan, and could inject rules; every rule is made from checked values."
+        },
+        {
+          "label": "Usteer",
+          "job": "wireless-network",
+          "section": "roaming"
+        },
+        {
+          "label": "MultiWAN Manager",
+          "job": "load-balancing"
+        },
+        {
+          "label": "MultiWAN Manager › Globals",
+          "job": "load-balancing",
+          "section": "policy"
+        },
+        {
+          "label": "MultiWAN Manager › Interface",
+          "job": "load-balancing",
+          "section": "uplinks",
+          "part": "Interfaces",
+          "also": [
+            {
+              "job": "health-checks",
+              "label": "Tracking",
+              "section": "checks"
+            }
+          ]
+        },
+        {
+          "label": "MultiWAN Manager › Member",
+          "job": "load-balancing",
+          "section": "uplinks"
+        },
+        {
+          "label": "MultiWAN Manager › Policy",
+          "job": "load-balancing",
+          "section": "policy"
+        },
+        {
+          "label": "MultiWAN Manager › Rule",
+          "job": "load-balancing",
+          "section": "rules"
+        },
+        {
+          "label": "MultiWAN Manager › Notify",
+          "job": "health-checks",
+          "section": "notify"
+        },
+        {
+          "label": "EoIP tunnel",
+          "not_planned": "EoIP and similar tunnels are not planned."
+        },
+        {
+          "label": "QoS",
+          "job": "traffic-shaping",
+          "section": "priorities"
+        }
+      ]
+    },
+    {
+      "label": "VPN",
+      "pages": [
+        {
+          "label": "WireGuard (added: peers, kill switch, policy routing)",
+          "job": "tunnel",
+          "section": "wireguard",
+          "part": "WireGuard: interface and peers",
+          "also": [
+            {
+              "job": "gatekeeper",
+              "label": "Kill switch (pbr: strict enforcement; here a mark rule with only wg0)",
+              "section": "marks",
+              "fields": [
+                "mark_rules"
+              ]
+            },
+            {
+              "job": "road-rules",
+              "label": "Policy Routing: which devices use the tunnel",
+              "section": "by-device"
+            }
+          ]
+        },
+        {
+          "label": "Cloudflare Zero Trust Tunnel (Configuration, Tunnels, Log)",
+          "not_planned": "Not planned now; the Hosting page compares ways to reach a home service from outside."
+        },
+        {
+          "label": "Libreswan IPSec (Overview, IPSec Globals, IPSec Proposals, IPSec Tunnels)",
+          "not_planned": "IPsec tunnels are not planned now."
+        },
+        {
+          "label": "strongSwan IPsec",
+          "not_planned": "IPsec tunnels are not planned now."
+        },
+        {
+          "label": "OpenVPN",
+          "job": "tunnel",
+          "section": "openvpn"
+        }
+      ]
+    },
+    {
+      "label": "Statistics",
+      "pages": [
+        {
+          "label": "Graphs",
+          "job": "usage",
+          "section": "history",
+          "part": "Traffic",
+          "shows": "state",
+          "also": [
+            {
+              "job": "system",
+              "label": "System load",
+              "section": "status"
+            }
+          ]
+        },
+        {
+          "label": "Setup",
+          "not_planned": "Long-term monitoring exports (collectd) would add another listener; the JSON API and MCP look already serve reads."
+        }
+      ]
+    }
+  ]
+}

@@ -13,10 +13,10 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::Cursor;
 use std::sync::Arc;
 
-use skeleton_core::{PictureName, id};
 use gpui::{App, Bounds, DevicePixels, Global, ObjectFit, Pixels, RenderImage, Size};
 use image::imageops::FilterType;
 use image::{Frame, ImageFormat, ImageReader, Limits, RgbaImage};
+use skeleton_core::{PictureName, id};
 
 use crate::bridge::CurrentLook;
 use crate::state::Picture;
@@ -110,10 +110,8 @@ impl Background {
         // code is compiled in the crate that calls it, and this crate is not
         // optimised in a debug build. Measured in the browser, for one shipped
         // picture: 700 ms that way, 60 ms this way.
-        let frosted = decoded
-            .resize_exact(frosted_width, frosted_height, FilterType::Triangle)
-            .fast_blur(sigma(blur, frosted_width))
-            .into_rgba8();
+        let frosted =
+            decoded.resize_exact(frosted_width, frosted_height, FilterType::Triangle).fast_blur(sigma(blur, frosted_width)).into_rgba8();
 
         let sharp = drawable(decoded.into_rgba8());
         Ok(Background { picture: name, hash: hash_of(&picture.bytes), blur, size: sharp.size(0), sharp, frosted: drawable(frosted) })
@@ -301,7 +299,11 @@ mod tests {
     fn every_shipped_picture_can_be_read() {
         for shipped in skeleton_core::SHIPPED {
             for &(file, bytes) in shipped.pictures {
-                Background::make(&Picture { theme: shipped.name.to_string(), name: PictureName::from_file(file).unwrap(), bytes: bytes.into() }, 2.5).unwrap();
+                Background::make(
+                    &Picture { theme: shipped.name.to_string(), name: PictureName::from_file(file).unwrap(), bytes: bytes.into() },
+                    2.5,
+                )
+                .unwrap();
             }
         }
     }
@@ -333,7 +335,11 @@ mod browser_tests {
         for shipped in skeleton_core::SHIPPED {
             for &(file, bytes) in shipped.pictures {
                 let start = Date::now();
-                Background::make(&Picture { theme: shipped.name.to_string(), name: PictureName::from_file(file).unwrap(), bytes: bytes.into() }, 2.5).unwrap();
+                Background::make(
+                    &Picture { theme: shipped.name.to_string(), name: PictureName::from_file(file).unwrap(), bytes: bytes.into() },
+                    2.5,
+                )
+                .unwrap();
                 // The slow case the spec asks to measure: decoding and blurring in wasm.
                 wasm_bindgen_test::console_log!("{file}: made in {} ms", Date::now() - start);
             }

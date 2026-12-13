@@ -1,0 +1,24 @@
+phy#1
+	Interface wlx020000000a90
+		ifindex 34
+		wdev 0x100000001
+		addr 02:00:00:00:00:09
+		ssid Hotel-Guest
+		type managed
+		channel 40 (5200 MHz), width: 40 MHz, center1: 5190 MHz
+		txpower 3.00 dBm
+		multicast TXQ:
+			qsz-byt	qsz-pkt	flows	drops	marks	overlmt	hashcol	tx-bytes	tx-packets
+			0	0	0	0	0	0	0	0		0
+phy#0
+	Interface wlp3s0
+		ifindex 3
+		wdev 0x1
+		addr 02:00:00:00:00:04
+		ssid Wick
+		type AP
+		channel 149 (5745 MHz), width: 80 MHz, center1: 5775 MHz
+		txpower 15.00 dBm
+		multicast TXQ:
+			qsz-byt	qsz-pkt	flows	drops	marks	overlmt	hashcol	tx-bytes	tx-packets
+			0	0	0	0	0	0	0	0		0

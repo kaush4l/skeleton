@@ -1,0 +1,4 @@
+# synthetic: what `nmcli -t -f connection.interface-name,ipv4.method,ipv4.addresses connection show wick-lan` prints for the board's shared home profile (NetworkManager 1.46.0); not recorded from the board
+connection.interface-name:br-wick
+ipv4.method:shared
+ipv4.addresses:10.77.0.1/24

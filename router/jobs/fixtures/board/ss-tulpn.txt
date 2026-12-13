@@ -1,0 +1,26 @@
+udp UNCONN 0      0                                     0.0.0.0:59138 0.0.0.0:*                                          
+udp UNCONN 0      0                                     0.0.0.0:35399 0.0.0.0:*                                          
+udp UNCONN 0      0                                     0.0.0.0:53245 0.0.0.0:*                                          
+udp UNCONN 0      0                                     0.0.0.0:5353  0.0.0.0:*                                          
+udp UNCONN 0      0                                   10.77.0.1:53    0.0.0.0:*                                          
+udp UNCONN 0      0                                  127.0.0.54:53    0.0.0.0:*                                          
+udp UNCONN 0      0                               127.0.0.53%lo:53    0.0.0.0:*                                          
+udp UNCONN 0      0                                     0.0.0.0:67    0.0.0.0:*                                          
+udp UNCONN 0      0                                     0.0.0.0:41641 0.0.0.0:*                                          
+udp UNCONN 0      0                                        [::]:44849    [::]:*                                          
+udp UNCONN 0      0                                        [::]:5353     [::]:*                                          
+udp UNCONN 0      0                                        [::]:41641    [::]:*                                          
+tcp LISTEN 0      32                                  10.77.0.1:53    0.0.0.0:*                                          
+tcp LISTEN 0      4096                            127.0.0.53%lo:53    0.0.0.0:*                                          
+tcp LISTEN 0      4096                               127.0.0.54:53    0.0.0.0:*                                          
+tcp LISTEN 0      4096                                127.0.0.1:9999  0.0.0.0:*                                          
+tcp LISTEN 0      4096                 100.64.0.10%tailscale0:62214 0.0.0.0:*                                          
+tcp LISTEN 0      4096                                127.0.0.1:631   0.0.0.0:*                                          
+tcp LISTEN 0      4096                                127.0.0.1:8800  0.0.0.0:* users:(("arduino-app-cli",pid=2581,fd=7))
+tcp LISTEN 0      4096                                  0.0.0.0:22    0.0.0.0:*                                          
+tcp LISTEN 0      4096                                127.0.0.1:40497 0.0.0.0:*                                          
+tcp LISTEN 0      4096                                127.0.0.1:7500  0.0.0.0:*                                          
+tcp LISTEN 0      4096                                127.0.0.1:5683  0.0.0.0:* users:(("arduino-cloud-c",pid=1981,fd=8))
+tcp LISTEN 0      4096                                     [::]:22       [::]:*                                          
+tcp LISTEN 0      4096   [fd7a:115c:a1e0::0:10]%tailscale0:60490    [::]:*                                          
+tcp LISTEN 0      4096                                    [::1]:631      [::]:*                                          

@@ -3,6 +3,10 @@ how far the person may drag them, and whether a column floats over the
 content. Sizes are px. Pages say only what goes in each region; this file
 says how the regions behave, for every page at once.
 
+The list of pages names the router's pages, in the order its own
+Dashboard listed them; the skeleton's Gallery and Showcase stay pages (the
+check draws them) but are not listed in this app.
+
 A narrow window needs no rule of its own: these numbers decide. The content
 keeps its `min`. When it cannot, the end column narrows towards its `min`,
 then the start column does; when even that is short, the end column folds
@@ -18,6 +22,7 @@ columns take what is left.
 ## start
 - width: 240
 - shows: pages
+- pages: home as Dashboard, status, control, household, plans, learn, dev as Developer
 - min: 160
 - max: 420
 - resizable: yes

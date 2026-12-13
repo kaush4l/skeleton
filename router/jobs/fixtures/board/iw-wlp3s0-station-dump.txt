@@ -1,0 +1,31 @@
+Station 02:00:00:00:00:0d (on wlp3s0)
+	inactive time:	9982 ms
+	rx bytes:	3222855
+	rx packets:	7476
+	tx bytes:	106843693
+	tx packets:	85006
+	tx retries:	0
+	tx failed:	3
+	rx drop misc:	0
+	signal:  	-46 [-46] dBm
+	signal avg:	111 dBm
+	tx bitrate:	6.0 MBit/s
+	tx duration:	0 us
+	rx bitrate:	480.3 MBit/s 80MHz HE-MCS 9 HE-NSS 1 HE-GI 0 HE-DCM 0
+	rx duration:	394184 us
+	last ack signal:123 dBm
+	avg ack signal:	-11 dBm
+	authorized:	yes
+	authenticated:	yes
+	associated:	yes
+	preamble:	long
+	WMM/WME:	yes
+	MFP:		yes
+	TDLS peer:	no
+	DTIM period:	2
+	beacon interval:100
+	short slot time:yes
+	connected time:	394 seconds
+	associated at [boottime]:	75422.740s
+	associated at:	1796084963754 ms
+	current time:	1796085357455 ms

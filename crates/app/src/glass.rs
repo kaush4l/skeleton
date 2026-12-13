@@ -4,8 +4,8 @@
 //! our frost shows the background, never the canvas, so glass on glass
 //! would read as a hole through the canvas.
 
-use skeleton_core::{Look, id};
 use gpui::{BorderStyle, Bounds, Corners, Hsla, Pixels, Window, fill, px, quad};
+use skeleton_core::{Look, id};
 
 use crate::background::Background;
 

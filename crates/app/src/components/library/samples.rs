@@ -98,11 +98,7 @@ const SAMPLES: &[(&str, Draw)] = &[
     ("pagination", |_, _, _| Pagination::new("pages").current_page(2).total_pages(9).into_any_element()),
     ("progress", |_, _, _| div().w_full().max_w(px(320.)).child(Progress::new("progress").value(60.)).into_any_element()),
     ("radio", |_, _, _| {
-        v_flex()
-            .gap_2()
-            .child(Radio::new("light").label("Light").checked(true))
-            .child(Radio::new("dark").label("Dark"))
-            .into_any_element()
+        v_flex().gap_2().child(Radio::new("light").label("Light").checked(true)).child(Radio::new("dark").label("Dark")).into_any_element()
     }),
     ("rating", |_, _, _| Rating::new("rating").value(3).max(5).into_any_element()),
     ("separator", |_, _, _| {

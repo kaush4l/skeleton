@@ -42,17 +42,14 @@ impl Format for Markdown {
                 }
             } else if let Some(pair) = line.strip_prefix("- ") {
                 match (pair.split_once(':'), file.sections.last_mut()) {
-                    (Some((key, value)), Some(section)) => section.pairs.push(Pair {
-                        key: key.trim().to_string(),
-                        value: value.trim().to_string(),
-                        is_default: false,
-                    }),
+                    (Some((key, value)), Some(section)) => {
+                        section.pairs.push(Pair { key: key.trim().to_string(), value: value.trim().to_string(), is_default: false })
+                    }
                     (Some(_), None) => file.problems.push(format!("line {number}: a value before any `## section`")),
                     (None, _) => file.problems.push(format!("line {number}: `{line}` is not `- key: value`")),
                 }
             } else {
-                file.problems
-                    .push(format!("line {number}: `{line}` is not `# name`, `## section`, `- key: value` or a comment"));
+                file.problems.push(format!("line {number}: `{line}` is not `# name`, `## section`, `- key: value` or a comment"));
             }
         }
         file

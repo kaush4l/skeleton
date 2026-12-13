@@ -69,10 +69,7 @@ impl Sqlite {
 
 impl Store for Sqlite {
     fn read(&self, name: &str) -> Option<Found> {
-        let row = self
-            .connection
-            .query_row("SELECT tree FROM documents WHERE name = ?1", [name], |row| row.get::<_, String>(0))
-            .optional();
+        let row = self.connection.query_row("SELECT tree FROM documents WHERE name = ?1", [name], |row| row.get::<_, String>(0)).optional();
         let (tree, notes) = match row {
             Ok(None) => return None,
             Ok(Some(json)) => match serde_json::from_str(&json) {
@@ -101,10 +98,8 @@ impl Store for Sqlite {
         let prefix = format!("{folder}/");
         let Ok(mut statement) = self.connection.prepare("SELECT name FROM documents ORDER BY name") else { return Vec::new() };
         let Ok(rows) = statement.query_map([], |row| row.get::<_, String>(0)) else { return Vec::new() };
-        let mut names: Vec<String> = rows
-            .flatten()
-            .filter_map(|name| Some(name.strip_prefix(&prefix)?.split('/').next()?.to_string()))
-            .collect();
+        let mut names: Vec<String> =
+            rows.flatten().filter_map(|name| Some(name.strip_prefix(&prefix)?.split('/').next()?.to_string())).collect();
         names.dedup();
         names
     }

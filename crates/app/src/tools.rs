@@ -19,11 +19,13 @@
 use std::collections::BTreeMap;
 
 use base64::Engine;
-use skeleton_core::ui::{Data, Place};
-use skeleton_core::{Change, Document, MOST_PICTURE_BYTES, Page, Placed, PictureName, Preferences, Record, Records, Region, Theme, plain, readable};
 use schemars::{JsonSchema, Schema};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use skeleton_core::ui::{Data, Place};
+use skeleton_core::{
+    Change, Document, MOST_PICTURE_BYTES, Page, PictureName, Placed, Preferences, Record, Records, Region, Theme, plain, readable,
+};
 
 use crate::describe::{self, Description};
 use crate::store::Store;
@@ -454,6 +456,117 @@ tool! {
     }
 }
 
+tool! {
+    /// Open a file of the book on the Learn page: a link's address, read
+    /// from the file open now (or from the book's folder when it starts
+    /// with "/"). Left out, the book's first file. Only the book's own
+    /// Markdown files open.
+    fn open_document(
+        store: &dyn Store,
+        /// E.g. "06-dhcp.md", "../05-addresses.md" or "/book/07-dns.md".
+        path: Option<String>,
+    ) -> Result<String, String> {
+        let now = crate::live::reading(store);
+        let file = match path.as_deref() {
+            None => crate::book::BOOK.first().map(|(file, _)| file.to_string()).unwrap_or_default(),
+            Some(path) => skeleton_core::book::resolve(&now, path).ok_or_else(|| format!("{path}: not a file of the book"))?,
+        };
+        if !crate::book::BOOK.iter().any(|(known, _)| *known == file) {
+            return Err(format!("{file}: not a file of the book"));
+        }
+        store.write(crate::live::READING, None, &serde_json::json!({ "book": { "path": file } }), &Value::Null)?;
+        Ok(format!("reading {file}"))
+    }
+}
+
+tool! {
+    /// Pick the router the pages show and act on, by the address its server
+    /// answers at; give none (or "") to show the demo. An address with no
+    /// scheme is read over TLS (https://). The pages read it every two
+    /// seconds.
+    fn connect_router(
+        store: &dyn Store,
+        /// E.g. "https://192.168.1.1:8443", or "http://127.0.0.1:8088" for
+        /// a router run on this machine.
+        address: Option<String>,
+    ) -> Result<String, String> {
+        let address = address.map(|address| address.trim().trim_end_matches('/').to_string()).filter(|address| !address.is_empty());
+        let address = address.map(|address| match address.contains("://") {
+            true => address,
+            false => format!("https://{address}"),
+        });
+        if let Some(address) = address.as_deref().filter(|address| !address.starts_with("http://") && !address.starts_with("https://")) {
+            return Err(format!("{address}: a router's address starts with http:// or https://"));
+        }
+        let mut preferences: Preferences = state::changeable(state::read_or_new(store, state::PREFERENCES))?;
+        preferences.router.address = address.clone();
+        state::write(store, state::PREFERENCES, None, &preferences)?;
+        Ok(address.map_or("showing the demo".to_string(), |address| format!("reading {address}")))
+    }
+}
+
+/// Ask the router to do one thing: the refresher sends it (store/remote.rs).
+fn ask_router(store: &dyn Store, route: String, what: &str) -> Result<String, String> {
+    if store.read(crate::store::remote::LINK).is_none() {
+        return Err("No router is connected here, so nothing is asked of one.".to_string());
+    }
+    let ask = serde_json::json!({ "route": route, "body": {} });
+    store.write(crate::store::remote::ASK, None, &ask, &Value::Null)?;
+    Ok(format!("asked the router to {what}"))
+}
+
+/// A plan's id as part of a route: letters, digits and dashes only.
+fn plan_route(plan: &str, step: &str) -> Result<String, String> {
+    match !plan.is_empty() && plan.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+        true => Ok(format!("/api/plans/{plan}/{step}")),
+        false => Err(format!("{plan:?}: a plan's id is letters, digits and dashes")),
+    }
+}
+
+tool! {
+    /// Apply a change the router worked out and waits on. It runs now; then
+    /// it waits to be kept, and the router undoes it by itself when nobody
+    /// keeps it. A high-impact change asks for the password on the router's
+    /// own page first.
+    fn apply_plan(
+        store: &dyn Store,
+        /// The plan's id, as the router lists it, e.g. "p1".
+        plan: String,
+    ) -> Result<String, String> {
+        ask_router(store, plan_route(&plan, "apply")?, "apply the change")
+    }
+}
+
+tool! {
+    /// Turn down a change the router worked out: nothing runs.
+    fn decline_plan(
+        store: &dyn Store,
+        /// The plan's id, as the router lists it, e.g. "p1".
+        plan: String,
+    ) -> Result<String, String> {
+        ask_router(store, plan_route(&plan, "decline")?, "turn the change down")
+    }
+}
+
+tool! {
+    /// Keep the change applied last: its new settings are saved, and the
+    /// router stops waiting to undo it.
+    fn keep_change(
+        store: &dyn Store,
+    ) -> Result<String, String> {
+        ask_router(store, "/api/keep".to_string(), "keep the change")
+    }
+}
+
+tool! {
+    /// Undo the change applied last, now: the router is put back as it was.
+    fn undo_change(
+        store: &dyn Store,
+    ) -> Result<String, String> {
+        ask_router(store, "/api/undo".to_string(), "undo the change")
+    }
+}
+
 /// The folder a theme's name gives: its letters a-z and digits in lower
 /// case, one `-` for each run of anything else ("Deep Ocean" → `deep-ocean`).
 /// So no name can point outside `themes`. The name of a theme the app ships
@@ -544,7 +657,23 @@ mod tests {
     fn every_tool_is_described_and_called_by_its_name() {
         let tools = list();
         let names: Vec<_> = tools.iter().map(|tool| tool.name).collect();
-        assert_eq!(names, ["list_components", "place_component", "save_data", "save_theme", "set_preferences", "share_theme"]);
+        assert_eq!(
+            names,
+            [
+                "apply_plan",
+                "connect_router",
+                "decline_plan",
+                "keep_change",
+                "list_components",
+                "open_document",
+                "place_component",
+                "save_data",
+                "save_theme",
+                "set_preferences",
+                "share_theme",
+                "undo_change"
+            ]
+        );
         for tool in &tools {
             assert!(!tool.description.is_empty(), "{}: no description", tool.name);
             assert!(!tool.description.contains('\n'), "{}: a line break inside a sentence", tool.name);
@@ -563,15 +692,22 @@ mod tests {
     #[test]
     fn a_record_kept_is_shown_until_it_is_removed() {
         let store = Sqlite::in_memory();
-        let titles = || state::load(&store, &[]).data.records("projects").iter().map(|record| record.words("title").to_string()).collect::<Vec<_>>();
+        let titles =
+            || state::load(&store, &[]).data.records("projects").iter().map(|record| record.words("title").to_string()).collect::<Vec<_>>();
         let save = |arguments: Value| call(&store, "save_data", arguments);
         let shipped = titles();
         assert_eq!(save(json!({ "place": "projects", "values": { "title": " Mine ", "about": "" } })), Ok("projects-1: kept".into()));
         assert_eq!(titles(), [shipped.clone(), vec!["Mine".to_string()]].concat());
-        assert_eq!(save(json!({ "place": "projects", "id": "projects-1", "values": { "title": "Ours" } })), Ok("projects-1: changed".into()));
+        assert_eq!(
+            save(json!({ "place": "projects", "id": "projects-1", "values": { "title": "Ours" } })),
+            Ok("projects-1: changed".into())
+        );
         assert_eq!(save(json!({ "place": "projects", "values": { "title": "" } })), Err("projects: the title is missing".into()));
-        assert_eq!(save(json!({ "place": "nowhere", "values": {} })), Err("nowhere: not a place this app has (app, projects, themes, variations)".into()));
-        assert_eq!(save(json!({ "place": "app", "values": { "theme": "Mine" } })), Err("app: the app fills it while it runs; nothing is saved there".into()));
+        assert_eq!(save(json!({ "place": "nowhere", "values": {} })), Err("nowhere: not a place this app has (app, blocklist, devices, book, incidents, jobs, link, mode, reading, plans, projects, readings, themes, tiles, variations, verdict-parts, verdict)".into()));
+        assert_eq!(
+            save(json!({ "place": "app", "values": { "theme": "Mine" } })),
+            Err("app: the app fills it while it runs; nothing is saved there".into())
+        );
         assert_eq!(titles().last().unwrap(), "Ours");
         assert_eq!(save(json!({ "place": "projects", "id": "projects-1" })), Ok("projects-1: removed".into()));
         assert_eq!(titles(), shipped);
@@ -646,7 +782,10 @@ mod tests {
         let picture = |value: &str| json!({ "variation": "dark", "token": "picture-background", "value": value });
 
         assert_eq!(save(json!({ "name": "Ocean", "format": "toml", "values": [accent] })), Ok("Ocean: made".to_string()));
-        assert_eq!(save(json!({ "name": "Ocean", "values": [picture("sea")], "pictures": { "sea.png": sea } })), Ok("Ocean: saved".to_string()));
+        assert_eq!(
+            save(json!({ "name": "Ocean", "values": [picture("sea")], "pictures": { "sea.png": sea } })),
+            Ok("Ocean: saved".to_string())
+        );
         assert_eq!(store.files("themes/ocean"), ["sea.png"]);
         save(json!({ "name": "Ocean", "pictures": { "sea.jpg": sea } })).unwrap();
         assert_eq!(store.files("themes/ocean"), ["sea.jpg"]);
@@ -665,10 +804,16 @@ mod tests {
         let sea = png_in_base64(2, 2);
         let reef = png_in_base64(3, 3);
         let picture = |value: &str| json!({ "variation": "dark", "token": "picture-background", "value": value });
-        call(&files, "save_theme", json!({ "name": "Ocean", "format": "toml", "values": [picture("sea")], "pictures": { "sea.png": sea } })).unwrap();
+        call(
+            &files,
+            "save_theme",
+            json!({ "name": "Ocean", "format": "toml", "values": [picture("sea")], "pictures": { "sea.png": sea } }),
+        )
+        .unwrap();
 
         let refusing = RefusesDocuments(Files::new(&root));
-        let refusal = call(&refusing, "save_theme", json!({ "name": "Ocean", "values": [picture("reef")], "pictures": { "reef.png": reef } }));
+        let refusal =
+            call(&refusing, "save_theme", json!({ "name": "Ocean", "values": [picture("reef")], "pictures": { "reef.png": reef } }));
         let values_file = std::fs::read_to_string(root.join("themes/ocean/theme.toml")).unwrap();
         let sea_kept = files.files("themes/ocean").contains(&"sea.png".to_string());
         std::fs::remove_dir_all(&root).unwrap();
@@ -768,7 +913,9 @@ mod tests {
         let store = Sqlite::in_memory();
         let picture = |value: &str| json!({ "variation": "dark", "token": "picture-background", "value": value });
         let junk = base64::engine::general_purpose::STANDARD.encode(b"hello");
-        let refusal = call(&store, "save_theme", json!({ "name": "Two", "values": [picture("a")], "pictures": { "a.png": junk, "b.jpg": junk } })).unwrap_err();
+        let refusal =
+            call(&store, "save_theme", json!({ "name": "Two", "values": [picture("a")], "pictures": { "a.png": junk, "b.jpg": junk } }))
+                .unwrap_err();
         assert_eq!(
             refusal,
             "a.png: not a picture this app can read (.jpg or .png)\nb.jpg: not a picture this app can read (.jpg or .png)\nb.jpg: no value in the theme names this picture"
@@ -798,7 +945,8 @@ mod tests {
     fn a_real_picture_is_saved() {
         let store = Sqlite::in_memory();
         let picture = json!({ "variation": "dark", "token": "picture-background", "value": "sea" });
-        let said = call(&store, "save_theme", json!({ "name": "Real", "values": [picture], "pictures": { "sea.png": png_in_base64(2, 2) } }));
+        let said =
+            call(&store, "save_theme", json!({ "name": "Real", "values": [picture], "pictures": { "sea.png": png_in_base64(2, 2) } }));
         assert_eq!(said, Ok("Real: made".to_string()));
     }
 
@@ -828,6 +976,9 @@ mod tests {
         let shared: Value = serde_json::from_str(&call("share_theme", json!({ "theme": "Ocean" })).unwrap()).unwrap();
         assert_eq!(said, "showing home in Ocean, dark, in Amarante");
         assert_eq!(shared, json!({ "name": "Ocean", "values": [accent], "pictures": {} }));
-        assert_eq!(call("save_theme", json!({ "name": "Yaml", "format": "yaml" })).unwrap_err(), "theme.yaml: not a file this app reads (.toml, .md)");
+        assert_eq!(
+            call("save_theme", json!({ "name": "Yaml", "format": "yaml" })).unwrap_err(),
+            "theme.yaml: not a file this app reads (.toml, .md)"
+        );
     }
 }

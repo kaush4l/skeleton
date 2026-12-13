@@ -13,9 +13,9 @@ mod opfs;
 
 use std::rc::Rc;
 
-use skeleton_core::ui::{Call, Source};
 use gpui::{App, AsyncApp, Global, Window};
 use serde_json::Value;
+use skeleton_core::ui::{Call, Source};
 use wasm_bindgen::convert::TryFromJsValue;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::js_sys::Promise;
@@ -161,7 +161,7 @@ async fn call_one(app: &AsyncApp, keep: bool, tool: &str, arguments: Value) -> R
 fn change(cx: &mut App, tool: &str, arguments: Value) -> Result<(String, Rc<Saved>), String> {
     let StateSource::Kept(store) = cx.try_global::<StateSource>().ok_or("the app runs with no state")?;
     let store = store.clone();
-    let said = tools::call(store.as_ref(), tool, arguments)?;
+    let said = crate::with_store(cx, |store| tools::call(store, tool, arguments))??;
     if let Err(problem) = reload(cx) {
         console::warn_1(&JsValue::from_str(&format!("the change is not shown: {problem}")));
     }
@@ -224,7 +224,9 @@ async fn set_aside(file: &str, bytes: &[u8], problem: &str) -> Opened {
         Err(why) => Opened {
             store: fresh(),
             keep: false,
-            notes: vec![format!("{file} is not a database ({problem}) and could not be copied aside ({why}), so nothing is kept this visit")],
+            notes: vec![format!(
+                "{file} is not a database ({problem}) and could not be copied aside ({why}), so nothing is kept this visit"
+            )],
         },
     }
 }

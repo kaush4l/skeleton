@@ -1,0 +1,30 @@
+{
+  "_synthetic": "what `tailscale status --json` prints on the board, cut to the fields wick reads; not recorded. The board's own addresses and the one peer (100.71.1.33, the only peer route in table 52 of ip4-route-all.json) match the real fixtures; names are made up",
+  "Version": "1.90.0",
+  "BackendState": "Running",
+  "Self": {
+    "ID": "nSELF000CNTRL",
+    "HostName": "wick-board",
+    "DNSName": "wick-board.example.ts.net.",
+    "OS": "linux",
+    "TailscaleIPs": ["100.64.0.10", "fd7a:115c:a1e0::10"],
+    "Online": true,
+    "ExitNode": false,
+    "ExitNodeOption": false
+  },
+  "Health": [],
+  "MagicDNSSuffix": "example.ts.net",
+  "CurrentTailnet": {"Name": "example.ts.net", "MagicDNSSuffix": "example.ts.net", "MagicDNSEnabled": true},
+  "Peer": {
+    "nodekey:0000000000000000000000000000000000000000000000000000000000000001": {
+      "ID": "nPEER0001CNTRL",
+      "HostName": "studio",
+      "DNSName": "studio.example.ts.net.",
+      "OS": "macOS",
+      "TailscaleIPs": ["100.71.1.33", "fd7a:115c:a1e0::4701:121"],
+      "Online": true,
+      "ExitNode": false,
+      "ExitNodeOption": true
+    }
+  }
+}

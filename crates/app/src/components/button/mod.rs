@@ -1,10 +1,7 @@
 //! The component `button`, drawn through the shared template
 //! (`components/template.rs`). A click does nothing yet.
 
-use gpui::{
-    AnyElement, App, ElementId, FontWeight, InteractiveElement, ParentElement, StatefulInteractiveElement, Styled,
-    Window, div,
-};
+use gpui::{AnyElement, App, ElementId, FontWeight, InteractiveElement, ParentElement, StatefulInteractiveElement, Styled, Window, div};
 use schemars::JsonSchema;
 use serde::Deserialize;
 
@@ -28,9 +25,7 @@ impl Component for Button {
         let template = Template::current(cx);
         // The focus handle is the element's own state, kept by GPUI while it
         // is drawn. It is a tab stop, so the keyboard can reach the button.
-        let focus = window.use_keyed_state(ElementId::from(format!("{id}-focus")), cx, |_, cx| {
-            cx.focus_handle().tab_stop(true)
-        });
+        let focus = window.use_keyed_state(ElementId::from(format!("{id}-focus")), cx, |_, cx| cx.focus_handle().tab_stop(true));
         let focus = focus.read(cx).clone();
 
         let button = answer(plate(id, &template), id, &template, template.radius, window, cx)

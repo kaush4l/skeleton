@@ -22,10 +22,7 @@ pub struct Description {
 /// inline, so a nested field (one value in save_theme) is described where
 /// it is used, not by a reference elsewhere.
 pub fn schema<T: JsonSchema>() -> Schema {
-    SchemaSettings::draft2020_12()
-        .with(|settings| settings.inline_subschemas = true)
-        .into_generator()
-        .into_root_schema_for::<T>()
+    SchemaSettings::draft2020_12().with(|settings| settings.inline_subschemas = true).into_generator().into_root_schema_for::<T>()
 }
 
 /// A struct described as MCP describes a tool, from its schema: the

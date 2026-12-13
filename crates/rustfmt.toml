@@ -1,0 +1,3 @@
+# The same style as router/rustfmt.toml: one width for the whole workspace.
+max_width = 140
+use_small_heuristics = "Max"

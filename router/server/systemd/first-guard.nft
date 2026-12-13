@@ -1,0 +1,29 @@
+# wick-router's first guard (gatekeeper): the firewall every boot starts with.
+# Loaded as root by wick-first-guard.service before the network; the gatekeeper's kept rules replace it.
+# It lets in only loopback, the home bridge br-wick and Tailscale. Change the gatekeeper on its page, then apply.
+table inet wick_gatekeeper
+delete table inet wick_gatekeeper
+table inet wick_gatekeeper {
+	chain input {
+		type filter hook input priority filter; policy drop;
+		iifname "lo" accept comment "first guard: the router talking to itself"
+		ct state invalid drop comment "first guard: broken packets that belong to no conversation"
+		ct state { established, related } accept comment "first guard: replies to conversations already allowed"
+		iifname { "br-wick", "tailscale0" } accept comment "first guard: only the home bridge and Tailscale may reach the router"
+		udp sport 67 udp dport 68 accept comment "first guard: DHCP replies that give the router its own address"
+		ip6 saddr fe80::/10 udp sport 547 udp dport 546 accept comment "first guard: DHCPv6 replies for the router itself"
+		icmp type { destination-unreachable, time-exceeded, parameter-problem } limit rate 1000/second accept comment "first guard: error messages IPv4 needs"
+		icmpv6 type { destination-unreachable, packet-too-big, time-exceeded, parameter-problem } limit rate 1000/second accept comment "first guard: error messages IPv6 needs (RFC 4890)"
+		icmpv6 type { nd-router-solicit, nd-router-advert, nd-neighbor-solicit, nd-neighbor-advert } ip6 hoplimit 255 accept comment "first guard: neighbour discovery, from the link itself only (RFC 4861)"
+		ip6 saddr fe80::/10 icmpv6 type { mld-listener-query, mld-listener-report, mld-listener-done, mld2-listener-report } accept comment "first guard: multicast listener discovery on the link"
+		icmp type echo-request limit rate 1000/second accept comment "first guard: pings, rate-limited"
+		icmpv6 type echo-request limit rate 1000/second accept comment "first guard: IPv6 pings, rate-limited (RFC 4890)"
+		udp dport 41641 accept comment "first guard: Tailscale's own door"
+	}
+	chain forward {
+		type filter hook forward priority filter; policy drop;
+		ct state invalid drop comment "first guard: broken packets that belong to no conversation"
+		ct state { established, related } accept comment "first guard: replies to conversations already allowed"
+		iifname "br-wick" accept comment "first guard: home devices keep the internet, nothing new comes in"
+	}
+}

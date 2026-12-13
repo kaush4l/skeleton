@@ -1,0 +1,5 @@
+# synthetic: what `nmcli -t -f connection.id,connection.interface-name,ipv4.route-metric,ipv6.route-metric connection show guest-a9000` prints; -1 means NetworkManager's default (100 for Wi-Fi with a default route on the board, as ip4-route-all.json shows); not recorded
+connection.id:guest-a9000
+connection.interface-name:wlx020000000a90
+ipv4.route-metric:-1
+ipv6.route-metric:-1

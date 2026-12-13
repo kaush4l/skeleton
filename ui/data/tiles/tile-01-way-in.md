@@ -1,0 +1,11 @@
+## data
+- name: Way in (uplink)
+- line: Up: health checks answer
+- state: OK
+- good: Way in (uplink)
+- group: internet
+- icon: globe
+- level: 100
+- details: The uplink says: not checked: the check is off, Through: wlx020000000a90
+- page: control
+- opens: Internet controls

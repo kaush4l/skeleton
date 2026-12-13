@@ -1,0 +1,2 @@
+# synthetic: `hostapd_cli -v` as it prints for the hostapd recorded in hostapd-v.txt (hostapd and hostapd_cli come from one source package, so one version); its copyright line is left out
+hostapd_cli v2.10

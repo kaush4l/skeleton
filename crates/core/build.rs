@@ -22,23 +22,23 @@
 // The same theme file formats and value readers the core uses at runtime,
 // compiled into this script too. The build only reads, so the writers go
 // unused here.
-#[allow(dead_code)]
-#[path = "src/format/mod.rs"]
-mod format;
+#[path = "src/ui/check.rs"]
+mod check;
 #[allow(dead_code)]
 #[path = "src/colour.rs"]
 mod colour;
 #[allow(dead_code)]
-#[path = "src/setting.rs"]
-mod setting;
-#[path = "src/ui/outline.rs"]
-mod outline;
-#[path = "src/ui/check.rs"]
-mod check;
+#[path = "src/format/mod.rs"]
+mod format;
 #[path = "src/ui/layout.rs"]
 mod layout;
+#[path = "src/ui/outline.rs"]
+mod outline;
 #[path = "src/ui/reference.rs"]
 mod reference;
+#[allow(dead_code)]
+#[path = "src/setting.rs"]
+mod setting;
 
 use setting::{MOST_PICTURE_BYTES, PictureName, Setting};
 use std::fmt::Write as _;
@@ -146,10 +146,28 @@ fn skeleton(themes: &Path, tokens: &[reference::Token]) {
     let places = places.unwrap_or_else(|problems| panic!("{}", problems.join("\n")));
     let frame = std::fs::read_to_string(ui.join("layout.md")).map_err(|e| vec![format!("ui/layout.md: cannot read it: {e}")]);
     let frame = frame.and_then(|text| layout::layout("ui/layout.md", &text)).unwrap_or_else(|problems| panic!("{}", problems.join("\n")));
+    // A list of pages names only pages there are.
+    let unknown: Vec<String> = frame
+        .iter()
+        .flat_map(|area| area.pages.iter().map(move |(name, _)| (area, name)))
+        .filter(|(_, name)| !pages.iter().any(|(page, _)| page == *name))
+        .map(|(area, name)| format!("ui/layout.md: `## {}` lists `{name}`, which is not a page in ui/pages", area.region))
+        .collect();
+    if !unknown.is_empty() {
+        panic!("{}", unknown.join("\n"));
+    }
     let mut code = check::code(&contracts, &components, &pages, &places);
     code.push_str(&layout::code(&frame));
     code.push_str(&theme_parts(themes, &frame, &contracts, &places));
-    let parts = reference::Parts { tokens, areas: &frame, contracts: &contracts, objects: &objects, components: &components, pages: &pages, gallery: &gallery };
+    let parts = reference::Parts {
+        tokens,
+        areas: &frame,
+        contracts: &contracts,
+        objects: &objects,
+        components: &components,
+        pages: &pages,
+        gallery: &gallery,
+    };
     write_if_changed(&Path::new(env!("CARGO_MANIFEST_DIR")).join(REFERENCE), &reference::reference(&parts));
     let out = Path::new(&std::env::var("OUT_DIR").expect("cargo sets OUT_DIR")).join("ui.rs");
     std::fs::write(out, code).expect("write the skeleton");
@@ -169,7 +187,9 @@ fn theme_parts(themes: &Path, frame: &[layout::Area], contracts: &[check::Contra
         .collect();
     folders.sort();
     let mut problems = Vec::new();
-    let mut out = String::from("\n/// What each shipped theme carries besides its tokens, by the theme's name\n/// (`themes/<folder>/layout.md`, `components.md`, `data/`). The build checked each.\npub const THEME_PARTS: &[ThemeParts] = &[\n");
+    let mut out = String::from(
+        "\n/// What each shipped theme carries besides its tokens, by the theme's name\n/// (`themes/<folder>/layout.md`, `components.md`, `data/`). The build checked each.\npub const THEME_PARTS: &[ThemeParts] = &[\n",
+    );
     for folder in folders {
         let name = folder.file_name().and_then(|name| name.to_str()).unwrap_or_default().to_string();
         let files: Vec<PathBuf> = format::file_names("theme").map(|file| folder.join(file)).filter(|path| path.is_file()).collect();
@@ -401,7 +421,8 @@ fn defaults(file: &format::File) -> Result<Vec<Vec<Setting>>, Vec<String>> {
     for (token, row) in about.pairs.iter().zip(&values) {
         for (variation, setting) in variations.iter().zip(row) {
             if matches!(setting, Setting::Picture(Some(_))) {
-                problems.push(format!("[{}] {}: the default theme names no picture (it has no folder of its own)", variation.name, token.key));
+                problems
+                    .push(format!("[{}] {}: the default theme names no picture (it has no folder of its own)", variation.name, token.key));
             }
         }
     }
@@ -458,7 +479,11 @@ fn own_variation(section: &format::Section, variations: &[&str], problems: &mut 
     match section.pairs.iter().find(|pair| pair.key == "from") {
         Some(from) if variations.contains(&from.value.as_str()) => {}
         Some(from) => problems.push(format!("[{name}] from = \"{}\": not a base variation ({})", from.value, variations.join(", "))),
-        None => problems.push(format!("[{name}]: not a base variation ({0}); a variation of its own says which it starts from: `from: {1}`", variations.join(", "), variations[0])),
+        None => problems.push(format!(
+            "[{name}]: not a base variation ({0}); a variation of its own says which it starts from: `from: {1}`",
+            variations.join(", "),
+            variations[0]
+        )),
     }
 }
 
@@ -599,8 +624,7 @@ fn pictures(themes: &Path, folder: &Path, named: &[PictureName]) -> Vec<(String,
 /// Lower-case letters, digits and dashes, starting with a letter: it also
 /// becomes a Rust constant name (`color-accent` → `COLOR_ACCENT`).
 fn is_token_name(name: &str) -> bool {
-    name.starts_with(|c: char| c.is_ascii_lowercase())
-        && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+    name.starts_with(|c: char| c.is_ascii_lowercase()) && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
 }
 
 /// The Rust the core compiles in, from the default theme `file` and its
@@ -615,7 +639,8 @@ fn code(file: &format::File, values: &[Vec<Setting>]) -> String {
 
     writeln!(out, "/// The default theme's name.\npub const DEFAULT_NAME: &str = {name:?};\n").unwrap();
 
-    writeln!(out, "/// The variations every theme has, in the default theme's order.\npub const VARIATIONS: &[&str] = &{variations:?};\n").unwrap();
+    writeln!(out, "/// The variations every theme has, in the default theme's order.\npub const VARIATIONS: &[&str] = &{variations:?};\n")
+        .unwrap();
 
     out.push_str("/// Every token this app supports, in the default theme's order.\npub const TOKENS: &[Token] = &[\n");
     for (pair, defaults) in about.pairs.iter().zip(values) {

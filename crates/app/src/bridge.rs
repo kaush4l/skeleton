@@ -4,9 +4,9 @@
 //! they follow its font: the library's root draws every window in it.
 //! (The look is read from state in state.rs.)
 
-use skeleton_core::{ColourToken, Look, Rgba, id};
 use gpui::{App, Global, Hsla, px};
 use gpui_component::{Theme as LibraryTheme, ThemeColor, ThemeMode};
+use skeleton_core::{ColourToken, Look, Rgba, id};
 
 /// Our look as a GPUI global. (A wrapper, because Rust lets a crate add
 /// another crate's trait only to a type of its own.)
@@ -35,10 +35,28 @@ pub fn apply(cx: &mut App) {
         }
         theme.radius = radius;
         theme.radius_lg = radius_lg;
+        // A browser lists no installed font, so the library's fixed-width
+        // pick finds none and asks for one the page cannot load, which
+        // stops the app (the Learn page's code spans): there, code is drawn
+        // in the app's own font.
+        if cfg!(target_family = "wasm") {
+            theme.mono_font_family = font.clone().into();
+        }
         theme.font_family = font.into();
         theme.font_size = text;
         theme.mono_font_size = code;
     });
+}
+
+/// The variation the system shows (`dark` or `light`), which the app
+/// takes while the preferences pick none: GPUI reads it, from the
+/// desktop's appearance or the browser's `prefers-color-scheme`.
+pub fn system_variation(cx: &App) -> Option<&'static str> {
+    use gpui::WindowAppearance;
+    match cx.window_appearance() {
+        WindowAppearance::Dark | WindowAppearance::VibrantDark => Some("dark"),
+        WindowAppearance::Light | WindowAppearance::VibrantLight => Some("light"),
+    }
 }
 
 /// Our colour as GPUI's.

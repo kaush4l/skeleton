@@ -35,7 +35,7 @@ pub struct Section {
 }
 
 /// One `- key: value` line, and the lines inside it.
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Line {
     pub key: String,
     pub value: Option<String>,
@@ -140,7 +140,9 @@ mod tests {
 
     #[test]
     fn each_mistake_names_its_line_and_the_rest_reads() {
-        let outline = read("- early\nWords.\n# home\n## content\n- button\n   - label: x\n      - deep: y\nwords\n- Bad\n\t- tab\n- text\n## content\n");
+        let outline = read(
+            "- early\nWords.\n# home\n## content\n- button\n   - label: x\n      - deep: y\nwords\n- Bad\n\t- tab\n- text\n## content\n",
+        );
         let numbers: Vec<usize> = outline.problems.iter().map(|(number, _)| *number).collect();
         assert_eq!(numbers, [1, 3, 6, 7, 8, 9, 10, 12]);
         assert_eq!(outline.sections[0].lines.len(), 2);

@@ -21,15 +21,15 @@
 
 use std::rc::Rc;
 
-use skeleton_core::ui::{Fit, Layout, Skeleton, Source, ThemeParts};
-use skeleton_core::{Look, Page, Region, id};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, AppContext as _, Axis, BoxShadow, Bounds, Context, Corners, Div, DragMoveEvent, Global, InteractiveElement, IntoElement, ParentElement, Pixels, Render,
-    Stateful, StatefulInteractiveElement, Styled, Window, div, point, px,
+    AnyElement, App, AppContext as _, Axis, Bounds, BoxShadow, Context, Corners, Div, DragMoveEvent, Global, InteractiveElement,
+    IntoElement, ParentElement, Pixels, Render, Stateful, StatefulInteractiveElement, Styled, Window, div, point, px,
 };
 use gpui_component::resizable::{HandleEdge, resize_handle};
 use gpui_component::{h_flex, v_flex};
+use skeleton_core::ui::{Fit, Layout, Skeleton, Source, ThemeParts};
+use skeleton_core::{Look, Page, Region, id};
 
 use crate::background::CurrentBackground;
 use crate::bridge::{self, hsla};
@@ -45,7 +45,11 @@ pub fn column_height(viewport: Pixels, look: &Look, skeleton: &Skeleton, page: &
     let margin = px(look.size(id::SPACE_MARGIN));
     let inset = px(look.size(id::SPACE_INSET_LG));
     let layout = ThemeParts::layout(&look.current().name);
-    let footer = if skeleton.in_region(Region::Footer).next().is_some() || page.in_region(Region::Footer).next().is_some() { px(layout.footer.size) } else { px(0.) };
+    let footer = if skeleton.in_region(Region::Footer).next().is_some() || page.in_region(Region::Footer).next().is_some() {
+        px(layout.footer.size)
+    } else {
+        px(0.)
+    };
     (viewport - margin * 2. - px(layout.header.size) - footer - inset).max(px(0.))
 }
 
@@ -113,12 +117,21 @@ impl Main {
     /// the window is too narrow for all three. One that is resizable has a
     /// handle on its inner edge, and keeps the width the person drags it to,
     /// within its bounds, until the app closes.
-    fn columns(&self, drawn: [Vec<AnyElement>; 3], room: f32, inset: Pixels, gap: Pixels, floating: &Floating, cx: &mut Context<Self>) -> Div {
+    fn columns(
+        &self,
+        drawn: [Vec<AnyElement>; 3],
+        room: f32,
+        inset: Pixels,
+        gap: Pixels,
+        floating: &Floating,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let [start, mut content, end] = drawn;
         let layout = frame(cx);
         let hairline = hsla(cx.global::<bridge::CurrentLook>().0.color(id::COLOR_BORDER));
         let middle = h_flex().relative().flex_1().min_h_0().items_stretch().px(inset).pb(inset).gap(gap);
-        let beside = |region: Region, drawn: &[AnyElement]| (!drawn.is_empty() && !layout.area(region).overlay).then(|| self.width(layout, region));
+        let beside =
+            |region: Region, drawn: &[AnyElement]| (!drawn.is_empty() && !layout.area(region).overlay).then(|| self.width(layout, region));
         let (start_fit, end_fit) = layout.fit(room, f32::from(gap), beside(Region::Start, &start), beside(Region::End, &end));
         let mut floats = Vec::new();
         let mut side = |region: Region, drawn: Vec<AnyElement>, fit: Option<Fit>, cx: &mut Context<Self>| -> Option<Div> {
@@ -190,11 +203,7 @@ impl Main {
             }
             fit => side(Region::End, end, fit, cx),
         };
-        middle
-            .children(start)
-            .child(column("content", gap, content, cx).flex_1().min_w_0())
-            .children(end)
-            .children(floats)
+        middle.children(start).child(column("content", gap, content, cx).flex_1().min_w_0()).children(end).children(floats)
     }
 
     /// How wide the column in `region` is now: as dragged, or as laid out.
@@ -289,11 +298,8 @@ impl Render for Main {
         };
 
         // What a column that floats over the content sits on.
-        let floating = Floating {
-            fill: hsla(look.color(id::COLOR_BACKGROUND_SURFACE)),
-            radius: px(look.size(id::RADIUS_MD)),
-            shadow: shadow.clone(),
-        };
+        let floating =
+            Floating { fill: hsla(look.color(id::COLOR_BACKGROUND_SURFACE)), radius: px(look.size(id::RADIUS_MD)), shadow: shadow.clone() };
 
         // What the columns have across: the window, less the canvas's
         // margins and the columns' insets. Read every frame, so the frame
@@ -305,7 +311,9 @@ impl Render for Main {
         // Whether each column folds into the content decides how what the
         // frame shows there is laid out: down the column, or across.
         let skeleton = cx.global::<CurrentSkeleton>().0.clone();
-        let has = |region: Region| !layout.area(region).shows.is_empty() || skeleton.in_region(region).next().is_some() || page.in_region(region).next().is_some();
+        let has = |region: Region| {
+            !layout.area(region).shows.is_empty() || skeleton.in_region(region).next().is_some() || page.in_region(region).next().is_some()
+        };
         let beside = |region: Region| (has(region) && !layout.area(region).overlay).then(|| self.width(layout, region));
         let folded = layout.fit(room, f32::from(gap), beside(Region::Start), beside(Region::End));
         let header = self.draw(&page, Region::Header, true, window, cx);
@@ -360,8 +368,7 @@ impl Main {
     /// laid side by side (a row, or a column folded into the content).
     fn draw(&mut self, page: &Page, region: Region, across: bool, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let skeleton = cx.global::<CurrentSkeleton>().0.clone();
-        let mut drawn: Vec<AnyElement> =
-            skeleton.in_region(region).map(|node| elements::draw(node, &mut self.kept, window, cx)).collect();
+        let mut drawn: Vec<AnyElement> = skeleton.in_region(region).map(|node| elements::draw(node, &mut self.kept, window, cx)).collect();
         // A placed component arrives as an element does: in a column it fills
         // the width it is given, and may narrow so its words wrap.
         let in_column = !matches!(region, Region::Header | Region::Footer);
@@ -373,7 +380,7 @@ impl Main {
             });
             Some(div().relative().when(in_column, |whole| whole.w_full().min_w_0()).child(component).children(probe).into_any_element())
         }));
-        let own = crate::frame::draw(frame(cx).area(region).shows, across, &self.kept, cx);
+        let own = crate::frame::draw(&frame(cx).area(region), across, &self.kept, cx);
         match region {
             Region::Header | Region::Footer => drawn.extend(own),
             _ => drop(drawn.splice(0..0, own)),

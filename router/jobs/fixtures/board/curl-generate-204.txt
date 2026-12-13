@@ -1,0 +1,2 @@
+# synthetic: what `curl ... --write-out '%{http_code} %{redirect_url}' --interface wlx020000000a90 http://connectivitycheck.gstatic.com/generate_204` prints when the internet answers with "204 No Content" (no sign-in page in the way); not recorded (the check is off unless the owner turns it on)
+204 

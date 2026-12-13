@@ -1,0 +1,76 @@
+# wick's first guard: the firewall every boot starts with (round-3 judging
+# WB3-01, WB3-02; docs/standard.md B-01, B-02). Two nft -f, as root, of
+# root-owned files the install put in /usr/lib/wick: first the fallback
+# guard (first-guard-fallback.nft, the gatekeeper's FALLBACK_GUARD), then
+# the first guard over it (first-guard.nft, the gatekeeper's FIRST_GUARD;
+# a test keeps both files equal to the code). Each nft -f is one step: all
+# of a file or none of it. So when the first guard will not load, the
+# smaller fallback guard stays, and the board is still guarded and still
+# reachable over Tailscale. It reads nothing of wick's: no wickd.json, no
+# settings, no helper. So a typo in wickd.json, a missing or broken kept
+# file, observe mode or a root helper that will not start can never leave
+# the router open: nothing new comes in from the uplink, and only
+# loopback, the home bridge br-wick and Tailscale reach the router.
+#
+# Then wick-apply-kept.service loads the gatekeeper's kept rules over it
+# (same table, one step), or leaves it when there are none; only
+# "without_wicks_firewall": true in wickd.json takes it down
+# (server/src/boot.rs).
+#
+# NetworkManager waits for this unit but never needs it (the drop-in
+# NetworkManager.service.d/wick-first-guard.conf: After= and Wants=, never
+# Requires=): if even the fallback will not load, the network still comes
+# up, so the owner can reach the board over Tailscale and fix it instead
+# of needing its console. The unit then shows as failed (the last line
+# below finds no table). Installed by `wickd install` (server/src/install.rs),
+# which checks both files with nft -c -f before it enables this unit, and
+# holds it on a machine with no br-wick: then neither this unit's link nor
+# the drop-in is there, and wick-apply-kept.service does not load the first
+# guard either. `wickd install --apply --first-guard-on` / `--first-guard-off`
+# turn it on and hold it. Not yet tried on the board (rule: nothing here
+# runs there yet).
+[Unit]
+Description=wick-router: the first guard, the firewall every boot starts with
+DefaultDependencies=no
+After=local-fs.target systemd-modules-load.service
+Before=network-pre.target wick-apply-kept.service shutdown.target
+Wants=network-pre.target
+Conflicts=shutdown.target
+
+[Service]
+Type=oneshot
+# Stays "active" once loaded, so a later start of NetworkManager (which
+# wants this unit) does not load it again over the owner's kept rules.
+RemainAfterExit=yes
+# The fallback guard first, then the first guard over it. The "-" lets the
+# next line run when one fails: a failed first guard leaves the fallback.
+ExecStart=-/usr/sbin/nft -f /usr/lib/wick/first-guard-fallback.nft
+ExecStart=-/usr/sbin/nft -f /usr/lib/wick/first-guard.nft
+# Neither loaded: no table, so this fails and the unit shows as failed.
+ExecStartPost=/usr/sbin/nft list table inet wick_gatekeeper
+# Loading two small files takes a moment; a stuck nft must not hold the
+# boot (NetworkManager only waits for this unit, then starts anyway).
+TimeoutStartSec=30
+# Root, but only the power to change firewall tables (netlink).
+CapabilityBoundingSet=CAP_NET_ADMIN
+AmbientCapabilities=
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+SystemCallArchitectures=native
+RestrictAddressFamilies=AF_NETLINK AF_UNIX
+
+[Install]
+WantedBy=sysinit.target

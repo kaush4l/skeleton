@@ -38,4 +38,4 @@ with the reason it is not. The build refuses one that is in neither.
 - chart: not built yet
 - diff: not built yet
 - highlighter: not built yet
-- text: not built yet
+- text: our `markdown` element draws it

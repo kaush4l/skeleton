@@ -1,0 +1,41 @@
+# synthetic: `iw dev wlp3s0 scan dump` after a survey (`iw dev wlp3s0 scan ap-force`, needs root, not run on the board), in iw 6.7's form, cut to the lines wick reads and a few it skips; the hotel network is the one in nmcli-wifi-list.txt
+BSS 02:00:00:00:00:0f(on wlp3s0)
+	last seen: 2310.512s [boottime]
+	TSF: 0 usec (0d, 00:00:00)
+	freq: 5200.0
+	beacon interval: 100 TUs
+	capability: ESS Privacy SpectrumMgmt ShortSlotTime (0x0511)
+	signal: -63.00 dBm
+	last seen: 410 ms ago
+	Information elements from Probe Response frame:
+	SSID: Hotel-Guest
+	DS Parameter set: channel 40
+	HT operation:
+		 * primary channel: 40
+		 * secondary channel offset: below
+BSS 02:00:00:00:00:10(on wlp3s0)
+	freq: 5200.0
+	signal: -64.00 dBm
+	last seen: 420 ms ago
+	SSID: Hotel-Staff
+BSS 02:00:00:00:00:11(on wlp3s0)
+	freq: 5745.0
+	signal: -78.00 dBm
+	last seen: 1210 ms ago
+	SSID: Hotel-Guest
+BSS 02:00:00:00:00:12(on wlp3s0)
+	freq: 5180.0
+	signal: -81.00 dBm
+	last seen: 1530 ms ago
+	SSID: \x00\x00\x00\x00\x00\x00
+BSS 02:00:00:00:00:13(on wlp3s0)
+	freq: 2437.0
+	signal: -70.00 dBm
+	last seen: 2980 ms ago
+	SSID: Printer-Direct
+	DS Parameter set: channel 6
+BSS 02:00:00:00:00:14(on wlp3s0)
+	freq: 5260.0
+	signal: -85.00 dBm
+	last seen: 1890 ms ago
+	SSID: Cafe

@@ -1,0 +1,14 @@
+# synthetic: what `nmcli -t -f GENERAL.STATE,GENERAL.CONNECTION,IP4.ADDRESS,IP4.GATEWAY,IP4.DNS,DHCP4 device show wlx020000000a90` prints for the board's uplink; not recorded, written from the real ip-addr.json (192.168.10.212/22, 3518 s left of the lease), ip4-route-all.json (gateway 192.168.8.1) and resolvectl.txt (DNS 192.168.8.1)
+GENERAL.STATE:100 (connected)
+GENERAL.CONNECTION:guest-a9000
+IP4.ADDRESS[1]:192.168.10.212/22
+IP4.GATEWAY:192.168.8.1
+IP4.DNS[1]:192.168.8.1
+DHCP4.OPTION[1]:broadcast_address = 192.168.11.255
+DHCP4.OPTION[2]:dhcp_lease_time = 3600
+DHCP4.OPTION[3]:dhcp_server_identifier = 192.168.8.1
+DHCP4.OPTION[4]:domain_name_servers = 192.168.8.1
+DHCP4.OPTION[5]:expiry = 1764553818
+DHCP4.OPTION[6]:ip_address = 192.168.10.212
+DHCP4.OPTION[7]:routers = 192.168.8.1
+DHCP4.OPTION[8]:subnet_mask = 255.255.252.0

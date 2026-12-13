@@ -165,7 +165,9 @@ mod tests {
         let database = kept.bytes().unwrap();
         assert!(matches!(restore(Ok(None)), Restore::Fresh));
         assert!(matches!(restore(Ok(Some(database))), Restore::Restored(again) if again.read("page").is_some()));
-        assert!(matches!(restore(Ok(Some(b"junk".to_vec()))), Restore::Unreadable { bytes, problem } if bytes == b"junk" && !problem.is_empty()));
+        assert!(
+            matches!(restore(Ok(Some(b"junk".to_vec()))), Restore::Unreadable { bytes, problem } if bytes == b"junk" && !problem.is_empty())
+        );
         assert!(matches!(restore(Err("blocked".into())), Restore::Unreachable(why) if why == "blocked"));
     }
 }

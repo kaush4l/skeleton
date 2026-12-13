@@ -1,0 +1,4 @@
+# synthesized: the keys `grep -a -o -E ... /usr/sbin/hostapd` finds in the binary of wpad-basic-mbedtls (OpenWrt 25.12): WPA3 and 802.11r, no 802.11v, no RADIUS client. Which keys a build holds is read from the AX6S page (Dreyk007 README, section 4) and hostapd source from memory; not run on a board
+mobility_domain
+sae_pwe
+mobility_domain

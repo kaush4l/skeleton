@@ -1,0 +1,11 @@
+## data
+- name: Router's work (load)
+- line: Calm · 4.65 on 16 cores
+- state: OK
+- good: Router's work (load)
+- group: router
+- icon: gauge
+- level: 30
+- details: Last minute: 4.65, Memory in use: 36.5 % of 16.0 GB
+- page: status
+- opens: Status

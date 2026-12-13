@@ -1,0 +1,2 @@
+# synthetic: what `nmcli --version` prints on the board; the version (1.46.0) is the one the board report recorded (docs/judging/round1-board.md)
+nmcli tool, version 1.46.0

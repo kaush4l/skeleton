@@ -1,0 +1,11 @@
+## data
+- name: Router's own signal
+- line: Strong · -63 dBm
+- state: OK
+- good: Router's own signal
+- group: internet
+- icon: chart-no-axes-column-increasing
+- level: 60
+- details: Signal: -63 dBm
+- page: status
+- opens: Status

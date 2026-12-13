@@ -101,6 +101,9 @@ pub struct Area {
     /// What of the app's own it shows before what a page puts there:
     /// `pages` (the list of pages), `themes` (a dropdown), `variations`.
     pub shows: &'static [&'static str],
+    /// The pages its list of pages names, in order, each with its words;
+    /// empty: every page, by its name.
+    pub pages: &'static [(&'static str, &'static str)],
 }
 
 /// The frame every page sits in: one area per region.
@@ -181,6 +184,10 @@ pub struct Place {
     /// Whether the app fills it while it runs (`- live: yes` in its
     /// object's file): nothing is saved there, and nothing ships.
     pub live: bool,
+    /// Where a running app fills it from when another program keeps it
+    /// (`- from: GET /api/live verdict`): the route, then the part of its
+    /// answer. `None`: the app's own store keeps it.
+    pub from: Option<&'static str>,
 }
 
 /// A record compiled in: its id, and its values by name.
@@ -254,6 +261,11 @@ impl Place {
         })
     }
 
+    /// The id of every record that ships here, in order.
+    pub fn shipped_ids(&self) -> impl Iterator<Item = &'static str> {
+        self.shipped.iter().map(|(id, _)| *id)
+    }
+
     /// Whether a record with this id ships here.
     pub fn ships(&self, id: &str) -> bool {
         self.shipped.iter().any(|(shipped, _)| *shipped == id)
@@ -317,7 +329,10 @@ impl Data {
                 if held.iter().any(|record| record.id == *id) {
                     continue;
                 }
-                held.push(Record { id: id.to_string(), values: values.iter().map(|(name, words)| (name.to_string(), words.to_string())).collect() });
+                held.push(Record {
+                    id: id.to_string(),
+                    values: values.iter().map(|(name, words)| (name.to_string(), words.to_string())).collect(),
+                });
             }
         }
     }
@@ -330,6 +345,22 @@ impl Data {
 
 // How a component reads a record: what the build writes calls these.
 impl Record {
+    /// Whether its words under `name` are `words`: a page's `- only:`.
+    pub fn holds(&self, name: &str, words: &str) -> bool {
+        self.values.iter().any(|(key, held)| key == name && held.trim() == words)
+    }
+
+    /// Its words under `name` as a number; 0 when they are not one, so an
+    /// element given it (a bar) shows empty, never breaks the page.
+    pub fn number(&self, name: &str) -> f32 {
+        self.values
+            .iter()
+            .find(|(key, _)| key == name)
+            .and_then(|(_, words)| words.trim().parse::<f32>().ok())
+            .filter(|number| number.is_finite())
+            .unwrap_or(0.0)
+    }
+
     /// Its words under `name`; none when it has none, or they are blank.
     pub fn some(&self, name: &str) -> Option<Words> {
         self.values.iter().find(|(key, words)| key == name && !words.trim().is_empty()).map(|(_, words)| words.as_str().into())
@@ -354,12 +385,7 @@ include!(concat!(env!("OUT_DIR"), "/ui.rs"));
 mod tests {
     use super::*;
 
-    const PLACE: Place = Place {
-        name: "projects",
-        values: &[("title", true), ("tags", false)],
-        shipped: &[],
-        live: false,
-    };
+    const PLACE: Place = Place { name: "projects", values: &[("title", true), ("tags", false)], shipped: &[], live: false, from: None };
 
     fn values(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
         pairs.iter().map(|&(name, words)| (name.to_string(), words.to_string())).collect()
@@ -379,6 +405,9 @@ mod tests {
         assert_eq!(record.some("about"), None);
         assert_eq!(record.list("tags").iter().map(|word| &**word).collect::<Vec<_>>(), ["rust", "gpui"]);
         assert!(record.list("none").is_empty());
+        let tile = Record { id: "t".to_string(), values: values(&[("group", "internet"), ("level", "60"), ("bad", "lots")]) };
+        assert!(tile.holds("group", "internet") && !tile.holds("group", "home"));
+        assert_eq!((tile.number("level"), tile.number("bad"), tile.number("none")), (60.0, 0.0, 0.0));
     }
 
     /// Every page builds, and no two of its elements share an id: what is
@@ -387,7 +416,10 @@ mod tests {
     fn every_page_fills_and_every_id_is_its_own() {
         // Two records in every place, the lists with two words each.
         let two = |place: &'static Place| {
-            let full = |id: &str| Record { id: id.to_string(), values: place.values.iter().map(|(name, _)| (name.to_string(), "a, b".to_string())).collect() };
+            let full = |id: &str| Record {
+                id: id.to_string(),
+                values: place.values.iter().map(|(name, _)| (name.to_string(), "a, b".to_string())).collect(),
+            };
             vec![full("one"), full("two")]
         };
         for data in [Data::default(), Data::new(two)] {
@@ -402,8 +434,15 @@ mod tests {
     /// The frame narrows, then folds, as the window does: the end first.
     #[test]
     fn columns_narrow_then_fold_as_the_room_shrinks() {
-        let area = |size: f32, min: f32| Area { size, min, max: size.max(min), resizable: min != size, overlay: false, shows: &[] };
-        let layout = Layout { header: area(44., 44.), start: area(240., 160.), content: area(0., 320.), end: area(280., 200.), footer: area(44., 44.) };
+        let area =
+            |size: f32, min: f32| Area { size, min, max: size.max(min), resizable: min != size, overlay: false, shows: &[], pages: &[] };
+        let layout = Layout {
+            header: area(44., 44.),
+            start: area(240., 160.),
+            content: area(0., 320.),
+            end: area(280., 200.),
+            footer: area(44., 44.),
+        };
         let fit = |room: f32| layout.fit(room, 12., Some(240.), Some(280.));
         // Room for all: as wanted. 320 + 252 + 292.
         assert_eq!(fit(864.), (Some(Fit::Beside(240.)), Some(Fit::Beside(280.))));

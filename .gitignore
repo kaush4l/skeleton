@@ -2,3 +2,5 @@
 /dist
 /state/
 /state.db
+/router/target/
+/crates/app/dist/

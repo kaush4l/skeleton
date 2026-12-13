@@ -101,3 +101,7 @@ named by the elements it shows.
     - step: Pay
     - step: Ship
   - pagination: 5
+
+## end
+- app-card: {data.app}
+- project-card: {data.projects}

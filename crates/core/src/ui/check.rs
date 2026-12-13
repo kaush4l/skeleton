@@ -48,7 +48,10 @@ pub enum Holds {
     /// Parts of its own, each called `part`: one line of words, and
     /// what may sit inside that line. (Tabs hold tabs, each with its words
     /// and the elements it shows.)
-    Parts { part: String, inside: Inside },
+    Parts {
+        part: String,
+        inside: Inside,
+    },
 }
 
 /// What sits inside a part's line.
@@ -133,6 +136,9 @@ pub struct Placed {
     /// The place whose records it shows, one each: it is a component, and
     /// `elements` are what shows when there are none.
     pub place: Option<String>,
+    /// Of those records, only the ones whose value (the first) holds these
+    /// words (the second): `- only: group internet`.
+    pub only: Option<(String, String)>,
     /// The line it is on.
     pub number: usize,
 }
@@ -219,6 +225,10 @@ pub struct Object {
     pub values: Vec<(String, ValueKind)>,
     pub place: String,
     pub live: bool,
+    /// Where a running app fills the place from, when somewhere else keeps
+    /// it: `- from: GET /api/live verdict` (a route of the server, and the
+    /// part of its answer). `None`: the app's own store keeps it.
+    pub from: Option<String>,
 }
 
 /// A place records are shown, and those that ship, each by its id.
@@ -229,6 +239,8 @@ pub struct Place {
     pub shipped: Vec<Shipped>,
     /// The app fills it while it runs; nothing is saved there.
     pub live: bool,
+    /// Where a running app fills it from, as its object says.
+    pub from: Option<String>,
 }
 
 /// A shipped record: its id, and its values, by name.
@@ -281,7 +293,14 @@ fn read<'a>(file: &'a str, name: &str, text: &str) -> (Outline, Problems<'a>) {
 /// Read the element `name` from its file.
 pub fn contract(file: &str, name: &str, text: &str) -> Result<Contract, Vec<String>> {
     let (outline, mut problems) = read(file, name, text);
-    let mut contract = Contract { name: name.to_string(), about: outline.about, data: Vec::new(), looks: Vec::new(), sizes: Vec::new(), holds: Holds::Nothing };
+    let mut contract = Contract {
+        name: name.to_string(),
+        about: outline.about,
+        data: Vec::new(),
+        looks: Vec::new(),
+        sizes: Vec::new(),
+        holds: Holds::Nothing,
+    };
     if contract.about.is_empty() {
         problems.add(1, "say what it is, in words, first");
     }
@@ -289,7 +308,10 @@ pub fn contract(file: &str, name: &str, text: &str) -> Result<Contract, Vec<Stri
     let mut names: Vec<&str> = Vec::new();
     for section in &outline.sections {
         if !["data", "looks", "sizes", "holds"].contains(&section.name.as_str()) {
-            problems.add(section.number, format!("`## {}`: an element has data, looks, sizes and what it holds; its colours are the theme's", section.name));
+            problems.add(
+                section.number,
+                format!("`## {}`: an element has data, looks, sizes and what it holds; its colours are the theme's", section.name),
+            );
             continue;
         }
         for line in &section.lines {
@@ -310,7 +332,10 @@ pub fn contract(file: &str, name: &str, text: &str) -> Result<Contract, Vec<Stri
                     (_, Some("text, elements")) => Holds::Parts { part: line.key.clone(), inside: Inside::Elements },
                     (_, Some("text, tool")) => Holds::Parts { part: line.key.clone(), inside: Inside::Tool },
                     _ => {
-                        problems.add(line.number, format!("`{}`: write `- elements`, or a part's name with `text`, `text, elements` or `text, tool`", line.key));
+                        problems.add(
+                            line.number,
+                            format!("`{}`: write `- elements`, or a part's name with `text`, `text, elements` or `text, tool`", line.key),
+                        );
                         Holds::Nothing
                     }
                 };
@@ -319,7 +344,10 @@ pub fn contract(file: &str, name: &str, text: &str) -> Result<Contract, Vec<Stri
             if section.name == "data" {
                 match line.value.as_deref().and_then(Kind::read) {
                     Some(kind) => contract.data.push(Datum { name: line.key.clone(), kind }),
-                    None => problems.add(line.number, format!("`{0}`: write `- {0}: text`, `text, optional`, `number`, `yes or no` or `tool`", line.key)),
+                    None => problems.add(
+                        line.number,
+                        format!("`{0}`: write `- {0}: text`, `text, optional`, `number`, `yes or no` or `tool`", line.key),
+                    ),
                 }
                 continue;
             }
@@ -354,7 +382,8 @@ pub fn clashes(contracts: &[Contract]) -> Vec<String> {
 /// Read the object `name` from its file in `ui/objects/`.
 pub fn object(file: &str, name: &str, text: &str) -> Result<Object, Vec<String>> {
     let (outline, mut problems) = read(file, name, text);
-    let mut object = Object { name: name.to_string(), about: outline.about.clone(), values: Vec::new(), place: String::new(), live: false };
+    let mut object =
+        Object { name: name.to_string(), about: outline.about.clone(), values: Vec::new(), place: String::new(), live: false, from: None };
     if object.about.is_empty() {
         problems.add(1, "say what it is, in words, first");
     }
@@ -392,7 +421,10 @@ pub fn object(file: &str, name: &str, text: &str) -> Result<Object, Vec<String>>
                         match (inner.key.as_str(), inner.value.as_deref()) {
                             ("live", Some("yes")) => object.live = true,
                             ("live", Some("no")) => {}
-                            _ => problems.add(inner.number, "inside a place goes only `- live: yes` or `- live: no`"),
+                            ("from", Some(source)) if object.from.is_none() => object.from = Some(source.to_string()),
+                            _ => {
+                                problems.add(inner.number, "inside a place goes only `- live: yes` or `- live: no`, and `- from: ...` once")
+                            }
                         }
                     }
                 }
@@ -516,7 +548,9 @@ pub fn theme_records(theme: &str, place: &str, records: &[Shipped], places: &[Pl
         for (value, _) in values.iter().filter(|(value, _)| !kept.values.iter().any(|(known, _)| known == value)) {
             problems.push(format!("{at}/{id}.md: no `{value}` there"));
         }
-        for (needed, _) in kept.values.iter().filter(|(needed, kind)| *kind == ValueKind::Text && !values.iter().any(|(given, _)| given == needed)) {
+        for (needed, _) in
+            kept.values.iter().filter(|(needed, kind)| *kind == ValueKind::Text && !values.iter().any(|(given, _)| given == needed))
+        {
             problems.push(format!("{at}/{id}.md: needs `{needed}`"));
         }
     }
@@ -538,7 +572,13 @@ pub fn places(
             problems.push(format!("ui/objects/{}.md: `{}` keeps {} already; one object to a place", object.name, object.place, other.name));
             continue;
         }
-        places.push(Place { name: object.place.clone(), values: object.values.clone(), shipped: Vec::new(), live: object.live });
+        places.push(Place {
+            name: object.place.clone(),
+            values: object.values.clone(),
+            shipped: Vec::new(),
+            live: object.live,
+            from: object.from.clone(),
+        });
     }
     // Places with no words for when they are empty, and the page each is on.
     let mut silent: Vec<(String, String)> = Vec::new();
@@ -549,7 +589,10 @@ pub fn places(
             let component = components.iter().find(|component| component.name == one.element).expect("a page is checked first");
             let object = objects.iter().find(|object| object.name == component.object).expect("a component is checked first");
             if object.place != *name {
-                problems.push(format!("{file}: {} shows a {}, kept in `{}`: write {{data.{}}}", component.name, object.name, object.place, object.place));
+                problems.push(format!(
+                    "{file}: {} shows a {}, kept in `{}`: write {{data.{}}}",
+                    component.name, object.name, object.place, object.place
+                ));
             }
             if one.elements.is_empty() {
                 silent.push((name.clone(), file));
@@ -569,7 +612,9 @@ pub fn places(
             for (value, _) in values.iter().filter(|(value, _)| !place.values.iter().any(|(known, _)| known == value)) {
                 problems.push(format!("ui/data/{name}/{id}.md: no `{value}` there"));
             }
-            for (needed, _) in place.values.iter().filter(|(needed, kind)| *kind == ValueKind::Text && !values.iter().any(|(given, _)| given == needed)) {
+            for (needed, _) in
+                place.values.iter().filter(|(needed, kind)| *kind == ValueKind::Text && !values.iter().any(|(given, _)| given == needed))
+            {
                 problems.push(format!("ui/data/{name}/{id}.md: needs `{needed}`"));
             }
         }
@@ -671,6 +716,7 @@ fn elements(lines: &[Line], within: &str, region: &str, scope: &Scope, problems:
             elements: Vec::new(),
             parts: Vec::new(),
             place: None,
+            only: None,
             number: line.number,
         };
         choose(&mut placed, path.collect(), contract, line.number, problems);
@@ -696,10 +742,16 @@ fn records(line: &Line, id: &str, region: &str, component: &Component, scope: &S
         problems.add(line.number, format!("say which records it shows: `- {}: {{data.some-place}}`", component.name));
         return None;
     };
-    if let Some(inner) = line.inside.iter().find(|inner| inner.key != "empty") {
-        problems.add(inner.number, format!("inside {} goes only `- empty: ...`, for when there are none", component.name));
+    if let Some(inner) = line.inside.iter().find(|inner| inner.key != "empty" && inner.key != "only") {
+        problems
+            .add(inner.number, format!("inside {} goes only `- empty: ...`, for when there are none, and `- only: ...`", component.name));
         return None;
     }
+    let only = match line.inside.iter().find(|inner| inner.key == "only") {
+        None => None,
+        Some(inner) => Some(only(inner, component, problems)?),
+    };
+    let empty: Vec<Line> = line.inside.iter().filter(|inner| inner.key != "only").cloned().collect();
     Some(Placed {
         id: id.to_string(),
         region: region.to_string(),
@@ -708,11 +760,33 @@ fn records(line: &Line, id: &str, region: &str, component: &Component, scope: &S
         calls: Vec::new(),
         look: None,
         size: None,
-        elements: elements(&line.inside, &format!("{id}/empty"), region, scope, problems),
+        elements: elements(&empty, &format!("{id}/empty"), region, scope, problems),
         parts: Vec::new(),
         place: Some(place.to_string()),
+        only,
         number: line.number,
     })
+}
+
+/// `- only: group internet` inside a component on a page: of its records,
+/// only those whose `group` is `internet`. The value is one the component's
+/// object has, and holds words, not a list.
+fn only(line: &Line, component: &Component, problems: &mut Problems) -> Option<(String, String)> {
+    let written = line.value.as_deref().unwrap_or_default();
+    let Some((name, words)) = written.split_once(' ').map(|(name, words)| (name, words.trim())).filter(|(_, words)| !words.is_empty())
+    else {
+        problems.add(line.number, "`- only: some-value some words`: a value of the record, then the words it holds");
+        return None;
+    };
+    match component.values.iter().find(|(value, _)| value == name) {
+        Some((_, ValueKind::List)) => problems.add(line.number, format!("`{name}` is a list: only a value with words picks records")),
+        Some(_) => return Some((name.to_string(), words.to_string())),
+        None => {
+            let names: Vec<&str> = component.values.iter().map(|(value, _)| value.as_str()).collect();
+            problems.add(line.number, format!("`{name}`: not one of {}'s values ({})", component.object, names.join(", ")));
+        }
+    }
+    None
 }
 
 /// Give a placed element what it holds: the lines inside its own that are
@@ -724,7 +798,10 @@ fn hold(placed: &mut Placed, line: &Line, held: &[&Line], contract: &Contract, s
         let takes = if takes.is_empty() { "nothing".to_string() } else { takes.join(", ") };
         problems.add(
             inner.number,
-            format!("{} takes no `{}` inside it ({takes}); a colour or a measure is changed in the theme, for every {0}", contract.name, inner.key),
+            format!(
+                "{} takes no `{}` inside it ({takes}); a colour or a measure is changed in the theme, for every {0}",
+                contract.name, inner.key
+            ),
         );
     };
     let is_element = |inner: &Line| {
@@ -858,7 +935,8 @@ fn takes(words: &str, datum: &Datum, scope: &Scope) -> Result<(), String> {
     if !names.iter().any(|name| Some(*name) == value_in(words)) {
         return Err(format!("{words}: not one of its data ({})", names.join(", ")));
     }
-    if !matches!(datum.kind, Kind::Text | Kind::OptionalText) {
+    // A number may be a record's words too: a bar's `percent: {level}`.
+    if !matches!(datum.kind, Kind::Text | Kind::OptionalText | Kind::Number) {
         return Err(format!("{words}: {} is not words", datum.name));
     }
     Ok(())
@@ -964,7 +1042,8 @@ pub fn code(contracts: &[Contract], components: &[Component], pages: &[(String, 
     write!(out, "/// An element, with what it was given.\n{element}pub enum Element {{\n").unwrap();
     for contract in contracts {
         write!(out, "    /// {}\n    {}", contract.about, type_name(&contract.name)).unwrap();
-        let mut fields: Vec<String> = contract.data.iter().map(|datum| format!("{}: {}", field_name(&datum.name), datum.kind.rust())).collect();
+        let mut fields: Vec<String> =
+            contract.data.iter().map(|datum| format!("{}: {}", field_name(&datum.name), datum.kind.rust())).collect();
         if !contract.looks.is_empty() {
             fields.push(format!("look: {}Look", type_name(&contract.name)));
         }
@@ -1005,7 +1084,12 @@ pub fn code(contracts: &[Contract], components: &[Component], pages: &[(String, 
     let allow = "#[allow(unused_variables, clippy::vec_init_then_push)]\n";
     for component in components {
         let made = list(&component.elements, &Code { contracts, values: &component.values });
-        writeln!(out, "{allow}fn component_{}(at: &str, region: Region, record: &Record) -> Vec<Node> {{\n    {made}\n}}\n", field_name(&component.name)).unwrap();
+        writeln!(
+            out,
+            "{allow}fn component_{}(at: &str, region: Region, record: &Record) -> Vec<Node> {{\n    {made}\n}}\n",
+            field_name(&component.name)
+        )
+        .unwrap();
     }
     for (name, page) in pages {
         let made = list(page, &Code { contracts, values: &[] });
@@ -1023,7 +1107,15 @@ pub fn code(contracts: &[Contract], components: &[Component], pages: &[(String, 
         let values: Vec<(&str, bool)> = place.values.iter().map(|(name, kind)| (name.as_str(), *kind == ValueKind::Text)).collect();
         // A list of words and pairs is written the same in Rust as `{:?}` shows it.
         let shipped: Vec<String> = place.shipped.iter().map(|(id, values)| format!("({id:?}, &{values:?})")).collect();
-        writeln!(out, "    Place {{ name: {:?}, values: &{values:?}, shipped: &[{}], live: {} }},", place.name, shipped.join(", "), place.live).unwrap();
+        writeln!(
+            out,
+            "    Place {{ name: {:?}, values: &{values:?}, shipped: &[{}], live: {}, from: {:?} }},",
+            place.name,
+            shipped.join(", "),
+            place.live,
+            place.from.as_deref()
+        )
+        .unwrap();
     }
     out.push_str("];\n\n");
 
@@ -1073,22 +1165,29 @@ fn list(placed: &[Placed], code: &Code) -> String {
 fn add(placed: &Placed, code: &Code) -> String {
     if let Some(place) = &placed.place {
         let empty: Vec<String> = placed.elements.iter().map(|one| add(one, code)).collect();
+        // Every record of the place, or only those `only` picks.
+        let records = match &placed.only {
+            None => format!("data.records({place:?}).iter()"),
+            Some((name, words)) => format!("data.records({place:?}).iter().filter(|record| record.holds({name:?}, {words:?}))"),
+        };
         let shown = format!(
-            "for record in data.records({place:?}) {{ held.extend(component_{}(&format!(\"{}/{{}}\", record.id), {}, record)); }}",
+            "for record in {records} {{ held.extend(component_{}(&format!(\"{}/{{}}\", record.id), {}, record)); }}",
             field_name(&placed.element),
             placed.id,
             format_args!("Region::{}", type_name(&placed.region))
         );
         return match empty.is_empty() {
             true => shown,
-            false => format!("{shown} if data.records({place:?}).is_empty() {{ {} }}", empty.join(" ")),
+            false => format!("{shown} if {records}.next().is_none() {{ {} }}", empty.join(" ")),
         };
     }
     match own_value(placed, code) {
         Some((name, ValueKind::List)) => {
             format!("for (index, item) in record.list({name:?}).into_iter().enumerate() {{ held.push({}); }}", node(placed, code, true))
         }
-        Some((name, ValueKind::OptionalText)) => format!("if record.some({name:?}).is_some() {{ held.push({}); }}", node(placed, code, false)),
+        Some((name, ValueKind::OptionalText)) => {
+            format!("if record.some({name:?}).is_some() {{ held.push({}); }}", node(placed, code, false))
+        }
         _ => format!("held.push({});", node(placed, code, false)),
     }
 }
@@ -1129,7 +1228,10 @@ fn node(placed: &Placed, code: &Code, listed: bool) -> String {
             (Kind::YesNo, _, given) => (given == Some("yes")).to_string(),
             (Kind::Tool, _, _) => maybe_call_code(placed.calls.iter().find(|(name, _)| *name == datum.name).map(|(_, called)| called)),
             (Kind::Text, None, given) => format!("{:?}.into()", given.expect("a page is checked before it is written")),
-            (Kind::Number, _, given) => format!("{:?}", given.and_then(|value| value.parse::<f32>().ok()).expect("a page is checked before it is written")),
+            (Kind::Number, Some(name), _) => format!("record.number({name:?})"),
+            (Kind::Number, _, given) => {
+                format!("{:?}", given.and_then(|value| value.parse::<f32>().ok()).expect("a page is checked before it is written"))
+            }
         };
         fields.push(format!("{}: {value}", field_name(&datum.name)));
     }
@@ -1264,7 +1366,10 @@ mod tests {
         let styled = page("home.md", "home", "## style\n- color: red\n", &[button()]).unwrap_err();
         assert_eq!(styled, ["home.md, line 1: `## style`: not a region (header, start, content, end, footer)"]);
         let element = contract("button.md", "button", &format!("{BUTTON}\n## style\n- color: red\n")).unwrap_err();
-        assert_eq!(element, ["button.md, line 15: `## style`: an element has data, looks, sizes and what it holds; its colours are the theme's"]);
+        assert_eq!(
+            element,
+            ["button.md, line 15: `## style`: an element has data, looks, sizes and what it holds; its colours are the theme's"]
+        );
     }
 
     /// One thing, one name: a name that would mean two things is refused.
@@ -1281,12 +1386,20 @@ mod tests {
     fn a_page_gives_an_element_what_it_takes() {
         assert_eq!(wrong("- slider: 3"), ["home.md, line 2: `slider`: not an element (button)"]);
         assert_eq!(wrong("- button"), ["home.md, line 2: button needs its label: `- button: ...`"]);
-        assert_eq!(wrong("- button: {data.name}"), ["home.md, line 2: {data.name}: a page's words are written here; a component shows a record's: `- some-card: {data.some-place}`"]);
+        assert_eq!(
+            wrong("- button: {data.name}"),
+            [
+                "home.md, line 2: {data.name}: a page's words are written here; a component shows a record's: `- some-card: {data.some-place}`"
+            ]
+        );
         let progress = contract("progress.md", "progress", "How far.\n## data\n- percent: number\n").unwrap();
         let far = |value: &str| page("home.md", "home", &format!("## content\n- progress: {value}\n"), std::slice::from_ref(&progress));
         assert_eq!(far("most").unwrap_err(), ["home.md, line 2: `most`: percent is a number"]);
         assert!(far("NaN").is_err());
-        assert!(code(std::slice::from_ref(&progress), &[("home".to_string(), far("60").unwrap())]).contains("Element::Progress { percent: 60.0 }"));
+        assert!(
+            code(std::slice::from_ref(&progress), &[("home".to_string(), far("60").unwrap())])
+                .contains("Element::Progress { percent: 60.0 }")
+        );
     }
 
     #[test]
@@ -1316,7 +1429,10 @@ mod tests {
         let home = read("  - item: Dark\n    - call: set-look\n      - variation: dark\n  - item: Still").unwrap();
         let code = code(std::slice::from_ref(&menu), &[("home".to_string(), home)]);
         let call = "Call { tool: \"set_look\", with: vec![(\"variation\", Given::Words(\"dark\".into()))].into() }";
-        assert!(code.contains(&format!("Part {{ words: \"Dark\".into(), call: Some({call}), holds: Vec::<Node>::new().into() }}")), "{code}");
+        assert!(
+            code.contains(&format!("Part {{ words: \"Dark\".into(), call: Some({call}), holds: Vec::<Node>::new().into() }}")),
+            "{code}"
+        );
         assert!(code.contains("Part { words: \"Still\".into(), call: None, holds: Vec::<Node>::new().into() }"), "{code}");
         assert!(code.contains(&format!("(\"home/content/1, Dark\".to_string(), {call})")), "{code}");
         assert_eq!(read("  - item: A\n    - menu: B").unwrap_err(), ["home.md, line 4: inside `item` goes one line, `- call: ...`"]);
@@ -1334,7 +1450,10 @@ mod tests {
         let held = |lines: &str| page("home.md", "home", &format!("## content\n{lines}\n"), &holders());
         let page = held("- card: Look\n  - shut: yes\n  - button.quiet: A\n  - card: In\n    - button.small: B\n- tab\n  - tab: One\n    - button: C\n  - tab: Two").unwrap();
         assert_eq!(page[0].elements.iter().map(|placed| placed.element.as_str()).collect::<Vec<_>>(), ["button", "card"]);
-        assert_eq!(page[1].parts.iter().map(|part| (part.words.as_str(), part.elements.len())).collect::<Vec<_>>(), [("One", 1), ("Two", 0)]);
+        assert_eq!(
+            page[1].parts.iter().map(|part| (part.words.as_str(), part.elements.len())).collect::<Vec<_>>(),
+            [("One", 1), ("Two", 0)]
+        );
         // Every id its own: what an element remembers is kept by it.
         let ids: std::collections::HashSet<&str> = everything(&page).iter().map(|placed| placed.id.as_str()).collect();
         assert_eq!(ids.len(), 6, "{ids:?}");
@@ -1387,7 +1506,20 @@ mod tests {
 
     /// An object: a thing, kept in `things`.
     fn thing() -> Object {
-        object("thing.md", "thing", "A thing.\n## values\n- title: text\n- about: text, optional\n- tags: list\n## place\n- things\n").unwrap()
+        object("thing.md", "thing", "A thing.\n## values\n- title: text\n- about: text, optional\n- tags: list\n## place\n- things\n")
+            .unwrap()
+    }
+
+    /// A place may say where a running app fills it from, once.
+    #[test]
+    fn a_place_may_say_where_it_is_filled_from() {
+        let from =
+            object("tile.md", "tile", "A tile.\n## values\n- line: text\n## place\n- tiles\n  - from: GET /api/live cards\n").unwrap();
+        assert_eq!(from.from.as_deref(), Some("GET /api/live cards"));
+        let twice =
+            object("tile.md", "tile", "A tile.\n## values\n- line: text\n## place\n- tiles\n  - from: a\n  - from: b\n").unwrap_err();
+        assert_eq!(twice.len(), 1, "{twice:?}");
+        assert_eq!(thing().from, None);
     }
 
     /// An object with only a title, kept in `cs`.
@@ -1405,9 +1537,15 @@ mod tests {
         assert_eq!((live.place.as_str(), live.live, live.values.len()), ("app", true, 1));
         assert_eq!(thing().values[2], ("tags".to_string(), ValueKind::List));
         let wrong = |text: &str| object("o.md", "o", text).unwrap_err();
-        assert_eq!(wrong("O.\n## values\n- title: words\n## place\n- os\n"), ["o.md, line 3: `title`: write `- title: text`, `text, optional` or `list`"]);
+        assert_eq!(
+            wrong("O.\n## values\n- title: words\n## place\n- os\n"),
+            ["o.md, line 3: `title`: write `- title: text`, `text, optional` or `list`"]
+        );
         assert_eq!(wrong("O.\n## values\n- title: text\n"), ["o.md, line 1: say where they are kept: `## place`, then `- some-place`"]);
-        assert_eq!(wrong("O.\n## values\n- title: text\n## place\n- os\n  - live: maybe\n"), ["o.md, line 6: inside a place goes only `- live: yes` or `- live: no`"]);
+        assert_eq!(
+            wrong("O.\n## values\n- title: text\n## place\n- os\n  - live: maybe\n"),
+            ["o.md, line 6: inside a place goes only `- live: yes` or `- live: no`, and `- from: ...` once"]
+        );
         assert_eq!(wrong("O.\n## looks\n- big\n")[0], "o.md, line 2: `## looks`: an object has values, then its place");
     }
 
@@ -1415,19 +1553,37 @@ mod tests {
     fn a_component_is_filled_by_each_record() {
         let read = |lines: &str| super::page("home.md", "home", &format!("## content\n{lines}\n"), &holders(), &[tagged()]);
         let pages = [("home".to_string(), read("- card: All\n  - tagged: {data.things}\n    - button: None yet").err())];
-        assert_eq!(pages[0].1, Some(vec!["home.md, line 4: inside tagged goes only `- empty: ...`, for when there are none".to_string()]));
+        assert_eq!(
+            pages[0].1,
+            Some(vec!["home.md, line 4: inside tagged goes only `- empty: ...`, for when there are none, and `- only: ...`".to_string()])
+        );
+        let only = |lines: &str| read(lines).err().unwrap_or_default();
+        assert_eq!(
+            only("- tagged: {data.things}\n  - only: nothing here"),
+            ["home.md, line 3: `nothing`: not one of thing's values (title, about, tags)"]
+        );
+        assert_eq!(
+            only("- tagged: {data.things}\n  - only: tags a"),
+            ["home.md, line 3: `tags` is a list: only a value with words picks records"]
+        );
+        assert_eq!(
+            only("- tagged: {data.things}\n  - only: title"),
+            ["home.md, line 3: `- only: some-value some words`: a value of the record, then the words it holds"]
+        );
+        let picked = read("- tagged: {data.things}\n  - only: title One").unwrap();
+        assert_eq!(picked[0].only, Some(("title".to_string(), "One".to_string())));
 
         let pages = [("home".to_string(), read("- tagged: {data.things}").unwrap())];
         let shipped = vec![("things".to_string(), vec![("one".to_string(), vec![("title".to_string(), "One".to_string())])])];
         let places = places(&pages, &[tagged()], &[thing()], shipped).unwrap();
         let code = super::code(&holders(), &[tagged()], &pages, &places);
         for expected in [
-            "for record in data.records(\"things\") { held.extend(component_tagged(&format!(\"home/content/1/{}\", record.id), Region::Content, record)); }",
+            "for record in data.records(\"things\").iter() { held.extend(component_tagged(&format!(\"home/content/1/{}\", record.id), Region::Content, record)); }",
             "Element::Card { title: record.words(\"title\"),",
             "if record.some(\"about\").is_some() { held.push(Node { id: format!(\"{at}/1/1/1\").into(), region,",
             "for (index, item) in record.list(\"tags\").into_iter().enumerate() { held.push(Node { id: format!(\"{at}/1/2/1/{index}\").into(),",
             "label: item.clone(),",
-            "Place { name: \"things\", values: &[(\"title\", true), (\"about\", false), (\"tags\", false)], shipped: &[(\"one\", &[(\"title\", \"One\")])], live: false },",
+            "Place { name: \"things\", values: &[(\"title\", true), (\"about\", false), (\"tags\", false)], shipped: &[(\"one\", &[(\"title\", \"One\")])], live: false, from: None },",
         ] {
             assert!(code.contains(expected), "{expected}\nnot in\n{code}");
         }
@@ -1435,19 +1591,38 @@ mod tests {
 
     #[test]
     fn a_component_says_only_what_it_is_given() {
-        let wrong = |lines: &str| component("c.md", "c", &format!("A.\n## object\n- titled\n## elements\n{lines}\n"), &holders(), &[titled()]).unwrap_err();
+        let wrong = |lines: &str| {
+            component("c.md", "c", &format!("A.\n## object\n- titled\n## elements\n{lines}\n"), &holders(), &[titled()]).unwrap_err()
+        };
         assert_eq!(wrong("- button: {name}"), ["c.md, line 5: {name}: not one of its data (title, tags)"]);
         assert_eq!(wrong("- card: {tags}\n  - button: A"), ["c.md, line 5: `card` comes once for each, so it holds nothing"]);
         assert!(wrong("- button: {title}\n  - color: red")[0].starts_with("c.md, line 6: button takes no `color`"));
-        assert_eq!(component("c.md", "c", "A.\n## object\n- nothing\n## elements\n- button: B\n", &holders(), &[titled()]).unwrap_err(), ["c.md, line 3: `nothing`: not an object in ui/objects/ (titled)"]);
-        assert_eq!(component("c.md", "c", "A.\n## elements\n- button: B\n", &holders(), &[]).unwrap_err(), ["c.md, line 1: say which object it shows: `## object`, then `- some-object`"]);
-        assert_eq!(component("button.md", "button", "A.\n## object\n- titled\n## elements\n- button: B\n", &holders(), &[titled()]).unwrap_err(), ["button.md, line 1: `button` is an element already: another name"]);
+        assert_eq!(
+            component("c.md", "c", "A.\n## object\n- nothing\n## elements\n- button: B\n", &holders(), &[titled()]).unwrap_err(),
+            ["c.md, line 3: `nothing`: not an object in ui/objects/ (titled)"]
+        );
+        assert_eq!(
+            component("c.md", "c", "A.\n## elements\n- button: B\n", &holders(), &[]).unwrap_err(),
+            ["c.md, line 1: say which object it shows: `## object`, then `- some-object`"]
+        );
+        assert_eq!(
+            component("button.md", "button", "A.\n## object\n- titled\n## elements\n- button: B\n", &holders(), &[titled()]).unwrap_err(),
+            ["button.md, line 1: `button` is an element already: another name"]
+        );
     }
 
     #[test]
     fn a_components_press_sends_what_its_record_says() {
         let contracts = [contract("press.md", "press", "Does it.\n## data\n- label: text\n- call: tool\n").unwrap()];
-        let read = |value: &str| component("c.md", "c", &format!("A.\n## object\n- titled\n## elements\n- press: Go\n  - call: keep\n    - id: {value}\n"), &contracts, &[titled()]);
+        let read = |value: &str| {
+            component(
+                "c.md",
+                "c",
+                &format!("A.\n## object\n- titled\n## elements\n- press: Go\n  - call: keep\n    - id: {value}\n"),
+                &contracts,
+                &[titled()],
+            )
+        };
         let made = |value: &str| super::code(&contracts, &[read(value).unwrap()], &[], &[]);
         assert!(made("{id}").contains("vec![(\"id\", Given::Words(record.id.as_str().into()))]"));
         assert!(made("{title}").contains("vec![(\"id\", Given::Words(record.words(\"title\")))]"));
@@ -1464,7 +1639,10 @@ mod tests {
 
     #[test]
     fn a_place_ships_what_its_component_takes_or_says_what_shows() {
-        let pages = [("home".to_string(), super::page("home.md", "home", "## content\n- tagged: {data.things}\n", &holders(), &[tagged()]).unwrap())];
+        let pages = [(
+            "home".to_string(),
+            super::page("home.md", "home", "## content\n- tagged: {data.things}\n", &holders(), &[tagged()]).unwrap(),
+        )];
         let bare = places(&pages, &[tagged()], &[thing()], Vec::new()).unwrap_err();
         assert!(bare[0].starts_with("ui/pages/home.md, line 2: nothing ships in `things`"), "{bare:?}");
         let shipped = vec![
@@ -1472,14 +1650,26 @@ mod tests {
             ("lost".to_string(), Vec::new()),
         ];
         let wrong = places(&pages, &[tagged()], &[thing()], shipped).unwrap_err();
-        assert_eq!(wrong, ["ui/data/things/one.md: no `color` there", "ui/data/things/one.md: needs `title`", "ui/data/lost: no object is kept there"]);
+        assert_eq!(
+            wrong,
+            ["ui/data/things/one.md: no `color` there", "ui/data/things/one.md: needs `title`", "ui/data/lost: no object is kept there"]
+        );
         // A page names the place its component's object is kept in.
-        let elsewhere = [("home".to_string(), super::page("home.md", "home", "## content\n- tagged: {data.others}\n", &holders(), &[tagged()]).unwrap())];
-        assert_eq!(places(&elsewhere, &[tagged()], &[thing()], Vec::new()).unwrap_err(), ["ui/pages/home.md, line 2: tagged shows a thing, kept in `things`: write {data.things}"]);
+        let elsewhere = [(
+            "home".to_string(),
+            super::page("home.md", "home", "## content\n- tagged: {data.others}\n", &holders(), &[tagged()]).unwrap(),
+        )];
+        assert_eq!(
+            places(&elsewhere, &[tagged()], &[thing()], Vec::new()).unwrap_err(),
+            ["ui/pages/home.md, line 2: tagged shows a thing, kept in `things`: write {data.things}"]
+        );
         // A live place is the app's to fill: nothing ships in it, and it needs no words for empty.
         let live = object("thing.md", "thing", "A thing.\n## values\n- title: text\n## place\n- things\n  - live: yes\n").unwrap();
         let shipped = vec![("things".to_string(), Vec::new())];
-        assert_eq!(places(&pages, &[tagged()], &[live], shipped).unwrap_err(), ["ui/data/things: the app fills `things` while it runs, so nothing ships in it"]);
+        assert_eq!(
+            places(&pages, &[tagged()], &[live], shipped).unwrap_err(),
+            ["ui/data/things: the app fills `things` while it runs, so nothing ships in it"]
+        );
     }
 
     #[test]
@@ -1489,20 +1679,35 @@ mod tests {
             contract("press.md", "press", "Does it.\n## data\n- label: text\n- call: tool\n").unwrap(),
         ];
         let read = |lines: &str| page("home.md", "home", &format!("## content\n{lines}\n"), &contracts);
-        let home = read("- box: Title\n  - called: title\n- press: Add\n  - call: save\n    - values\n      - title: {typed.title}").unwrap();
+        let home =
+            read("- box: Title\n  - called: title\n- press: Add\n  - call: save\n    - values\n      - title: {typed.title}").unwrap();
         let code = code(&contracts, &[("home".to_string(), home)]);
         assert!(code.contains("with: vec![(\"values\", Given::Lines(vec![(\"title\", Given::Typed(\"home/content/1\".to_string().into()))].into()))].into()"), "{code}");
-        assert_eq!(read("- press: Add\n  - call: save\n    - title: {typed.name}").unwrap_err(), ["home.md, line 3: {typed.name}: no input here has `called: name`"]);
-        assert_eq!(read("- box: A\n  - called: a\n- box: B\n  - called: a").unwrap_err(), ["home.md, line 4: `a` is the name of another input"]);
+        assert_eq!(
+            read("- press: Add\n  - call: save\n    - title: {typed.name}").unwrap_err(),
+            ["home.md, line 3: {typed.name}: no input here has `called: name`"]
+        );
+        assert_eq!(
+            read("- box: A\n  - called: a\n- box: B\n  - called: a").unwrap_err(),
+            ["home.md, line 4: `a` is the name of another input"]
+        );
     }
 
     /// A theme's `components.md` names elements and looks they have.
     #[test]
     fn a_themes_looks_are_checked() {
         let contracts = [button()];
-        assert_eq!(looks("c.md", "Quiet.\n\n## looks\n- button: quiet\n", &contracts).unwrap(), [("button".to_string(), "quiet".to_string())]);
         assert_eq!(
-            looks("c.md", "Wrong.\n\n## looks\n- button: loud\n- banner: big\n- button: quiet\n- button: primary\n\n## sizes\n", &contracts).unwrap_err(),
+            looks("c.md", "Quiet.\n\n## looks\n- button: quiet\n", &contracts).unwrap(),
+            [("button".to_string(), "quiet".to_string())]
+        );
+        assert_eq!(
+            looks(
+                "c.md",
+                "Wrong.\n\n## looks\n- button: loud\n- banner: big\n- button: quiet\n- button: primary\n\n## sizes\n",
+                &contracts
+            )
+            .unwrap_err(),
             [
                 "c.md, line 4: `button`: write one of its looks (primary, quiet)",
                 "c.md, line 5: `banner`: not an element",
@@ -1515,8 +1720,8 @@ mod tests {
     /// A theme's records fit the object kept in their place, and never a live one.
     #[test]
     fn a_themes_records_are_checked() {
-        let things = Place { name: "things".to_string(), values: thing().values, shipped: Vec::new(), live: false };
-        let live = Place { name: "now".to_string(), values: Vec::new(), shipped: Vec::new(), live: true };
+        let things = Place { name: "things".to_string(), values: thing().values, shipped: Vec::new(), live: false, from: None };
+        let live = Place { name: "now".to_string(), values: Vec::new(), shipped: Vec::new(), live: true, from: None };
         let places = [things, live];
         let one = |values: &[(&str, &str)]| vec![("one".to_string(), values.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect())];
         assert!(theme_records("t", "things", &one(&[("title", "One")]), &places).is_empty());
@@ -1524,7 +1729,10 @@ mod tests {
             theme_records("t", "things", &one(&[("colour", "red")]), &places),
             ["themes/t/data/things/one.md: no `colour` there", "themes/t/data/things/one.md: needs `title`"]
         );
-        assert_eq!(theme_records("t", "now", &[], &places), ["themes/t/data/now: the app fills `now` while it runs, so nothing ships in it"]);
+        assert_eq!(
+            theme_records("t", "now", &[], &places),
+            ["themes/t/data/now: the app fills `now` while it runs, so nothing ships in it"]
+        );
         assert_eq!(theme_records("t", "elsewhere", &[], &places), ["themes/t/data/elsewhere: no object is kept there"]);
     }
 }

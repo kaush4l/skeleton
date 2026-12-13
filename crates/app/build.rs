@@ -39,6 +39,47 @@ fn main() {
 
     let out = Path::new(&std::env::var("OUT_DIR").expect("cargo sets OUT_DIR")).join("library.rs");
     std::fs::write(out, code).expect("write the library's list");
+    book();
+}
+
+/// The book's folder, from this crate's folder: the router's course and
+/// textbook, Markdown files linked to each other.
+const BOOK: &str = "../../router/docs/learn";
+
+/// Compile the book in, as `BOOK` in `book.rs`: each Markdown file's path
+/// from the book's folder, and its words. Its README first (the way in),
+/// then the folder's own files, then each folder's, in name order.
+fn book() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join(BOOK);
+    println!("cargo::rerun-if-changed={}", root.display());
+    let mut paths = Vec::new();
+    markdown_files(&root, &root, &mut paths);
+    paths.sort_by_key(|path| (path != "README.md", path.contains('/'), path.clone()));
+    let mut code = String::from("// Written by crates/app/build.rs from router/docs/learn.\n\n");
+    code.push_str("/// Every file of the book, in its order: its path from the book's folder, and its words.\n");
+    code.push_str("pub const BOOK: &[(&str, &str)] = &[\n");
+    for path in &paths {
+        let file = root.join(path);
+        println!("cargo::rerun-if-changed={}", file.display());
+        writeln!(code, "    ({path:?}, include_str!({:?})),", file.display().to_string()).unwrap();
+    }
+    code.push_str("];\n");
+    let out = Path::new(&std::env::var("OUT_DIR").expect("cargo sets OUT_DIR")).join("book.rs");
+    std::fs::write(out, code).expect("write the book's list");
+}
+
+/// Every `.md` file under `folder`, as a path from `root`, `/` between.
+fn markdown_files(root: &Path, folder: &Path, found: &mut Vec<String>) {
+    let Ok(entries) = std::fs::read_dir(folder) else { panic!("{}: the book's folder is not there", folder.display()) };
+    for path in entries.flatten().map(|entry| entry.path()) {
+        if path.is_dir() {
+            println!("cargo::rerun-if-changed={}", path.display());
+            markdown_files(root, &path, found);
+        } else if path.extension().is_some_and(|extension| extension == "md") {
+            let relative = path.strip_prefix(root).expect("a file under the folder");
+            found.push(relative.components().map(|part| part.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/"));
+        }
+    }
 }
 
 /// What is wrong with how our elements cover the library's components
@@ -53,7 +94,8 @@ fn forgotten(modules: &[&str]) -> Vec<String> {
         Err(e) => return vec![format!("ui/library.md: cannot read it: {e}")],
     };
     let list = outline::read(&text);
-    let mut problems: Vec<String> = list.problems.iter().map(|(number, problem)| format!("ui/library.md, line {number}: {problem}")).collect();
+    let mut problems: Vec<String> =
+        list.problems.iter().map(|(number, problem)| format!("ui/library.md, line {number}: {problem}")).collect();
     let lines: Vec<&outline::Line> = list.sections.iter().flat_map(|section| &section.lines).collect();
     // The library writes a name with `_`; our files, with `-`.
     let modules: Vec<String> = modules.iter().map(|module| module.replace('_', "-")).collect();
@@ -113,7 +155,8 @@ fn about(source: &Path, name: &str) -> String {
     }
     // The doc lines right over the first `pub struct`, read upwards.
     let Some(at) = lines.iter().position(|line| line.starts_with("pub struct ")) else { return String::new() };
-    let over: Vec<&str> = lines[..at].iter().rev().copied().skip_while(|line| line.starts_with("#[")).take_while(|line| line.starts_with("///")).collect();
+    let over: Vec<&str> =
+        lines[..at].iter().rev().copied().skip_while(|line| line.starts_with("#[")).take_while(|line| line.starts_with("///")).collect();
     paragraph(over.into_iter().rev(), "///")
 }
 

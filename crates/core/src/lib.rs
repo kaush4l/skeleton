@@ -5,6 +5,7 @@
 //! format, or from wherever else keeps it); the look they make together; and
 //! the skeleton the app draws first (`ui`).
 
+pub mod book;
 mod colour;
 mod document;
 mod format;
@@ -12,6 +13,7 @@ mod look;
 mod page;
 mod preferences;
 mod records;
+pub mod router;
 mod setting;
 mod theme;
 pub mod ui;
@@ -21,7 +23,7 @@ pub use document::{Document, read_struct};
 pub use format::{file_names, from_text, readable, to_text};
 pub use look::Look;
 pub use page::{Page, Placed, Region};
-pub use preferences::{Picks, Preferences, View};
+pub use preferences::{Picks, Preferences, RouterPick, View};
 pub use records::{Record, Records};
 pub use setting::{MOST_PICTURE_BYTES, PictureName, Setting};
 pub use theme::{Change, Row, Theme, Value};

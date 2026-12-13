@@ -12,6 +12,8 @@ is not the first.
     - button.quiet: Quiet
     - button.danger: Danger
     - button.small: Small
+- card: markdown
+  - markdown: Words in **Markdown**: a heading, a `code` span, and a [link](https://www.gpui.rs).
 - card: tag
   - row
     - tag: Primary
@@ -20,6 +22,14 @@ is not the first.
     - tag.warning: Warning
     - tag.danger: Danger
     - tag.small: Small
+- card: icon
+  - row
+    - icon: globe
+    - icon.primary: wifi
+    - icon.success: shield
+    - icon.warning: bell
+    - icon.danger: thermometer
+    - icon: not-in-the-set
 - card: alert
   - alert: The theme is kept.
     - title: Saved
@@ -40,6 +50,10 @@ is not the first.
     - clipboard: Copied from skeleton
 - card: progress, separator, shimmer, skeleton
   - progress: 60
+  - progress.success: 100
+  - progress.warning: 70
+  - progress.danger: 90
+  - progress.quiet: 30
   - separator
   - shimmer: Reading the state...
   - skeleton
@@ -58,6 +72,15 @@ is not the first.
     - label: A card
   - card.plain: Plain
     - label: A card
+- row
+  - card.success: Success
+    - label: A card of a thing that is fine
+  - card.warning: Warning
+    - label: A card of a thing to look at
+  - card.danger: Danger
+    - label: A card of a problem
+  - card.quiet: Quiet
+    - label: A card of a thing that is off
 - card: accordion
   - accordion
     - section: What is a theme?
@@ -68,6 +91,12 @@ is not the first.
   - collapsible: More about it
     - open: yes
     - label: It was hidden.
+  - collapsible: One of a group
+    - group: gallery
+    - label: Opening the other closes this one.
+  - collapsible: The other of the group
+    - group: gallery
+    - label: Opening the first closes this one.
 - card: breadcrumb
   - breadcrumb
     - crumb: State

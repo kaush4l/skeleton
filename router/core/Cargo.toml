@@ -1,0 +1,25 @@
+[package]
+name = "wick-core"
+version.workspace = true
+# The router keeps its own edition (it was written against 2021).
+edition = "2021"
+license = "MIT OR Apache-2.0"
+publish = false
+rust-version.workspace = true
+description = "The shape every router job shares: the Job and Way traits, declarations and impact, the view tree, theme tokens, plans and the apply-keep-undo rules. No input or output."
+
+[dependencies]
+# So the server can turn fields, problems and plans into JSON for the API and
+# MCP. Core itself never reads or writes anything.
+serde = { workspace = true }
+
+# The router's rules, enforced by the compiler and clippy rather than by
+# care (docs/judging CD-11): no unsafe code at all, and no unwrap or expect
+# (a bad value is a sentence, never a crash). Its own, not the workspace's:
+# the app's crates follow theirs.
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"

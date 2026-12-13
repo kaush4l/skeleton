@@ -1,0 +1,11 @@
+## data
+- name: On Wi-Fi
+- line: 1 device on Wi-Fi
+- state: OK
+- good: On Wi-Fi
+- group: home
+- icon: wifi
+- level: 100
+- details: pixel-9: strong; -46 dBm
+- page: control
+- opens: Wi-Fi controls

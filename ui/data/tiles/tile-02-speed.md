@@ -1,0 +1,11 @@
+## data
+- name: Speed now
+- line: down 0 bit/s · up 0 bit/s
+- state: OK
+- good: Speed now
+- group: internet
+- icon: arrow-down-up
+- level: 100
+- details: Down now: 0 bit/s, Up now: 0 bit/s
+- page: status
+- opens: Status

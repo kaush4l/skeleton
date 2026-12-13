@@ -1,0 +1,81 @@
+[package]
+name = "wickd"
+version.workspace = true
+# The router keeps its own edition (it was written against 2021).
+edition = "2021"
+license = "MIT OR Apache-2.0"
+publish = false
+rust-version.workspace = true
+description = "The program that runs on the router: pages, the JSON API, the MCP endpoint, login, TLS, the keep timer, the boot runs and the root helper."
+
+[dependencies]
+# The shape of every job, and the router package's jobs and machines.
+wick-core = { workspace = true }
+wick-router = { workspace = true }
+# The web server (every default feature off: no C code, no macros; TLS on).
+actix-web = { workspace = true }
+# Reading wickd.json and form posts; writing the API and MCP replies.
+serde = { workspace = true }
+serde_json = { workspace = true }
+# Hashing the admin password and the MCP token (Argon2id).
+argon2 = { workspace = true }
+# Chaining the journal's lines (BLAKE2b-256; already inside argon2).
+blake2 = { workspace = true }
+# Comparing secrets in constant time (already in the build, A27).
+subtle = { workspace = true }
+# TLS for the pages and MCP (tls.rs; why these, in the workspace manifest).
+rustls = { workspace = true }
+rcgen = { workspace = true }
+pem = { workspace = true }
+actix-tls = { workspace = true }
+# The HTTP layer and service glue under actix-web, to read each connection
+# through wickd's pacer (reading.rs, RUN-21).
+actix-http = { workspace = true }
+actix-service = { workspace = true }
+tokio = { workspace = true }
+# O_NOFOLLOW and O_NONBLOCK for the root helper's file opens (constants only).
+libc = { workspace = true }
+# Gzip for the stylesheet and script (steady.rs), pure Rust deflate.
+miniz_oxide = { workspace = true }
+
+# The pure-Rust cryptography: on MIPS the only one, elsewhere the fallback.
+rustls-rustcrypto = { workspace = true }
+p256 = { workspace = true }
+sha2 = { workspace = true }
+
+# The cryptography under rustls (tls.rs, tls/crypto.rs): graviola where it
+# has code (arm64, x86-64) and the processor has what it needs, chosen when
+# wickd starts; RustCrypto's pure Rust everywhere else (MIPS, and an x86-64
+# or arm64 without those instructions, RUN-4).
+[target.'cfg(any(target_arch = "x86_64", target_arch = "aarch64"))'.dependencies]
+rustls-graviola = { workspace = true }
+graviola = { workspace = true }
+
+[features]
+# The shipped router image is the base: the family Dashboard and the
+# Control view. Every other UI is an add-on (src/addons.rs; how to write
+# one: docs/addons.md). `full` turns every add-on on.
+default = ["base"]
+base = []
+learn = ["wick-router/guides"]
+developer = []
+household = []
+skins = []
+ddwrt-import = []
+mcp = []
+full = ["base", "learn", "developer", "household", "skins", "ddwrt-import", "mcp"]
+# The simulated machine (fixtures recorded on the board) and --dev, which
+# needs it. Built in everywhere except the board's static musl build, where
+# it is left out unless this feature asks for it (docs/judging WB2-16).
+simulated = []
+
+# The router's rules, enforced by the compiler and clippy rather than by
+# care (docs/judging CD-11): no unsafe code at all, and no unwrap or expect
+# (a bad value is a sentence, never a crash). Its own, not the workspace's:
+# the app's crates follow theirs.
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"

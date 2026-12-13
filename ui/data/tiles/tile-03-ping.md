@@ -1,0 +1,11 @@
+## data
+- name: Answer time (ping)
+- line: 12 ms · quick
+- state: OK
+- good: Answer time (ping)
+- group: internet
+- icon: activity
+- level: 100
+- details: Answer time: 12 ms
+- page: status
+- opens: Status

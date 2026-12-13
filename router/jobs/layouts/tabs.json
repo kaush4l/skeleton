@@ -1,0 +1,792 @@
+{
+  "id": "tabs",
+  "title": "Tabs (DD-WRT order)",
+  "frame": "tabs",
+  "follows": "DD-WRT",
+  "skin": "blue-tabs",
+  "words": {
+    "uplink.way": "WAN Connection Type (cable, PPPoE, wireless client)",
+    "uplink.addressing": "Automatic Configuration - DHCP / Static IP",
+    "uplink.address": "WAN IP Address / Subnet Mask",
+    "uplink.gateway": "Gateway",
+    "uplink.name_servers": "Static DNS 1-3",
+    "home-network.address": "Local IP Address / Subnet Mask",
+    "home-network.spanning_tree": "STP",
+    "address-pool.first": "Start IP Address",
+    "address-pool.last": "Maximum DHCP Users (here: the last address)",
+    "address-pool.lease_seconds": "Client Lease Time",
+    "address-pool.fixed": "Static Leases",
+    "address-pool.options": "Additional DHCPd Options",
+    "home-network.networks": "Bridging: Create Bridge (and its IP / Subnet Mask)",
+    "home-network.vlans": "VLAN Tagging: Tagging (interface, tag number, bridge)",
+    "name-lookup.servers": "Static DNS",
+    "name-lookup.local_domain": "Domain Name",
+    "name-lookup.forced_dns": "Forced DNS Redirection",
+    "name-lookup.refuse_dns_over_tls": "Forced DNS Redirection DoT",
+    "name-lookup.dnssec": "Validate DNS Replies (DNSSEC)",
+    "system.hostname": "Router Name",
+    "system.time_zone": "Time Zone",
+    "system.ntp": "NTP Client",
+    "system.reboot": "Reboot Router",
+    "wireless-network.on": "Wireless Mode (AP / Disabled)",
+    "wireless-network.name": "Wireless Network Name (SSID)",
+    "wireless-network.password": "WPA Shared Key",
+    "wireless-network.security": "Security Mode",
+    "wireless-network.band": "Wireless Network Mode",
+    "wireless-network.channel": "Wireless Channel",
+    "wireless-network.width": "Channel Width",
+    "wireless-network.hidden": "Wireless SSID Broadcast (off)",
+    "wireless-network.isolation": "AP Isolation",
+    "wireless-network.most_devices": "Max Associated Clients",
+    "wireless-network.beacon_interval": "Beacon Interval",
+    "wireless-network.dtim_period": "DTIM Interval",
+    "wireless-network.transmit_power": "TX Power",
+    "wireless-network.guest_on": "Virtual Interfaces: Add",
+    "wireless-network.guest_name": "Virtual Interface SSID",
+    "wireless-network.guest_isolation": "AP Isolation (virtual interface)",
+    "wireless-network.radius_server": "RADIUS Auth Server Address",
+    "wireless-network.radius_port": "RADIUS Auth Server Port",
+    "wireless-network.radius_secret": "RADIUS Auth Shared Secret",
+    "wireless-network.fast_roaming": "802.11r / FT",
+    "wireless-network.survey": "Site Survey",
+    "gatekeeper.on": "SPI Firewall",
+    "gatekeeper.answer_pings": "Block Anonymous WAN Requests (ping), reversed",
+    "door-forwarding.doors": "Port Forwarding / Port Range Forwarding",
+    "door-forwarding.dmz": "DMZ Host IP Address",
+    "door-forwarding.hairpin": "NAT Loopback",
+    "traffic-shaping.download_kbit": "Downlink (kbps)",
+    "traffic-shaping.upload_kbit": "Uplink (kbps)",
+    "access-rules.rules": "Access Policy (Deny), Clients",
+    "schedules.entries": "Cron jobs, Schedule Reboot",
+    "hosting.provider": "DDNS Service",
+    "hosting.public_name": "Host Name",
+    "hosting.token": "Password / Token",
+    "ipv6.enabled": "IPv6 Type (enable)",
+    "ipv6.delegated": "IPv6 Type: DHCPv6 with Prefix Delegation",
+    "ipv6.dhcpv6": "Dnsmasq IPv6: DHCPv6 server",
+    "health-checks.checks": "Connection Watchdog: IP Addresses"
+  },
+  "sections": [
+    {
+      "label": "Setup",
+      "pages": [
+        {
+          "label": "Basic Setup",
+          "job": "uplink",
+          "section": "kind",
+          "part": "WAN Setup: WAN Connection Type",
+          "also": [
+            {
+              "job": "system",
+              "label": "Optional Settings: Router Name",
+              "section": "name",
+              "fields": [
+                "hostname"
+              ]
+            },
+            {
+              "job": "home-network",
+              "label": "Network Setup: Router IP",
+              "fields": [
+                "address",
+                "spanning_tree"
+              ]
+            },
+            {
+              "job": "address-pool",
+              "label": "Network Setup: DHCP Server",
+              "fields": [
+                "first",
+                "last",
+                "lease_seconds"
+              ]
+            },
+            {
+              "job": "name-lookup",
+              "label": "Network Setup: Static DNS",
+              "section": "upstream",
+              "fields": [
+                "servers",
+                "local_domain"
+              ]
+            },
+            {
+              "job": "blocklist",
+              "label": "Network Setup: Block ads using DNS",
+              "section": "lists",
+              "fields": [
+                "list_stevenblack",
+                "list_oisd_small",
+                "list_hagezi_light"
+              ]
+            },
+            {
+              "job": "system",
+              "label": "Time Settings",
+              "section": "clock",
+              "fields": [
+                "time_zone",
+                "ntp"
+              ]
+            }
+          ]
+        },
+        {
+          "label": "IPv6",
+          "job": "ipv6",
+          "section": "uplink-v6"
+        },
+        {
+          "label": "IPv6 › 6in4 Tunnel (Hurricane Electric)",
+          "job": "ipv6",
+          "section": "tunnels"
+        },
+        {
+          "label": "DDNS",
+          "job": "hosting",
+          "section": "public-name"
+        },
+        {
+          "label": "MAC Address Clone",
+          "job": "uplink",
+          "section": "mac-clone"
+        },
+        {
+          "label": "Basic Setup › Optional Settings: MTU",
+          "job": "uplink",
+          "section": "mtu"
+        },
+        {
+          "label": "Networking › VLAN Tagging (WAN port)",
+          "job": "uplink",
+          "section": "vlan"
+        },
+        {
+          "label": "Advanced Routing",
+          "job": "address-sharing",
+          "section": "masquerade",
+          "part": "Operating Mode (Gateway: share the address)",
+          "also": [
+            {
+              "job": "road-map",
+              "label": "Routing Table",
+              "section": "routes"
+            },
+            {
+              "job": "road-rules",
+              "label": "Routing Policies",
+              "section": "by-device"
+            },
+            {
+              "job": "gatekeeper",
+              "label": "Policy Routing by port or protocol (games over line 2: mark the traffic, then pick its road above)",
+              "section": "marks",
+              "fields": [
+                "mark_rules"
+              ]
+            }
+          ]
+        },
+        {
+          "label": "Switch Config",
+          "job": "home-network",
+          "section": "vlans"
+        },
+        {
+          "label": "Networking",
+          "job": "home-network",
+          "section": "vlans",
+          "part": "VLAN Tagging and Bridging",
+          "also": [
+            {
+              "job": "uplink",
+              "label": "Port Setup: WAN Port",
+              "section": "kind",
+              "fields": [
+                "addressing"
+              ]
+            },
+            {
+              "job": "address-sharing",
+              "label": "Port Setup: Masquerade / NAT",
+              "section": "masquerade"
+            },
+            {
+              "job": "guest-network",
+              "label": "Port Setup: Net Isolation (guest network)"
+            },
+            {
+              "job": "name-lookup",
+              "label": "Port Setup: Forced DNS Redirection",
+              "section": "forced-dns",
+              "fields": [
+                "forced_dns",
+                "refuse_dns_over_tls"
+              ]
+            },
+            {
+              "job": "address-pool",
+              "label": "Multiple DHCP Servers",
+              "fields": [
+                "first",
+                "last",
+                "lease_seconds"
+              ]
+            }
+          ]
+        },
+        {
+          "label": "Tunnels",
+          "job": "tunnel",
+          "section": "wireguard",
+          "part": "WireGuard",
+          "also": [
+            {
+              "job": "road-rules",
+              "label": "Source Routing (PBR)",
+              "section": "by-device"
+            },
+            {
+              "job": "gatekeeper",
+              "label": "Kill Switch: keep a device off the internet when the tunnel is down (a mark rule ending in only wg0)",
+              "section": "marks",
+              "fields": [
+                "mark_rules"
+              ]
+            },
+            {
+              "job": "name-lookup",
+              "label": "Split DNS",
+              "section": "forwards",
+              "fields": [
+                "domain_servers"
+              ]
+            },
+            {
+              "job": "health-checks",
+              "label": "Watchdog",
+              "section": "checks"
+            },
+            {
+              "job": "load-balancing",
+              "label": "Failover Member",
+              "section": "uplinks"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "label": "Wireless",
+      "pages": [
+        {
+          "label": "Basic Settings",
+          "job": "wireless-network",
+          "section": "radio",
+          "part": "Wireless Physical Interface",
+          "fields": [
+            "on",
+            "name",
+            "band",
+            "channel",
+            "width",
+            "hidden",
+            "isolation"
+          ],
+          "also": [
+            {
+              "job": "uplink",
+              "label": "Wireless Mode: Client (Station)",
+              "section": "wifi",
+              "fields": [
+                "wifi_network",
+                "wifi_security",
+                "wifi_password"
+              ]
+            },
+            {
+              "job": "guest-network",
+              "label": "Unbridged interface with isolation (guest network)"
+            },
+            {
+              "job": "schedules",
+              "label": "Radio Time Restrictions",
+              "section": "wifi-off"
+            }
+          ]
+        },
+        {
+          "label": "Virtual Interfaces",
+          "job": "wireless-network",
+          "section": "guest",
+          "fields": [
+            "guest_on",
+            "guest_name",
+            "guest_security",
+            "guest_password",
+            "guest_isolation"
+          ],
+          "also": [
+            {
+              "job": "guest-network",
+              "label": "Net Isolation (the guest network's wall)"
+            }
+          ]
+        },
+        {
+          "label": "SuperChannel",
+          "not_planned": "It unlocks channels outside the country's rules, which wick never does."
+        },
+        {
+          "label": "WiMAX",
+          "not_planned": "There is no WiMAX hardware to drive."
+        },
+        {
+          "label": "RADIUS",
+          "job": "wireless-network",
+          "section": "enterprise",
+          "fields": [
+            "security",
+            "radius_server",
+            "radius_port",
+            "radius_secret"
+          ]
+        },
+        {
+          "label": "Wireless Security",
+          "job": "wireless-network",
+          "section": "network"
+        },
+        {
+          "label": "Roaming",
+          "job": "wireless-network",
+          "section": "roaming"
+        },
+        {
+          "label": "MAC Filter",
+          "job": "wireless-network",
+          "section": "who-may-join"
+        },
+        {
+          "label": "Advanced Settings",
+          "job": "wireless-network",
+          "section": "advanced",
+          "part": "Advanced Settings",
+          "also": [
+            {
+              "job": "schedules",
+              "label": "Radio Time Restrictions",
+              "section": "wifi-off"
+            }
+          ]
+        },
+        {
+          "label": "WDS",
+          "not_planned": "WDS bridging is not planned: the board's radio lists only managed and AP interface kinds (iw phy), so it cannot carry WDS's 4-address frames; to use another Wi-Fi as the internet connection, use the Uplink page."
+        },
+        {
+          "label": "WPS",
+          "job": "wireless-network",
+          "section": "wps"
+        }
+      ]
+    },
+    {
+      "label": "Services",
+      "pages": [
+        {
+          "label": "Services",
+          "job": "address-pool",
+          "section": "fixed",
+          "part": "DHCP Server: Static Leases",
+          "fields": [
+            "fixed",
+            "options"
+          ],
+          "also": [
+            {
+              "job": "uplink",
+              "label": "DHCP Client",
+              "section": "kind",
+              "fields": [
+                "addressing"
+              ]
+            },
+            {
+              "job": "name-lookup",
+              "label": "Dnsmasq",
+              "section": "upstream"
+            },
+            {
+              "job": "ipv6",
+              "label": "Dnsmasq IPv6"
+            },
+            {
+              "job": "admin-access",
+              "label": "Secure Shell (SSH)",
+              "section": "ssh"
+            },
+            {
+              "job": "usage",
+              "label": "WAN Traffic Counter / Bandwidth Monitoring",
+              "section": "history"
+            },
+            {
+              "job": "system",
+              "label": "System Log",
+              "section": "remote-log",
+              "fields": [
+                "log_server",
+                "log_protocol"
+              ]
+            },
+            {
+              "job": "time-server",
+              "label": "Chronyd (NTP server)"
+            }
+          ]
+        },
+        {
+          "label": "FreeRADIUS",
+          "not_planned": "A RADIUS server on the router is not planned. Enterprise Wi-Fi is built: the Wireless network page (Security: Enterprise) sends each login to a RADIUS server elsewhere."
+        },
+        {
+          "label": "PPPoE Server",
+          "not_planned": "A dial-in (PPPoE) server is an internet provider's job, not a home router's."
+        },
+        {
+          "label": "VPN",
+          "job": "tunnel",
+          "section": "openvpn"
+        },
+        {
+          "label": "USB",
+          "not_planned": "USB drives and file sharing belong to a later storage package, not the router package."
+        },
+        {
+          "label": "NAS",
+          "not_planned": "File sharing and media serving belong to later storage and media packages."
+        },
+        {
+          "label": "Hotspot",
+          "not_planned": "A captive portal for guests is not planned now; the Guest network page covers guest access."
+        },
+        {
+          "label": "Nintendo",
+          "not_planned": "A vendor service, not a router job."
+        },
+        {
+          "label": "Milkfish",
+          "not_planned": "A vendor service, not a router job."
+        },
+        {
+          "label": "Ad Blocking",
+          "not_planned": "A filtering web proxy cannot see inside HTTPS; blocking ads by name is the Blocklist page."
+        },
+        {
+          "label": "SpeedChecker",
+          "job": "diagnostics",
+          "section": "speed"
+        }
+      ]
+    },
+    {
+      "label": "Security",
+      "pages": [
+        {
+          "label": "Firewall",
+          "job": "gatekeeper",
+          "section": "policy",
+          "part": "Firewall Protection",
+          "fields": [
+            "on"
+          ],
+          "also": [
+            {
+              "job": "gatekeeper",
+              "label": "Block WAN Requests",
+              "section": "rules",
+              "fields": [
+                "answer_pings",
+                "knocks"
+              ]
+            }
+          ]
+        },
+        {
+          "label": "Firewall: Log Management",
+          "job": "gatekeeper",
+          "section": "log"
+        },
+        {
+          "label": "VPN Passthrough",
+          "job": "address-sharing",
+          "section": "helpers"
+        }
+      ]
+    },
+    {
+      "label": "Access Restrictions",
+      "pages": [
+        {
+          "label": "WAN Access",
+          "job": "access-rules",
+          "section": "block-device",
+          "part": "Access Policy: Deny Internet access",
+          "also": [
+            {
+              "job": "schedules",
+              "label": "Days and Times",
+              "section": "device-bedtime"
+            },
+            {
+              "job": "blocklist",
+              "label": "Website Blocking by URL Address (for every device)",
+              "section": "block",
+              "fields": [
+                "block"
+              ]
+            }
+          ]
+        },
+        {
+          "label": "WAN Access: Website Blocking by URL Address (one device)",
+          "job": "access-rules",
+          "section": "sites",
+          "fields": [
+            "sites"
+          ]
+        }
+      ]
+    },
+    {
+      "label": "NAT / QoS",
+      "pages": [
+        {
+          "label": "Port Forwarding",
+          "job": "door-forwarding",
+          "section": "forwards"
+        },
+        {
+          "label": "Port Range Forwarding",
+          "job": "door-forwarding",
+          "section": "forwards"
+        },
+        {
+          "label": "IP Forwarding",
+          "job": "address-sharing",
+          "section": "one-to-one"
+        },
+        {
+          "label": "Port Triggering",
+          "not_planned": "Port triggering is not planned: it opens a door to whichever device last sent on the trigger port, so any device at home could take it. Door forwarding to one named device covers the job. Automatic forwarding (UPnP, NAT-PMP, PCP) is not planned either: any device could open doors."
+        },
+        {
+          "label": "UPnP",
+          "job": "door-forwarding",
+          "section": "auto"
+        },
+        {
+          "label": "DMZ",
+          "job": "door-forwarding",
+          "section": "dmz"
+        },
+        {
+          "label": "QoS",
+          "job": "traffic-shaping",
+          "section": "line"
+        },
+        {
+          "label": "P2P",
+          "not_planned": "Downloading (BitTorrent) belongs to a later media package."
+        }
+      ]
+    },
+    {
+      "label": "Administration",
+      "pages": [
+        {
+          "label": "Management",
+          "job": "admin-access",
+          "section": "password",
+          "part": "Router Password (and Remote Access: SSH)",
+          "also": [
+            {
+              "job": "schedules",
+              "label": "Cron",
+              "section": "timetable"
+            },
+            {
+              "job": "system",
+              "label": "Language and Styles",
+              "section": "look",
+              "shows": "section"
+            }
+          ]
+        },
+        {
+          "label": "Keep Alive",
+          "job": "schedules",
+          "section": "reboot",
+          "part": "Schedule Reboot",
+          "also": [
+            {
+              "job": "health-checks",
+              "label": "Connection Watchdog",
+              "section": "recovery"
+            }
+          ]
+        },
+        {
+          "label": "Sysctl",
+          "not_planned": "A free-form kernel settings editor skips check and plan; the few settings that matter are parameters of their jobs."
+        },
+        {
+          "label": "Commands",
+          "job": "diagnostics",
+          "section": "ping"
+        },
+        {
+          "label": "WOL",
+          "job": "devices",
+          "section": "wake"
+        },
+        {
+          "label": "Factory Defaults",
+          "job": "backup",
+          "section": "factory-reset"
+        },
+        {
+          "label": "Firmware Upgrade",
+          "job": "software",
+          "section": "updates"
+        },
+        {
+          "label": "Backup",
+          "job": "backup",
+          "section": "save"
+        }
+      ]
+    },
+    {
+      "label": "Status",
+      "pages": [
+        {
+          "label": "Router",
+          "job": "system",
+          "section": "status",
+          "also": [
+            {
+              "job": "usage",
+              "label": "IP Connections",
+              "section": "conntrack"
+            },
+            {
+              "job": "board",
+              "label": "Router model and temperatures",
+              "section": "identity"
+            }
+          ]
+        },
+        {
+          "label": "WAN",
+          "job": "uplink",
+          "section": "status",
+          "part": "Connection status",
+          "shows": "state",
+          "also": [
+            {
+              "job": "usage",
+              "label": "Traffic by Month",
+              "section": "history"
+            },
+            {
+              "job": "diagnostics",
+              "label": "Speedtest",
+              "section": "speed"
+            }
+          ]
+        },
+        {
+          "label": "LAN",
+          "job": "devices",
+          "section": "list",
+          "part": "DHCP Clients",
+          "shows": "state",
+          "also": [
+            {
+              "job": "home-network",
+              "label": "LAN Status"
+            }
+          ]
+        },
+        {
+          "label": "Wireless",
+          "job": "devices",
+          "section": "details",
+          "part": "Wireless Nodes (clients)",
+          "shows": "state",
+          "also": [
+            {
+              "job": "wireless-network",
+              "label": "Wireless Status",
+              "section": "radio"
+            },
+            {
+              "job": "wireless-network",
+              "label": "Site Survey",
+              "section": "scan",
+              "fields": [
+                "survey"
+              ]
+            }
+          ]
+        },
+        {
+          "label": "Sputnik",
+          "not_planned": "A vendor hotspot service, not a router job."
+        },
+        {
+          "label": "OpenVPN",
+          "job": "tunnel",
+          "section": "status"
+        },
+        {
+          "label": "Bandwidth",
+          "job": "usage",
+          "section": "now"
+        },
+        {
+          "label": "Syslog",
+          "job": "system",
+          "section": "logs"
+        },
+        {
+          "label": "Crashlog",
+          "job": "system",
+          "section": "logs"
+        },
+        {
+          "label": "Sys Info",
+          "not_planned": "A page readable without logging in would tell strangers about the router; its content is on the System page, after login."
+        },
+        {
+          "label": "Activate",
+          "not_planned": "A licence page; wick needs no activation."
+        },
+        {
+          "label": "My Page",
+          "not_planned": "A free-form custom page is not planned."
+        },
+        {
+          "label": "GPIO I/O",
+          "not_planned": "LEDs and pins are board-specific; revisit per board."
+        },
+        {
+          "label": "CWMP",
+          "not_planned": "Remote management by an internet provider (TR-069) hands control of the router to someone else."
+        }
+      ]
+    }
+  ]
+}

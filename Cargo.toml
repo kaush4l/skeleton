@@ -2,7 +2,12 @@
 # The app draws; the core knows things and has no GPUI in it.
 [workspace]
 resolver = "3"
-members = ["crates/app", "crates/core"]
+members = ["crates/app", "crates/core", "router/core", "router/jobs", "router/server"]
+# What a bare `cargo build` or `cargo test` builds: the router and the
+# GPUI-free core, never the app. GPUI is in crates/app's graph only, so the
+# board's wickd is never built with it, and its features never join wickd's.
+# `--workspace` (or `-p skeleton`) builds the app too.
+default-members = ["crates/core", "router/core", "router/jobs", "router/server"]
 
 # What every crate shares, set once here. Unlike a child POM, a crate takes
 # nothing by default: each field it shares says so, `<field>.workspace = true`.
@@ -38,8 +43,10 @@ toml = { version = "1.2.3", features = ["preserve_order"] }
 # The same JSON value is also the tree every kept document becomes, whatever
 # keeps it (a file, a database). preserve_order: a tree keeps the order its
 # file lists things in, so a document written back reads in the same order.
-serde = { version = "1.0.229", features = ["derive"] }
-serde_json = { version = "1.0.156", features = ["preserve_order"] }
+# preserve_order is asked for by the app and its core in their own manifests,
+# so wickd (router/server) keeps serde_json's plain map.
+serde = { version = "=1.0.230", features = ["derive"] }
+serde_json = { version = "=1.0.157" }
 schemars = "1.2.3"
 # Each tool adds itself to one list while the app is built, so no list of
 # tools is kept by hand (GPUI's actions register the same way, with it).
@@ -62,6 +69,95 @@ image = { version = "=0.25.10", default-features = false, features = ["jpeg", "p
 # Our own core crate.
 skeleton-core = { path = "crates/core" }
 
+# The router (router/): wick-core, the jobs and wickd. Versions are exact:
+# wickd ships on a router, and every one was checked on crates.io.
+wick-core = { path = "router/core" }
+wick-router = { path = "router/jobs", default-features = false }
+
+# The C library's constants (O_NOFOLLOW, O_NONBLOCK) for the root helper's
+# file opens (server/src/helper_files.rs, round-3 judging WB3-06): their
+# values differ by processor, so they come from here, not from numbers
+# typed by hand. Only constants are used, no function (no unsafe code). It
+# is pure Rust bindings and was already in the build (tokio, mio, rustls).
+libc = { version = "=0.2.191", default-features = false }
+# The web server. Every default feature is off: no compression (brotli, gzip
+# and zstd are C code), no HTTP/2, no macros, no cookie crate. TLS is on,
+# through rustls with pure-Rust cryptography (below).
+actix-web = { version = "=4.20.0", default-features = false, features = ["rustls-0_23"] }
+# Password hashing for the admin login (Argon2id, pure Rust). The random salt
+# comes from /dev/urandom, so the getrandom feature stays off.
+argon2 = { version = "=0.6.0", default-features = false, features = ["alloc", "password-hash"] }
+# BLAKE2b (RFC 7693), the hash inside Argon2: chains the journal's lines so
+# an edited or removed line shows (docs/standard.md E-10). argon2 already
+# depends on this exact crate, so naming it adds no code to the build; a
+# SHA-256 crate would add one.
+blake2 = { version = "=0.11.0", default-features = false }
+# X25519 (RFC 7748): the WireGuard public key that belongs to the router's
+# private key. Cryptography is never written by hand here (A27): this is
+# the dalek project's audited, constant-time implementation, pure Rust.
+# Default features off: no precomputed tables (one key is worked out now
+# and then; the tables only cost size), no zeroize (the private key is
+# kept in wick's own type, which never prints or stores itself).
+x25519-dalek = { version = "=3.0.0", default-features = false }
+# Ed25519 (RFC 8032) to check a release's signature before anything is
+# installed (packages/router/src/release.rs; docs/release-signing.md). The
+# dalek project's audited pure-Rust crate, the same project as x25519-dalek
+# above (A27). It was already in the build for MIPS (rustls-rustcrypto uses
+# it), so it adds no new crate; default features off: no precomputed tables
+# (one signature is checked per release, the tables only cost size).
+ed25519-dalek = { version = "=3.0.0", default-features = false }
+# QR codes (ISO/IEC 18004) for a new tunnel end's one-time config, drawn
+# as SVG on the server so a phone's WireGuard app can scan it with no
+# script on the page. kennytm's qrcode, the most used Rust QR encoder, pure
+# Rust; default features off (its image renderer pulls in the image crate),
+# only its SVG renderer on: it adds no other crate.
+qrcode = { version = "=0.15.0", default-features = false, features = ["svg"] }
+# TLS for the pages and MCP (docs/judging WB2-05). rustls is the
+# reputable pure-Rust TLS library (audited, used across the ecosystem);
+# its default cryptography (aws-lc-rs, or ring) is C and assembly that
+# needs a C cross compiler for the board, so default features are off and
+# rustls-graviola provides the cryptography instead: graviola is pure Rust
+# with Rust inline assembly (formally verified s2n-bignum routines), no C
+# compiler, written by rustls's own author. It needs AES and SHA-2
+# instructions (tls.rs checks the processor at start). rcgen writes the
+# self-signed certificate (no crypto feature: graviola signs it), pem
+# (already rcgen's) writes its key file, and actix-tls (already
+# actix-web's) names the TLS connection type for the connection limit.
+rustls = { version = "=0.23.46", default-features = false, features = ["std", "tls12"] }
+rustls-graviola = { version = "=0.4.0", default-features = false }
+graviola = { version = "=0.4.5", default-features = false }
+# The same rustls on a processor graviola has no code for (MIPS routers:
+# MT7621, MT7628): RustCrypto's pure-Rust provider, no C compiler. Chosen
+# per target in server/Cargo.toml, so TLS behaves the same everywhere;
+# p256 makes and signs the self-signed certificate's key there, sha2 its
+# fingerprint (graviola does both on arm64 and x86-64).
+rustls-rustcrypto = { version = "=0.1.0-pre.0", default-features = false, features = ["std", "tls12"] }
+p256 = { version = "=0.14.0", default-features = false, features = ["ecdsa", "pkcs8", "std"] }
+sha2 = { version = "=0.11.3", default-features = false }
+rcgen = { version = "=0.14.10", default-features = false, features = ["pem"] }
+pem = { version = "4", default-features = false, features = ["std"] }
+actix-tls = { version = "=3.6.1", default-features = false, features = ["accept", "rustls-0_23"] }
+# actix-web's own HTTP layer and service glue (already in the build through
+# actix-web, so naming them adds no code): wickd builds its listeners with
+# them so each accepted connection is read through a pacer of its own
+# (server/src/reading.rs), which actix-web's HttpServer gives no place for
+# (RUN-21: what a client that never reads can make the parser hold).
+actix-http = { version = "=3.22.1", default-features = false, features = ["rustls-0_23"] }
+actix-service = { version = "=2.0.3", default-features = false }
+# The async read and write traits the pacer implements (tokio::io), from the
+# runtime actix-web already runs on: no code added.
+tokio = { version = "=1.54.1", default-features = false }
+# Deflate (RFC 1951), pure Rust (the Rust port of miniz): the stylesheet and
+# the countdown script are sent gzipped (RFC 1952) to browsers that accept
+# it, compressed once per version (server/src/steady.rs). Only `with-alloc`
+# (compress_to_vec); adler2, zlib's checksum, comes with it.
+miniz_oxide = { version = "=0.8.9", default-features = false, features = ["with-alloc"] }
+# Constant-time comparison of secrets (CSRF tokens). Already in the build
+# (x25519-dalek uses it), and written to stop the compiler from turning a
+# careful loop back into an early exit, which a home-made loop cannot
+# promise (A27).
+subtle = { version = "=2.6.1", default-features = false }
+
 # The browser build only. Each is pinned to the version GPUI's browser
 # build already uses, so the app adds no second copy.
 # Rust calling the browser's JavaScript, and JavaScript calling Rust
@@ -72,6 +168,8 @@ wasm-bindgen-futures = "=0.4.80"
 # The browser's own APIs, each turned on by a feature (OPFS: files kept by
 # the browser for one site).
 web-sys = "=0.3.107"
+# The browser's JavaScript built-ins (its Date, for the reader's time zone).
+js-sys = "=0.3.107"
 # SQLite for the browser, already under rusqlite. Named here only for its
 # wasm-bindgen feature: SQLite asks its host for five things (the time, a
 # sleep, random bytes, ...), and this feature answers them from the browser.
@@ -84,3 +182,25 @@ wasm-bindgen-test = "=0.3.80"
 # stay quick to compile and easy to debug.
 [profile.dev.package."*"]
 opt-level = 3
+
+
+# The board binary: small and fast. `panic` stays "unwind" on purpose: a
+# panic in one request then ends that request, not the daemon (and with it
+# the keep timer), as docs/standard.md L-06 asks. The pending-apply record
+# still covers a real crash.
+#
+# opt-level "z" (size) since the batch-5 integration, 2026-12-01; it was
+# "s". Measured on the same commit (b2fa7ea): the board binary is
+# 6,640,392 bytes at "z" and 7,787,312 at "s" (-1,146,920, -14.7 %). Speed:
+# a walk of every page in three layouts (1,026 requests, host release build,
+# simulated machine) took 0.998 s at "z" and 0.804 s at "s" (about 0.2 ms
+# more per page; a router's pages are not hot paths); the admin password's
+# Argon2id hash and checks took the same time at both (0.06 s for one hash
+# and two checks: memory-bound); idle memory was lower at "z" (12.6 against
+# 13.6 MB after start). TLS's hot paths are graviola's own assembly, which
+# opt-level does not change. Recorded in docs/judging/batch5-integration.md.
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true

@@ -1,0 +1,11 @@
+# synthetic: what `nmcli -t -f connection.id,connection.uuid,connection.type,connection.interface-name,802-11-wireless.ssid,802-11-wireless-security.key-mgmt,ipv4.method,ipv4.addresses,ipv4.gateway,ipv4.dns connection show guest-a9000` prints for the board's uplink profile (the hotel Wi-Fi, WPA2, address from DHCP); not recorded; never holds the password (nmcli shows secrets only with -s)
+connection.id:guest-a9000
+connection.uuid:00000000-0000-4000-8000-000000000002
+connection.type:802-11-wireless
+connection.interface-name:wlx020000000a90
+802-11-wireless.ssid:Hotel-Guest
+802-11-wireless-security.key-mgmt:wpa-psk
+ipv4.method:auto
+ipv4.addresses:
+ipv4.gateway:
+ipv4.dns:

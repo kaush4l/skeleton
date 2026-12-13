@@ -29,3 +29,18 @@ CHROMEDRIVER = "chromedriver"
 # object, leaving an empty archive (the link then misses every sqlite3_
 # function), so the archive is packed by LLVM's, which must be on PATH.
 AR_wasm32_unknown_unknown = "llvm-ar"
+# The router board: arm64 Linux with no Rust toolchain. A static musl binary
+# runs there with nothing else installed. rust-lld ships with rustup, so no
+# cross C toolchain is needed; that only works because every dependency is
+# pure Rust (docs/architecture.md, A12).
+#
+#   rustup target add aarch64-unknown-linux-musl
+#   cargo build --release -p wickd --target aarch64-unknown-linux-musl
+#
+# A binary to publish also needs --remap-path-prefix (SEC-17), so it does
+# not carry the builder's home folder: a config file cannot name $HOME, so
+# scripts/check.sh and the README add it with --config, which joins this
+# list rather than replacing it.
+[target.aarch64-unknown-linux-musl]
+linker = "rust-lld"
+rustflags = ["-C", "target-feature=+crt-static"]

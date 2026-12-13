@@ -189,11 +189,9 @@ mod tests {
 
     #[test]
     fn a_page_reads_its_components_in_order() {
-        let page = Page::from_file(
-            "page.toml",
-            "[name]\ncomponent = \"input\"\nplaceholder = \"Your name\"\n\n[city]\ncomponent = \"input\"\n",
-        )
-        .unwrap();
+        let page =
+            Page::from_file("page.toml", "[name]\ncomponent = \"input\"\nplaceholder = \"Your name\"\n\n[city]\ncomponent = \"input\"\n")
+                .unwrap();
         let ids: Vec<&str> = page.components.iter().map(|placed| placed.id.as_str()).collect();
         assert_eq!(ids, ["name", "city"]);
         assert_eq!(page.components[0].data("placeholder"), "Your name");
@@ -203,12 +201,13 @@ mod tests {
 
     #[test]
     fn a_page_notes_what_it_cannot_show() {
-        let page = Page::from_file(
-            "page.md",
-            "# Mine\n\n## city\n- component: input\n\n## note\n- text: hi\n\n## city\n- component: input\n",
-        )
-        .unwrap();
-        assert_eq!(page.components, [Placed { id: "city".to_string(), component: "input".to_string(), data: vec![], region: Region::Content }]);
+        let page =
+            Page::from_file("page.md", "# Mine\n\n## city\n- component: input\n\n## note\n- text: hi\n\n## city\n- component: input\n")
+                .unwrap();
+        assert_eq!(
+            page.components,
+            [Placed { id: "city".to_string(), component: "input".to_string(), data: vec![], region: Region::Content }]
+        );
         assert_eq!(
             page.notes,
             ["[city]: twice; the first is kept", "name: not used; a page holds components", "[note]: no `component`, so not shown"]

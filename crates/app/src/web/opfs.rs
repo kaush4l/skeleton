@@ -7,7 +7,9 @@
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
 use wasm_bindgen_futures::js_sys::{Error, Promise, Reflect, Uint8Array};
-use web_sys::{DomException, File, FileSystemDirectoryHandle, FileSystemFileHandle, FileSystemGetFileOptions, FileSystemWritableFileStream};
+use web_sys::{
+    DomException, File, FileSystemDirectoryHandle, FileSystemFileHandle, FileSystemGetFileOptions, FileSystemWritableFileStream,
+};
 
 /// The bytes of the file `name`, or `None` when there is no such file.
 pub async fn read(name: &str) -> Result<Option<Vec<u8>>, String> {

@@ -8,13 +8,13 @@ mod samples;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, App, AppContext, Context, InteractiveElement, IntoElement, ParentElement, Render, StatefulInteractiveElement,
-    Styled, Window, div, px,
+    AnyElement, App, AppContext, Context, InteractiveElement, IntoElement, ParentElement, Render, StatefulInteractiveElement, Styled,
+    Window, div, px,
 };
-use skeleton_core::id;
 use gpui_component::{h_flex, v_flex};
 use schemars::JsonSchema;
 use serde::Deserialize;
+use skeleton_core::id;
 
 use super::template::{Template, answer, arrive, plate};
 use super::{Component, Kept};
@@ -35,7 +35,12 @@ impl Component for Library {
         let shelf = kept.get_or_make(id, || cx.new(|_| Shelf::new(id)));
         // As tall as the canvas leaves its column, so the list scrolls inside it.
         let look = &cx.global::<bridge::CurrentLook>().0;
-        let height = view::column_height(window.viewport_size().height, look, &cx.global::<view::CurrentSkeleton>().0, &cx.global::<view::CurrentPage>().0);
+        let height = view::column_height(
+            window.viewport_size().height,
+            look,
+            &cx.global::<view::CurrentSkeleton>().0,
+            &cx.global::<view::CurrentPage>().0,
+        );
         div().w_full().h(height).child(shelf).into_any_element()
     }
 }
@@ -104,7 +109,17 @@ impl Render for Shelf {
             .size_full()
             .gap(t.padding)
             .items_start()
-            .child(v_flex().id(format!("{id}-names")).w(gpui::relative(0.4)).max_w(px(200.)).flex_none().h_full().gap(t.gap).overflow_y_scroll().children(names))
+            .child(
+                v_flex()
+                    .id(format!("{id}-names"))
+                    .w(gpui::relative(0.4))
+                    .max_w(px(200.))
+                    .flex_none()
+                    .h_full()
+                    .gap(t.gap)
+                    .overflow_y_scroll()
+                    .children(names),
+            )
             .child(pane);
         arrive(shelf, &id)
     }

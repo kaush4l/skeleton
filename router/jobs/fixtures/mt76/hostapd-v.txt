@@ -1,0 +1,4 @@
+# synthesized: `hostapd -v` (its error output) in the same shape as hostapd-cli-v.txt; not run on a board
+hostapd v2.12-devel-2025.08.26~ca266cc2
+User space daemon for IEEE 802.11 AP management,
+IEEE 802.1X/WPA/WPA2/EAP/RADIUS Authenticator

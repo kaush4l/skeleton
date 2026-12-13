@@ -27,10 +27,7 @@ impl Format for Toml {
             match value {
                 ::toml::Value::Table(pairs) => file.sections.push(Section {
                     name: key,
-                    pairs: pairs
-                        .into_iter()
-                        .map(|(key, value)| Pair { key, value: as_text(value), is_default: false })
-                        .collect(),
+                    pairs: pairs.into_iter().map(|(key, value)| Pair { key, value: as_text(value), is_default: false }).collect(),
                 }),
                 ::toml::Value::String(name) if key == "name" => file.name = Some(name),
                 _ => file.problems.push(format!("{key}: neither `name` nor a section")),

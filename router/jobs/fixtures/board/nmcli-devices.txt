@@ -1,0 +1,12 @@
+br-wick:bridge:connected:wick-lan
+wlx020000000a90:wifi:connected:guest-a9000
+tailscale0:tun:connected (externally):tailscale0
+docker0:bridge:connected (externally):docker0
+lo:loopback:connected (externally):lo
+br-a64306831755:bridge:connected (externally):br-a64306831755
+br-aee2f3cc9290:bridge:connected (externally):br-aee2f3cc9290
+p2p-dev-wlx020000000a90:wifi-p2p:disconnected:
+end0:ethernet:unavailable:
+enx020000000e70:ethernet:unavailable:
+vethfa59ed0:ethernet:unmanaged:
+wlp3s0:wifi:unmanaged:

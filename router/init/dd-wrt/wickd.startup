@@ -1,0 +1,153 @@
+#!/bin/sh
+# shellcheck shell=sh
+# wickd (the pages, the JSON API and the MCP endpoint), under DD-WRT: runs
+# as the user wick.
+# The mirror of server/systemd/wickd.service.
+#
+# Put this file at /jffs/etc/config/wickd.startup (JFFS is the router's
+# persistent flash) and make it executable; DD-WRT runs a .startup file
+# once, when the router has finished starting.
+# DD-WRT calls it with no argument, which means start; by hand it also takes
+# stop, restart and status.
+#
+# The program runs as wick with umask 077 (the unit's UMask=0077). start does not
+# wait: waiting for the helper's socket (up to 20 seconds) is the first thing the
+# supervised command does, so the boot goes on. The account is made again from
+# /jffs by wick-0-user.startup when DD-WRT's /etc/passwd lacks it. Like the helper's,
+# the loop gives up after 5 quick exits in a row and `status` then says "failed".
+# The tracked process id is the one `su` was started as; `su -c exec` keeps it as
+# the program's own, and status says when it is not (stop would then not reach the
+# program).
+#
+# Not yet tried on a router. What is [estimated] here: that .startup files
+# run in file-name order, that BusyBox su keeps the program as its own process
+# (so stop reaches it), and the folder links.
+# See docs/dropin/dd-wrt.md, section 6.6.
+
+NAME=wickd
+PROG=/jffs/usr/local/bin/wickd
+USER_SCRIPT=/jffs/etc/config/wick-0-user.startup
+RUN_FOLDER=/tmp/wick-run
+LOOP_PID="$RUN_FOLDER/$NAME.loop"
+CHILD_PID="$RUN_FOLDER/$NAME.pid"
+FAILED="$RUN_FOLDER/$NAME.failed"
+LOG="$RUN_FOLDER/$NAME.log"
+HELPER_SOCKET=/run/wick/helper.sock
+# The longest a stop waits for the program to finish (seconds).
+STOP_WAIT=75
+FAST=10
+GIVE_UP=5
+
+say() {
+	logger -t "$NAME" "$1"
+	echo "$NAME: $1" >&2
+}
+
+fail_start() {
+	say "$1"
+	mkdir -p "$RUN_FOLDER"
+	echo "$1" > "$FAILED"
+}
+
+alive() {
+	[ -f "$1" ] && kill -0 "$(cat "$1")" 2>/dev/null
+}
+
+# The first word of the tracked process's command line, to tell the program from su.
+tracked_name() {
+	[ -r "/proc/$(cat "$CHILD_PID" 2>/dev/null)/cmdline" ] || return 0
+	tr '\0' ' ' < "/proc/$(cat "$CHILD_PID")/cmdline" | cut -d' ' -f1
+}
+
+# DD-WRT has no process supervisor, so a small loop plays procd's respawn:
+# when the program exits, start it again after 5 seconds, unless it keeps failing at once.
+supervise() {
+	quick=0
+	while :; do
+		began=$(date +%s)
+		"$@" >/dev/null 2>>"$LOG" &
+		echo $! > "$CHILD_PID"
+		wait $!
+		rm -f "$CHILD_PID"
+		if [ $(($(date +%s) - began)) -lt "$FAST" ]; then
+			quick=$((quick + 1))
+		else
+			quick=0
+		fi
+		if [ "$quick" -ge "$GIVE_UP" ]; then
+			say "ended $GIVE_UP times in a row within $FAST seconds: giving up. Read $LOG"
+			echo "ended $GIVE_UP times in a row within $FAST seconds (see $LOG)" > "$FAILED"
+			rm -f "$LOOP_PID"
+			return 1
+		fi
+		say "exited; starting again in 5 seconds"
+		sleep 5
+	done
+}
+
+have_user() {
+	grep -q '^wick:' /etc/passwd && return 0
+	[ -x "$USER_SCRIPT" ] && "$USER_SCRIPT" start
+	grep -q '^wick:' /etc/passwd
+}
+
+start() {
+	if alive "$LOOP_PID"; then
+		echo "$NAME is already running"
+		return 0
+	fi
+	mkdir -p "$RUN_FOLDER"
+	rm -f "$FAILED"
+	if ! have_user; then
+		fail_start "the user wick does not exist and could not be added ($USER_SCRIPT): install the wick-router bundle again (docs/install.md)"
+		return 1
+	fi
+	: > "$LOG"
+	# What su runs: umask, then the wait for the helper's socket, then the program.
+	cmd="umask 077; tries=0; while [ ! -S $HELPER_SOCKET ] && [ \$tries -lt 20 ]; do sleep 1; tries=\$((tries + 1)); done; if [ ! -S $HELPER_SOCKET ]; then logger -t $NAME 'the helper socket $HELPER_SOCKET is not there after 20 seconds'; exit 1; fi; exec $PROG --settings /etc/wick --helper $HELPER_SOCKET"
+	supervise su -s /bin/sh wick -c "$cmd" &
+	echo $! > "$LOOP_PID"
+}
+
+stop() {
+	# The loop first, so it does not start the program again.
+	alive "$LOOP_PID" && kill "$(cat "$LOOP_PID")"
+	if alive "$CHILD_PID"; then
+		kill "$(cat "$CHILD_PID")"
+		waited=0
+		while alive "$CHILD_PID" && [ "$waited" -lt "$STOP_WAIT" ]; do
+			sleep 1
+			waited=$((waited + 1))
+		done
+		alive "$CHILD_PID" && kill -9 "$(cat "$CHILD_PID")"
+	fi
+	rm -f "$LOOP_PID" "$CHILD_PID" "$FAILED"
+	return 0
+}
+
+case "${1:-start}" in
+start) start ;;
+stop) stop ;;
+restart)
+	stop
+	start
+	;;
+status)
+	if alive "$CHILD_PID"; then
+		if [ "$(tracked_name)" = su ]; then
+			echo "running, but the tracked process is su, not the program: stop may not reach it"
+		else
+			echo running
+		fi
+	elif [ -f "$FAILED" ]; then
+		echo "failed: $(cat "$FAILED")"
+		exit 1
+	else
+		echo stopped
+	fi
+	;;
+*)
+	echo "usage: $0 start|stop|restart|status" >&2
+	exit 2
+	;;
+esac

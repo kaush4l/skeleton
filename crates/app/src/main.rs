@@ -41,16 +41,18 @@
 //! `describe` describes both the way MCP describes a tool; `store` keeps
 //! documents (files, a database); `fonts` are what the text is drawn in.
 
-mod bridge;
 mod background;
+mod book;
+mod bridge;
 mod components;
 mod describe;
 mod elements;
-mod frame;
 mod fonts;
-mod live;
+mod frame;
 mod glass;
+mod live;
 mod motion;
+mod refresher;
 mod state;
 mod store;
 mod tools;
@@ -67,20 +69,23 @@ use gpui::{App, AppContext, Bounds, Global, KeyBinding, TitlebarOptions, Window,
 use gpui_component::input::InputState;
 use gpui_component::notification::Notification;
 use gpui_component::{Root, WindowExt};
-use skeleton_core::ui::{Call, Given, Source};
 use serde_json::Value;
 #[cfg(not(target_family = "wasm"))]
 use serde_json::json;
+use skeleton_core::ui::{Call, Given, Source};
 
 use crate::components::Kept;
 #[cfg(target_family = "wasm")]
 use crate::store::Saved;
 
 // The app's own actions (Java: command objects a key or a menu triggers).
-actions!(skeleton, [
-    /// Read the state, the themes and the installed fonts again, and show them.
-    Refresh
-]);
+actions!(
+    skeleton,
+    [
+        /// Read the state, the themes and the installed fonts again, and show them.
+        Refresh
+    ]
+);
 
 /// The keys that refresh: the platform's command key with R. In a browser
 /// both: the page may be on any OS, and which keys GPUI calls `cmd` is set
@@ -199,12 +204,21 @@ fn draw_in_every_theme(cx: &mut App) {
                     }
                     let probe = cx.remove_global::<view::Probe>();
                     measured += probe.boxes.len();
-                    outside.extend(leaving(&probe.boxes, margin, width).into_iter().map(|id| format!("{shown}, {width} px: {id} leaves the canvas")));
-                    outside.extend(unheld(&probe.boxes, &probe.holders).into_iter().map(|id| format!("{shown}, {width} px: {id} leaves its column")));
+                    outside.extend(
+                        leaving(&probe.boxes, margin, width).into_iter().map(|id| format!("{shown}, {width} px: {id} leaves the canvas")),
+                    );
+                    outside.extend(
+                        unheld(&probe.boxes, &probe.holders).into_iter().map(|id| format!("{shown}, {width} px: {id} leaves its column")),
+                    );
                     drawn += 1;
                 }
             }
-            println!("drawn: {}, {} at {} widths", source.name, cx.global::<bridge::CurrentLook>().0.themes[theme].name, CHECK_WIDTHS.len());
+            println!(
+                "drawn: {}, {} at {} widths",
+                source.name,
+                cx.global::<bridge::CurrentLook>().0.themes[theme].name,
+                CHECK_WIDTHS.len()
+            );
         }
     }
     for line in &outside {
@@ -274,6 +288,8 @@ pub fn run(source: StateSource, page: Option<&'static Source>, on_ready: impl Fn
         // Reduced motion, if the system asks for it, before anything moves.
         motion::follow_system(cx);
 
+        // The router's cache, and what keeps it filled, before state is read.
+        refresher::start(cx);
         // Read state and show it, as a refresh does. State that cannot be
         // opened at all stops the start: there would be nothing to show.
         if let Err(problem) = reload(cx) {
@@ -448,9 +464,7 @@ fn arguments(with: &[(&str, Given)], typed: &dyn Fn(&str) -> String) -> Value {
 /// Call a tool on the state folder, and show what changed.
 #[cfg(not(target_family = "wasm"))]
 fn call_and_show(tool: &str, arguments: Value, cx: &mut App) -> Result<(), String> {
-    let StateSource::Folder(folder) = cx.try_global().ok_or("the app was started with no state source")?;
-    let store = state::open(folder)?;
-    tools::call(store.as_ref(), tool, arguments)?;
+    with_store(cx, |store| tools::call(store, tool, arguments))??;
     reload(cx)
 }
 
@@ -461,14 +475,9 @@ fn call_and_show(tool: &str, arguments: Value, cx: &mut App) -> Result<(), Strin
 /// when its picture or blur changed), then copy the look into the
 /// library's theme, which redraws every window. At start and on a refresh. Fails,
 /// changing nothing, only when the store cannot be opened.
-fn reload(cx: &mut App) -> Result<(), String> {
-    let source = cx.try_global::<StateSource>().ok_or("the app was started with no state source")?;
-    let loaded = match source {
-        #[cfg(not(target_family = "wasm"))]
-        StateSource::Folder(folder) => state::load(state::open(folder)?.as_ref(), &fonts::installed()),
-        #[cfg(target_family = "wasm")]
-        StateSource::Kept(store) => state::load(store.as_ref(), &fonts::installed()),
-    };
+pub fn reload(cx: &mut App) -> Result<(), String> {
+    let system = bridge::system_variation(cx);
+    let loaded = with_store(cx, |store| state::load_as(store, &fonts::installed(), system))?;
     // Each note once: a reload (a theme picked, a file changed) reads the
     // same state again, and saying the same note again only buries new ones.
     let said = cx.try_global::<Said>().map(|said| said.0.clone()).unwrap_or_default();
@@ -495,6 +504,25 @@ fn reload(cx: &mut App) -> Result<(), String> {
     Ok(())
 }
 
+/// Run `work` on the app's own store: on the desktop the state folder,
+/// opened now (its database, if one is there now); in a browser the store
+/// kept in memory.
+pub fn with_own_store<T>(cx: &App, work: impl FnOnce(&dyn store::Store) -> T) -> Result<T, String> {
+    match cx.try_global::<StateSource>().ok_or("the app was started with no state source")? {
+        #[cfg(not(target_family = "wasm"))]
+        StateSource::Folder(folder) => Ok(work(state::open(folder)?.as_ref())),
+        #[cfg(target_family = "wasm")]
+        StateSource::Kept(store) => Ok(work(store.as_ref())),
+    }
+}
+
+/// Run `work` on the store everything reads and every tool writes: the
+/// app's own, with the router's places over it (store/remote.rs).
+pub fn with_store<T>(cx: &App, work: impl FnOnce(&dyn store::Store) -> T) -> Result<T, String> {
+    let router = cx.try_global::<refresher::Router>().map(|router| router.0.clone()).unwrap_or_default();
+    with_own_store(cx, |own| work(&store::Remote { own, router: &router }))
+}
+
 /// The notes the last reload said, so the next says only new ones.
 struct Said(Vec<String>);
 
@@ -502,7 +530,7 @@ impl Global for Said {}
 
 /// A line for the person running the app: the terminal on the desktop;
 /// the browser's console in a browser, where nothing reads stderr.
-fn report(line: &str) {
+pub fn report(line: &str) {
     #[cfg(not(target_family = "wasm"))]
     eprintln!("{line}");
     #[cfg(target_family = "wasm")]
@@ -524,8 +552,11 @@ mod tests {
     /// once, and lets rounding pass.
     #[test]
     fn a_box_past_the_canvas_is_said_once() {
-        let at = |id: &str, left: f32, width: f32| (id.to_string(), gpui::Bounds::new(gpui::point(gpui::px(left), gpui::px(0.)), gpui::size(gpui::px(width), gpui::px(10.))));
-        let boxes = [at("inside", 12., 351.), at("rounded", 11.6, 351.8), at("wide", 12., 400.), at("left", 4., 20.), at("wide", 12., 401.)];
+        let at = |id: &str, left: f32, width: f32| {
+            (id.to_string(), gpui::Bounds::new(gpui::point(gpui::px(left), gpui::px(0.)), gpui::size(gpui::px(width), gpui::px(10.))))
+        };
+        let boxes =
+            [at("inside", 12., 351.), at("rounded", 11.6, 351.8), at("wide", 12., 400.), at("left", 4., 20.), at("wide", 12., 401.)];
         assert_eq!(leaving(&boxes, 12., 375.), ["wide", "left"]);
         // Inside the canvas, but past the column it is drawn in.
         let column = gpui::Bounds::new(gpui::point(gpui::px(12.), gpui::px(0.)), gpui::size(gpui::px(200.), gpui::px(10.)));
@@ -570,7 +601,8 @@ mod tests {
         let root = std::env::temp_dir().join(format!("skeleton-press-{}", std::process::id()));
         let store = Files::new(&root);
         // A component's are made for a record, so one is there: a saved one,
-        // and the first of each live place, as the app fills it. A call
+        // the first of each place that ships records (a tile's button names
+        // its page), and the first of each live place, as the app fills it. A call
         // passes when it passes for one of them: each component is given
         // only the records of its own object.
         let saved = skeleton_core::Record { id: "one".to_string(), values: vec![("title".to_string(), "One".to_string())] };
@@ -579,16 +611,28 @@ mod tests {
         let live = skeleton_core::ui::PLACES
             .iter()
             .filter(|place| place.live)
-            .filter_map(|place| live::records(place, &look, &data).into_iter().next());
+            .filter_map(|place| live::records(place, &look, &data, &store).into_iter().next());
+        let shipped_data = skeleton_core::ui::Data::new(|_| Vec::new());
+        let shipped: Vec<skeleton_core::Record> = skeleton_core::ui::PLACES
+            .iter()
+            .filter(|place| !place.live)
+            .filter_map(|place| shipped_data.records(place.name).first().cloned())
+            .collect();
+        let live = shipped.into_iter().chain(live);
         let mut refused: Vec<(String, Vec<String>)> = Vec::new();
+        // A router is connected, so what a press asks of it waits to be sent.
+        let router = std::sync::Mutex::new(store::RouterCache { address: Some("http://127.0.0.1:8088".to_string()), ..Default::default() });
+        let remote = store::Remote { own: &store, router: &router };
         for record in std::iter::once(saved).chain(live) {
             for (id, made) in skeleton_core::ui::calls("in a component", &record) {
                 // Live places are the app's to fill: nothing is saved there.
-                for place in skeleton_core::ui::PLACES.iter().filter(|place| !place.live) {
+                // A record whose id is a path (a file of the book) is not saved.
+                let places = skeleton_core::ui::PLACES.iter().filter(|place| !place.live && record.id == skeleton_core::plain(&record.id));
+                for place in places {
                     let values: Value = place.values.iter().map(|(name, _)| (name.to_string(), Value::from("a"))).collect();
                     tools::call(&store, "save_data", json!({ "place": place.name, "id": record.id, "values": values })).unwrap();
                 }
-                let problem = tools::call(&store, made.tool, arguments(&made.with, &|_| "typed".to_string())).err();
+                let problem = tools::call(&remote, made.tool, arguments(&made.with, &|_| "typed".to_string())).err();
                 match refused.iter_mut().find(|(seen, _)| *seen == id) {
                     // Passed once: it passes.
                     Some((_, problems)) if problem.is_none() => problems.clear(),
@@ -598,8 +642,11 @@ mod tests {
                 }
             }
         }
-        let refused: Vec<String> =
-            refused.into_iter().filter(|(_, problems)| !problems.is_empty()).map(|(id, problems)| format!("{id}: {}", problems.join("; "))).collect();
+        let refused: Vec<String> = refused
+            .into_iter()
+            .filter(|(_, problems)| !problems.is_empty())
+            .map(|(id, problems)| format!("{id}: {}", problems.join("; ")))
+            .collect();
         // A tool that only reads makes no folder to remove.
         let _ = std::fs::remove_dir_all(&root);
         assert!(refused.is_empty(), "{}", refused.join("\n"));

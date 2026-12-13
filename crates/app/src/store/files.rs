@@ -6,8 +6,8 @@
 
 use std::path::{Path, PathBuf};
 
-use skeleton_core::{file_names, from_text, readable, to_text};
 use serde_json::Value;
+use skeleton_core::{file_names, from_text, readable, to_text};
 
 use super::{Found, Store};
 
@@ -66,11 +66,8 @@ impl Store for Files {
     /// Every folder in `folder`; none when it is not there.
     fn names(&self, folder: &str) -> Vec<String> {
         let Ok(entries) = std::fs::read_dir(self.root.join(folder)) else { return Vec::new() };
-        let mut names: Vec<String> = entries
-            .flatten()
-            .filter(|entry| entry.path().is_dir())
-            .map(|entry| entry.file_name().to_string_lossy().into_owned())
-            .collect();
+        let mut names: Vec<String> =
+            entries.flatten().filter(|entry| entry.path().is_dir()).map(|entry| entry.file_name().to_string_lossy().into_owned()).collect();
         names.sort();
         names
     }

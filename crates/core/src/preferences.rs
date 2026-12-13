@@ -26,6 +26,10 @@ pub struct Preferences {
     /// What the app looks like: the section `look`.
     #[serde(default)]
     pub look: Picks,
+    /// Which router the app reads: the section `router`, written only when
+    /// one is picked.
+    #[serde(default, skip_serializing_if = "RouterPick::is_empty")]
+    pub router: RouterPick,
     /// What the source held that is not a preference, one line each.
     #[serde(skip)]
     pub notes: Vec<String>,
@@ -38,6 +42,27 @@ pub struct View {
     /// The page: one of the app's pages' names, e.g. "showcase".
     #[serde(skip_serializing_if = "Option::is_none")]
     pub page: Option<String>,
+}
+
+/// The router the app reads and acts on, by the address its server answers
+/// at. `None`: in a browser, the router that served the page; on the
+/// desktop, none, so the pages show what ships in `ui/data` (a demo).
+#[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct RouterPick {
+    /// E.g. "http://127.0.0.1:8088" or "https://192.168.1.1:8443".
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub address: Option<String>,
+    /// The router's certificate's SHA-256, as wickd shows it (`AB:CD:...`):
+    /// the desktop reads a router over TLS only when it matches.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fingerprint: Option<String>,
+}
+
+impl RouterPick {
+    /// Whether it picks nothing: no router, so the demo.
+    pub fn is_empty(&self) -> bool {
+        self.address.is_none() && self.fingerprint.is_none()
+    }
 }
 
 #[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -93,6 +118,13 @@ mod tests {
         .unwrap();
         assert_eq!(preferences.look.theme.as_deref(), Some("Terminal"));
         assert_eq!(preferences.notes, ["name: not used", "[look] size: not used", "[window]: not used"]);
+    }
+
+    #[test]
+    fn the_router_is_picked_by_its_address() {
+        let preferences = Preferences::from_file("preferences.md", "## router\n- address: http://127.0.0.1:8088\n").unwrap();
+        assert_eq!(preferences.router.address.as_deref(), Some("http://127.0.0.1:8088"));
+        assert!(preferences.notes.is_empty());
     }
 
     #[test]

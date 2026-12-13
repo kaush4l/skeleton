@@ -10,12 +10,11 @@
 //!   under the pointer and out after it (`motion::ANSWER`). A spring keeps
 //!   its speed, so passing over quickly turns it round mid-way, no jump.
 
-use skeleton_core::{Look, id};
 use gpui::{
-    AnimationExt, AnyElement, App, Div, ElementId, Hsla, InteractiveElement, IntoElement,
-    ParentElement, Pixels, SpringAnimation, Stateful, StatefulInteractiveElement, Styled, Window,
-    div, px,
+    AnimationExt, AnyElement, App, Div, ElementId, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels, SpringAnimation, Stateful,
+    StatefulInteractiveElement, Styled, Window, div, px,
 };
+use skeleton_core::{Look, id};
 
 use crate::bridge::{CurrentLook, hsla};
 use crate::{glass, motion};
@@ -97,31 +96,18 @@ pub fn plate(id: &str, template: &Template) -> Stateful<Div> {
 /// as `element`'s first child, so call it before adding the component's
 /// own children, which then lie over the wash. `key` names the hover
 /// state; it is unique per element (a component's page id, a row's index).
-pub fn answer(
-    element: Stateful<Div>,
-    key: &str,
-    template: &Template,
-    radius: Pixels,
-    window: &mut Window,
-    cx: &mut App,
-) -> Stateful<Div> {
+pub fn answer(element: Stateful<Div>, key: &str, template: &Template, radius: Pixels, window: &mut Window, cx: &mut App) -> Stateful<Div> {
     // Whether the pointer is over it: the element's own state, kept by GPUI
     // while it is drawn, and redrawing the page when it changes. Not `kept`:
     // that is what the page's component keeps.
-    let hovered =
-        window.use_keyed_state(ElementId::from(format!("{key}-hovered")), cx, |_, _| false);
+    let hovered = window.use_keyed_state(ElementId::from(format!("{key}-hovered")), cx, |_, _| false);
     let is_hovered = *hovered.read(cx);
 
-    let highlight = div()
-        .absolute()
-        .inset_0()
-        .rounded(radius)
-        .bg(template.wash)
-        .with_spring(
-            ElementId::from(format!("{key}-highlight")),
-            SpringAnimation::new(motion::ANSWER).to(is_hovered),
-            |highlight, shown| highlight.opacity(shown.interpolate_clamped(0., 1.)),
-        );
+    let highlight = div().absolute().inset_0().rounded(radius).bg(template.wash).with_spring(
+        ElementId::from(format!("{key}-highlight")),
+        SpringAnimation::new(motion::ANSWER).to(is_hovered),
+        |highlight, shown| highlight.opacity(shown.interpolate_clamped(0., 1.)),
+    );
 
     element
         .on_hover(move |now, _, cx| {
@@ -140,11 +126,7 @@ pub fn arrive<E: Styled + IntoElement + 'static>(element: E, key: &str) -> AnyEl
         .with_spring(
             ElementId::from(format!("{key}-arrive")),
             SpringAnimation::new(motion::ARRIVE).to(true).from(false),
-            |element, arrived| {
-                element
-                    .opacity(arrived.interpolate_clamped(0., 1.))
-                    .top(arrived.interpolate(px(RISE), px(0.)))
-            },
+            |element, arrived| element.opacity(arrived.interpolate_clamped(0., 1.)).top(arrived.interpolate(px(RISE), px(0.))),
         )
         .into_any_element()
 }
@@ -171,10 +153,7 @@ mod tests {
         assert_ne!(look.color(id::COLOR_TEXT_PRIMARY), look.color(id::COLOR_TEXT_SECONDARY));
         assert_eq!(template.primary_text, hsla(look.color(id::COLOR_TEXT_PRIMARY)));
         assert_eq!(template.secondary_text, hsla(look.color(id::COLOR_TEXT_SECONDARY)));
-        assert_eq!(
-            (template.padding, template.padding_small, template.gap),
-            (px(12.), px(8.), px(4.))
-        );
+        assert_eq!((template.padding, template.padding_small, template.gap), (px(12.), px(8.), px(4.)));
         // Concentric with the canvas: radius-lg 30 less space-inset-lg 16;
         // radius-sm stays 6.
         assert_eq!((template.radius, template.radius_small), (px(14.), px(6.)));

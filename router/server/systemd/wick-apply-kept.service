@@ -1,0 +1,68 @@
+# Put back, at boot and before the network comes up, the firewall the owner
+# kept (wickd apply-kept --stage before-network, server/src/boot.rs): the
+# gatekeeper's table first, loaded from its kept file over wick's first
+# guard (wick-first-guard.service, which ran just before), then every other
+# wick table, each from its kept file in /etc/wick/nftables/. When the
+# gatekeeper has no kept file, its file will not load, or its settings file
+# cannot be used, the first guard stays; one job's unusable settings file
+# leaves only that job out. Only "without_wicks_firewall": true in
+# wickd.json, with no kept gatekeeper file, takes the first guard down.
+#
+# The guard is put back in every mode; the other tables only in apply mode.
+# If this unit cannot run at all (a typo in wickd.json, the helper does not
+# start), nothing is lost: the first guard already guards the router, and
+# NetworkManager waits for that one, not for this (docs/standard.md B-02).
+#
+# It runs as the user wick, like wickd, and asks the root helper for each
+# command: as root it would save settings files wickd could not read at
+# its next start. Installed by `wickd install` (server/src/install.rs).
+# wick's tables need neither nftables.service nor an include line in
+# /etc/nftables.conf.
+[Unit]
+Description=wick-router: load the firewall the owner kept, before the network
+DefaultDependencies=no
+Requires=wick-helper.service
+After=wick-helper.service wick-first-guard.service local-fs.target systemd-modules-load.service
+Before=network-pre.target shutdown.target
+Wants=network-pre.target
+Conflicts=shutdown.target
+# Without wickd.json there is no owner yet: the first guard stays.
+ConditionPathExists=/etc/wick/wickd.json
+
+[Service]
+Type=oneshot
+User=wick
+Group=wick
+ExecStart=/usr/local/bin/wickd apply-kept --stage before-network --settings /etc/wick --helper /run/wick/helper.sock
+# Loading a few files is quick; a stuck boot must not wait long for it.
+TimeoutStartSec=60
+# The same sandbox as wickd.service: it writes only wick's settings and
+# state; everything that needs root it asks the root helper for.
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/etc/wick /var/lib/wick
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+CapabilityBoundingSet=
+AmbientCapabilities=
+# Before the network it talks only to the helper's socket.
+RestrictAddressFamilies=AF_UNIX
+
+[Install]
+WantedBy=multi-user.target

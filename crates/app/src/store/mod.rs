@@ -17,11 +17,14 @@ mod files;
 // no use for it, so it is not built there.
 #[cfg(any(test, target_family = "wasm"))]
 mod saved;
+// The router's places, over the app's own store (remote.rs says how).
+pub mod remote;
 mod sqlite;
 
 #[cfg(not(target_family = "wasm"))]
 pub use files::Files;
 // Only the browser's code uses these from outside; the tests sit in `saved`.
+pub use remote::{Remote, RouterCache};
 #[cfg(target_family = "wasm")]
 pub use saved::{Restore, Saved, restore};
 pub use sqlite::Sqlite;

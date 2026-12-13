@@ -1,0 +1,78 @@
+#!/bin/sh
+# shellcheck shell=sh
+# Adds the user and group wick, when they are missing, with the same numbers every boot.
+#
+# Put this file at /jffs/etc/config/wick-0-user.startup and make it executable
+# (install.sh does). DD-WRT builds /etc/passwd and /etc/group again at every boot, so
+# the user wick is gone each time. The account is kept on JFFS, in /jffs/wick/account
+# (the passwd line, then the group line), written the first time and added back at each
+# start, so files on JFFS keep the same owner. The "0" in the name makes this run before
+# wick-helper.startup and wickd.startup; each of them, and both stage scripts, also run
+# this file when the user is missing, so the order does not matter. If the account
+# cannot be made or its number belongs to someone else, this fails with a message
+# (the system log and its own output) and a non-zero exit.
+#
+# WICK_ROOT puts every path under a folder, so a test can run it without touching
+# the machine. Run by hand it also takes stop and status; it has nothing to stop.
+
+ROOT="${WICK_ROOT:-}"
+ACCOUNT="$ROOT/jffs/wick/account"
+USER_NAME=wick
+
+say() {
+	logger -t wick-user "$1"
+	echo "wick-user: $1" >&2
+}
+
+# The first number from 1100 (users above 60000, like nobody, are ignored) that is neither
+# a user id nor a group id.
+next_free_id() {
+	cat "$ROOT/etc/passwd" "$ROOT/etc/group" 2>/dev/null | awk -F: '
+		$3 >= 1100 && $3 < 60000 && $3 + 1 > free { free = $3 + 1 }
+		END { print (free ? free : 1100) }'
+}
+
+start() {
+	mkdir -p "$ROOT/etc" "$ROOT/var/empty"
+	touch "$ROOT/etc/passwd" "$ROOT/etc/group"
+	if [ -f "$ACCOUNT" ]; then
+		pw=$(sed -n 1p "$ACCOUNT")
+		gr=$(sed -n 2p "$ACCOUNT")
+	else
+		id=$(next_free_id)
+		pw="$USER_NAME:x:$id:$id:wick-router:/var/empty:/bin/false"
+		gr="$USER_NAME:x:$id:"
+		if ! { mkdir -p "$ROOT/jffs/wick" && printf '%s\n%s\n' "$pw" "$gr" > "$ACCOUNT"; }; then
+			say "could not write $ACCOUNT (is JFFS on and not full?)"
+			return 1
+		fi
+	fi
+	case "$pw" in
+	"$USER_NAME:"*) ;;
+	*)
+		say "$ACCOUNT does not hold the account of $USER_NAME: delete it and start again"
+		return 1
+		;;
+	esac
+	# The saved number must not belong to someone else now.
+	uid=$(echo "$pw" | cut -d: -f3)
+	if awk -F: -v uid="$uid" -v name="$USER_NAME" '$3 == uid && $1 != name { found = 1 } END { exit !found }' "$ROOT/etc/passwd"; then
+		say "the number $uid in $ACCOUNT already belongs to another user"
+		return 1
+	fi
+	grep -q "^$USER_NAME:" "$ROOT/etc/group" || echo "$gr" >> "$ROOT/etc/group"
+	grep -q "^$USER_NAME:" "$ROOT/etc/passwd" || echo "$pw" >> "$ROOT/etc/passwd"
+	return 0
+}
+
+case "${1:-start}" in
+start | restart) start ;;
+stop) exit 0 ;;
+status)
+	if grep -q "^$USER_NAME:" "$ROOT/etc/passwd" 2>/dev/null; then echo present; else echo missing; fi
+	;;
+*)
+	echo "usage: $0 start|stop|restart|status" >&2
+	exit 2
+	;;
+esac

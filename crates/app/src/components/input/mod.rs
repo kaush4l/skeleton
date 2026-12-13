@@ -3,8 +3,8 @@
 //! file.
 
 use gpui::{
-    AnimationExt, AnyElement, App, AppContext, ElementId, Focusable, InteractiveElement, MouseButton, ParentElement,
-    SpringAnimation, Styled, Window, div, px,
+    AnimationExt, AnyElement, App, AppContext, ElementId, Focusable, InteractiveElement, MouseButton, ParentElement, SpringAnimation,
+    Styled, Window, div, px,
 };
 use gpui_component::input::InputState;
 use schemars::JsonSchema;
@@ -41,17 +41,11 @@ impl Component for Input {
         // The plate is the field's surface, so the box draws none of its own.
         // The ring lies over the plate's rim and springs in while the field
         // has focus, so focus is seen to arrive and leave, not to flip.
-        let ring = div()
-            .absolute()
-            .inset_0()
-            .rounded(template.radius)
-            .border_1()
-            .border_color(template.focus)
-            .with_spring(
-                ElementId::from(format!("{id}-focus")),
-                SpringAnimation::new(motion::ANSWER).to(focused),
-                |ring, shown| ring.opacity(shown.interpolate_clamped(0., 1.)),
-            );
+        let ring = div().absolute().inset_0().rounded(template.radius).border_1().border_color(template.focus).with_spring(
+            ElementId::from(format!("{id}-focus")),
+            SpringAnimation::new(motion::ANSWER).to(focused),
+            |ring, shown| ring.opacity(shown.interpolate_clamped(0., 1.)),
+        );
         // The plate's padding is the field too: a press there focuses the
         // text, as a press on the text does, so the keys typed next reach
         // it. A press on the text the text handles itself; focusing it

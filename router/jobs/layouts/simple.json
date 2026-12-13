@@ -1,0 +1,189 @@
+{
+  "id": "simple",
+  "title": "Simple (what most people need)",
+  "frame": "simple",
+  "sections": [
+    {
+      "label": "Wi-Fi and devices",
+      "pages": [
+        {
+          "label": "Wireless network (Wi-Fi)",
+          "job": "wireless-network"
+        },
+        {
+          "label": "Best Wi-Fi channel",
+          "job": "wireless-network",
+          "section": "channels"
+        },
+        {
+          "label": "Guest network",
+          "job": "guest-network"
+        },
+        {
+          "label": "Devices (who is connected)",
+          "job": "devices"
+        }
+      ]
+    },
+    {
+      "label": "Internet",
+      "pages": [
+        {
+          "label": "Uplink (the internet connection)",
+          "job": "uplink"
+        },
+        {
+          "label": "Health checks (is it working?)",
+          "job": "health-checks"
+        },
+        {
+          "label": "Load balancing (two connections)",
+          "job": "load-balancing"
+        }
+      ]
+    },
+    {
+      "label": "Home network",
+      "pages": [
+        {
+          "label": "Home network",
+          "job": "home-network"
+        },
+        {
+          "label": "Address pool",
+          "job": "address-pool"
+        },
+        {
+          "label": "Next-generation addresses (IPv6)",
+          "job": "ipv6"
+        },
+        {
+          "label": "Name lookup",
+          "job": "name-lookup"
+        },
+        {
+          "label": "Blocklist (block ads)",
+          "job": "blocklist"
+        }
+      ]
+    },
+    {
+      "label": "Safety",
+      "pages": [
+        {
+          "label": "Shield (ad block and safety rules at a glance)",
+          "job": "blocklist",
+          "section": "shield"
+        },
+        {
+          "label": "Hardening presets",
+          "job": "gatekeeper",
+          "section": "presets"
+        },
+        {
+          "label": "Gatekeeper (firewall)",
+          "job": "gatekeeper"
+        },
+        {
+          "label": "Access rules (who may go online)",
+          "job": "access-rules"
+        },
+        {
+          "label": "Schedules (bedtime)",
+          "job": "schedules"
+        },
+        {
+          "label": "Door forwarding (open a door)",
+          "job": "door-forwarding"
+        },
+        {
+          "label": "Address sharing",
+          "job": "address-sharing"
+        }
+      ]
+    },
+    {
+      "label": "More",
+      "pages": [
+        {
+          "label": "Road map",
+          "job": "road-map"
+        },
+        {
+          "label": "Road rules",
+          "job": "road-rules"
+        },
+        {
+          "label": "Send traffic another way (games over line 2, VPN kill switch)",
+          "job": "road-rules",
+          "section": "by-device",
+          "part": "Which road each device or mark takes",
+          "also": [
+            {
+              "job": "gatekeeper",
+              "label": "Mark traffic by port or protocol (\"only wg0\" makes a kill switch)",
+              "section": "marks",
+              "fields": [
+                "mark_rules"
+              ]
+            },
+            {
+              "job": "road-map",
+              "label": "The roads (line 2, the tunnel)",
+              "section": "routes"
+            }
+          ]
+        },
+        {
+          "label": "Tunnel",
+          "job": "tunnel"
+        },
+        {
+          "label": "Traffic shaping (smooth calls)",
+          "job": "traffic-shaping"
+        },
+        {
+          "label": "Hosting",
+          "job": "hosting"
+        },
+        {
+          "label": "Usage",
+          "job": "usage"
+        },
+        {
+          "label": "Diagnostics (find a problem)",
+          "job": "diagnostics"
+        }
+      ]
+    },
+    {
+      "label": "The router itself",
+      "pages": [
+        {
+          "label": "System (the router)",
+          "job": "system"
+        },
+        {
+          "label": "This board (its parts)",
+          "job": "board"
+        },
+        {
+          "label": "Time server (clocks at home)",
+          "job": "time-server"
+        },
+        {
+          "label": "Admin access (who may change it)",
+          "job": "admin-access"
+        },
+        {
+          "label": "Software and updates",
+          "job": "software"
+        },
+        {
+          "label": "Backup",
+          "job": "backup"
+        }
+      ]
+    }
+  ]
+}
