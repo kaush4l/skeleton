@@ -1400,7 +1400,10 @@ impl Steady {
             KINDS.iter().map(|k| (k.plain(), self.history(*k).samples().count(), self.summary(*k))).collect();
         // The waits for a busy worker are kept, and counted, as one more
         // row, so they are drawn as one too (BB-23).
-        held.push((WAITS_ROW, lock(&self.waits).samples().count(), self.waits()));
+        // Count first, under its own lock: `self.waits()` locks again, and a
+        // guard held to the end of one statement would wait on itself.
+        let waits_kept = lock(&self.waits).samples().count();
+        held.push((WAITS_ROW, waits_kept, self.waits()));
         let samples: usize = held.iter().map(|(_, n, _)| n).sum();
         let mut counted = Counted::new(&ANSWER_TIMES, held.len(), samples * sample);
         counted.fullest = Some(held.len() * self.kept * sample);
