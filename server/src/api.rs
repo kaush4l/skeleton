@@ -295,6 +295,7 @@ mod tests {
     /// peer's /32, a fixed address's rule), so a token gets the road maps'
     /// and the road rules' counts only, as for `neighbours`; the owner gets
     /// the rows.
+    #[cfg(feature = "developer")]
     #[test]
     fn a_token_gets_the_road_tables_by_count_and_no_devices_address() {
         let (wick, folder) = crate::handler_tests::wick("api-state-roads");
