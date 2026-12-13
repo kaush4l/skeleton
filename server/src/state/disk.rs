@@ -37,7 +37,12 @@ pub fn disk(wick: &Wick, rows_of: &dyn Fn(&str) -> usize) -> Vec<(Counted, Vec<R
     let answer_limit = usize::try_from(wick.parameter(&ANSWER_LIMIT).saturating_mul(1024)).unwrap_or(usize::MAX);
     let pending = state.as_ref().map_or_else(Pending::nowhere, |s| Pending::in_file(s.join("pending-apply.json"), answer_limit));
     tables.push(pending.state(rows(&applier::UNDO_RECORD)));
-    tables.push(config::settings_state(&wick.settings, &wick.tuning, rows(&config::SERVER_SETTINGS)));
+    tables.push(config::settings_state(
+        &wick.settings,
+        &wick.tuning,
+        [wick.guard.has_password(), !wick.guard.tokens().is_empty()],
+        rows(&config::SERVER_SETTINGS),
+    ));
     tables.push(tls::state(state.as_deref(), rows(&tls::TLS_FILES)));
     let approvals = state.as_ref().map(|s| s.join("schedule-approvals.json"));
     tables.push(schedule::approvals_state(wick.life().standing(), approvals.as_deref(), rows(&schedule::APPROVALS_FILE)));

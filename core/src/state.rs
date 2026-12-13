@@ -501,10 +501,11 @@ pub fn given(counted: &Counted, rows: Option<&[Row]>, viewer: Viewer, most: usiz
     }
 }
 
-/// One value as its column allows: a Secret one never, whoever looks.
+/// One value as its column allows: a Secret one never, whoever looks. A
+/// Secret column with no value in this row says so, not "kept secret".
 fn cell(row: &Row, column: &Column) -> String {
     match (column.shown, row.value(column.key)) {
-        (Shown::Secret, _) => KEPT_SECRET.to_string(),
+        (Shown::Secret, Some(_)) => KEPT_SECRET.to_string(),
         (_, Some(value)) => value.to_string(),
         (_, None) => NOT_GIVEN.to_string(),
     }

@@ -840,7 +840,7 @@ pub static SERVER_SETTINGS: state::Table = state::Table {
         state::Column { key: "hash", plain: "Hash", expert: "Argon2id", shown: state::Shown::Secret },
     ],
     held: state::Held::Disk,
-    cap: state::Cap::Parameter(&MOST_TOKENS),
+    cap: state::Cap::Constant("SETTINGS_ROWS", SETTINGS_ROWS as u64),
     steps: &[
         state::Touch { at: state::At::Start, writes: false, function: "Config::load" },
         state::Touch { at: state::At::Request, writes: true, function: "set_key" },
@@ -848,19 +848,33 @@ pub static SERVER_SETTINGS: state::Table = state::Table {
     source: file!(),
 };
 
+/// The kinds of hash wickd.json keeps for logins, each one row.
+const HASHES: [&str; 2] = ["admin_password_hash", "mcp_tokens"];
+
+/// The settings table's rows: one per named number, one per kind of hash.
+/// The tokens are counted in their own table, so their cap is not this one.
+const SETTINGS_ROWS: usize = PARAMETERS.len() + HASHES.len();
+
 /// wickd.json as a table: its size, and a row for each named number (from
-/// `tuning`, what wickd read at start) and for each kind of hash it keeps;
-/// at most `rows` rows copied out (0 for the list). The file is not read.
-pub fn settings_state(folder: &Path, tuning: &Tuning, rows: usize) -> (state::Counted, Vec<state::Row>) {
+/// `tuning`, what wickd read at start) and for each kind of hash it keeps
+/// (`held`, in [`HASHES`] order: what the login guard holds now, read from
+/// the file at start and written back on every change); at most `rows` rows
+/// copied out (0 for the list). The file is not read. A hash not held says
+/// "not set", and only a held one is drawn as kept secret (BB-24).
+pub fn settings_state(folder: &Path, tuning: &Tuning, held: [bool; 2], rows: usize) -> (state::Counted, Vec<state::Row>) {
     let bytes = std::fs::metadata(folder.join("wickd.json")).map_or(0, |m| usize::try_from(m.len()).unwrap_or(usize::MAX));
-    let hashes = ["admin_password_hash", "mcp_tokens"];
-    let mut counted = state::Counted::new(&SERVER_SETTINGS, PARAMETERS.len() + hashes.len(), bytes);
-    counted.cap_in_use = Some(tuning.get(&MOST_TOKENS));
+    let counted = state::Counted::new(&SERVER_SETTINGS, SETTINGS_ROWS, bytes);
     let numbers = PARAMETERS.iter().map(|p| {
         let from = if tuning.keys().contains(&p.key) { "wickd.json" } else { "the default" };
         state::Row::new().cell("key", p.key).cell("value", format!("{} {}", tuning.get(p), p.unit)).cell("from", from)
     });
-    let kept = hashes.into_iter().map(|key| state::Row::new().cell("key", key).cell("value", "-").cell("from", "wickd.json"));
+    let kept = HASHES.into_iter().zip(held).map(|(key, held)| {
+        let row = state::Row::new().cell("key", key).cell("value", "-");
+        match held {
+            true => row.cell("from", "wickd.json").cell("hash", "held"),
+            false => row.cell("from", "not set"),
+        }
+    });
     (counted, numbers.chain(kept).take(rows).collect())
 }
 
