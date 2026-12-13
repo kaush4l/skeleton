@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<!-- The browser's page: Trunk builds the app into dist/ from it. -->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>skeleton</title>
+  <!-- The default theme's light body colour, shown while the .wasm loads. -->
+  <style>html, body { margin: 0; height: 100%; background: #F1F4F7; overflow: hidden; }</style>
+  <!-- Trunk compiles the crate's `skeleton` binary to .wasm and adds its loader. -->
+  
+<script type="module">
+import init, * as bindings from '/skeleton/skeleton-9de0f9c78a7d5d23.js';
+const wasm = await init({ module_or_path: '/skeleton/skeleton-9de0f9c78a7d5d23_bg.wasm' });
+
+
+window.wasmBindings = bindings;
+
+
+dispatchEvent(new CustomEvent("TrunkApplicationStarted", {detail: {wasm}}));
+
+</script>
+<link rel="modulepreload" href="/skeleton/skeleton-9de0f9c78a7d5d23.js" crossorigin="anonymous" integrity="sha384-pjaDQbwnspXdCSsQDSagOqhPt4iMgwW/yYMh3L5FlKKhnWG+5L+TjLbmyfZ71OWd"><link rel="preload" href="/skeleton/skeleton-9de0f9c78a7d5d23_bg.wasm" crossorigin="anonymous" integrity="sha384-Iy0MNVwuzb74G5tk6j/09QUzwNxKRJRvAZS9Qopz9AgBKPwsRka8R1cf5tCAmEhF" as="fetch" type="application/wasm"></head>
+<body>
+  <!-- Trunk's loader says when the .wasm has loaded; then the app starts
+       and the page keeps what `skeleton.call` goes through. -->
+  <script type="module">
+    addEventListener("TrunkApplicationStarted", async () => {
+      window.skeleton = await window.wasmBindings.start(new URLSearchParams(location.search).get("page") ?? undefined);
+    });
+  </script>
+</body>
+</html>
