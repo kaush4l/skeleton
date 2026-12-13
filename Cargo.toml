@@ -30,9 +30,9 @@ wick-router = { path = "packages/router", default-features = false }
 # is pure Rust bindings and was already in the build (tokio, mio, rustls).
 libc = { version = "=0.2.191", default-features = false }
 # Turns our Rust values into JSON and back (settings files, layouts, the API).
-serde = { version = "=1.0.229", features = ["derive"] }
+serde = { version = "=1.0.230", features = ["derive"] }
 # serde's own JSON crate: reads `ip -j` output and writes settings files.
-serde_json = { version = "=1.0.154" }
+serde_json = { version = "=1.0.157" }
 # The web server. Every default feature is off: no compression (brotli, gzip
 # and zstd are C code), no HTTP/2, no macros, no cookie crate. TLS is on,
 # through rustls with pure-Rust cryptography (below).
