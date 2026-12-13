@@ -1,0 +1,5 @@
+# synthetic: `grep -a -o -E 'bss_transition|mobility_domain|auth_server_addr|sae_pwe' /usr/sbin/hostapd` for the Ubuntu 24.04 hostapd 2.10 recorded in hostapd-v.txt, which is built with every feature (Debian and Ubuntu build hostapd with CONFIG_WNM, CONFIG_IEEE80211R and the RADIUS client); not run on the board
+bss_transition
+mobility_domain
+auth_server_addr
+sae_pwe

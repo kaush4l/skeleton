@@ -1,0 +1,2 @@
+# synthesized: `hostapd_cli -v` in the shape of an OpenWrt 25.12 snapshot (version, then the snapshot date and commit the package gives, as the AX6S page quotes them); not run on a board
+hostapd_cli v2.12-devel-2025.08.26~ca266cc2

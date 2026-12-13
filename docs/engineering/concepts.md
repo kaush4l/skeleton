@@ -21,8 +21,8 @@ the recorded board (`docs/manual/00-how-to-read.md` says both once). The coverag
 is made from the code too.
 
 <!-- coverage: made by coverage_part() in packages/router/tests/every_concept_is_explained.rs; a test checks this part -->
-**Coverage, made from the code:** 29 jobs, 41 ways, 317 options on the job pages (123 of them
-numbers; 33 belong to a way, not to the job), 48 shared parameters. Every one has a row
+**Coverage, made from the code:** 29 jobs, 41 ways, 318 options on the job pages (123 of them
+numbers; 34 belong to a way, not to the job), 48 shared parameters. Every one has a row
 here with the code's own explanation; every job has its chapter, every way a heading, every
 option a heading with its default and, for a number, its unit and range.
 <!-- end of the coverage -->
@@ -437,7 +437,7 @@ chapter says what each option does in full.
 | `security` | Security | choice: `wpa2-wpa3`, `wpa3`, `wpa2`, `enterprise` | `wpa2-wpa3` | as default | basic | job | How joining is protected. WPA2 + WPA3 lets new devices use the stronger WPA3 while old ones still join, but an attacker nearby can make a device fall back to WPA2 and try passwords against it. WPA3 only closes that door and tells devices never to fall back for this network again; choose it once every device has WPA3. |
 | `band` | Band | choice: `5`, `2.4` | `5` | as default | basic | job | 5 GHz is faster but reaches less far through walls. 2.4 GHz reaches further but is slower and busier. |
 | `channel` | Channel | choice: `auto`, `36`, `40`, `44`, `48`, `52`, ... (39 in all) | `36` | `149` | basic | job | Which slice of the air to use. Pick one your neighbours use less (a survey shows them). Channels marked radar wait at least a minute before sending. The country decides which channels may be used; one it does not allow is refused, saying why. "Chosen at start" lets the radio listen to every channel without radar each time it starts and take the quietest (hostapd's automatic channel selection, channel=acs_survey). |
-| `width` | Channel width | choice: `80`, `40`, `20` | `80` | as default | basic | job | Wider is faster, but uses more of the air and needs a 5 GHz channel inside one block. |
+| `width` | Channel width | choice: `160`, `80`, `40`, `20` | `80` | as default | basic | job | Wider is faster, but uses more of the air and needs a 5 GHz channel inside one block. 160 MHz only where the radio lists it, on a channel you pick yourself. |
 | `hidden` | Hide the network name | on or off | `off` | as default | basic | job | Devices must type the name to join. This hides nothing from anyone who looks, and some devices struggle with it. |
 | `isolation` | Keep devices apart | on or off | `off` | as default | basic | job | Devices on this Wi-Fi can reach the internet but not each other. Good for guests; breaks casting to a TV. |
 | `survey` | Survey the air now | on or off | `off` | as default | basic | job | Listen to the other Wi-Fi networks around, to pick a quieter channel. The radio leaves its channel for a moment on each channel it listens to: devices may pause, and a few drivers drop them. Only when you ask, and as a change of its own. |
@@ -472,6 +472,7 @@ chapter says what each option does in full.
 | `planner_stability_radar_points` | Stability: points for a radar channel | number, from 0 to 200 points | `30` | as default | advanced | job | With the stability goal: points against a channel shared with radar. After every start the Wi-Fi waits at least 60 s, and when radar is heard it must leave within 10 s and stay off that channel for 30 minutes. |
 | `planner_better_by_points` | Suggest a move from | number, from 0 to 100 points | `10` | as default | advanced | job | A move to another channel is suggested only when it is at least this many points better than the channel in use: every device must join again after a move, so a small gain is not worth it. |
 | `resist_key_reinstallation` | Resist key reinstallation | on or off | `off` | as default | advanced | hostapd | Protects devices that never got the 2017 fix for the KRACK attack, by never resending the key messages. Most devices are fixed; a few join less reliably with it on. |
+| `also_other_radio` | Same network on the other radio | on or off | `off` | as default | advanced | hostapd | On a router with a 2.4 GHz and a 5 GHz radio: send this network's name, password and security on the other radio too, on a channel of its own (1 at 20 MHz on 2.4 GHz, 36 at 80 MHz on 5 GHz; change them in the settings file). The other radio must be an access point already. Turning this off leaves that radio's access point as it is: stop it yourself. |
 | `most_devices` | Most devices at once | number, from 1 to 2007 devices | `32` | as default | advanced | hostapd | How many devices may be joined at the same time. More are turned away. |
 | `beacon_interval` | Time between name announcements | number, from 15 to 10000 time units (1.024 ms) | `100` | as default | advanced | hostapd | How often the radio announces the network name. 100 is the usual value; longer saves a little power but devices find the network more slowly. The kernel takes at most 10000. |
 | `dtim_period` | Wake-up interval for sleeping devices | number, from 1 to 255 announcements | `2` | as default | advanced | hostapd | Every how many announcements sleeping phones wake to collect messages. Higher saves their battery but can delay messages. |

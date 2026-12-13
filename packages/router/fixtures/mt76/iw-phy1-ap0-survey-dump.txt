@@ -1,0 +1,152 @@
+# synthesized (not recorded; see README.md): iw-phy1-ap0-survey-dump.txt
+Survey data from phy1-ap0
+	frequency:			5180 MHz [in use]
+	noise:				-92 dBm
+	channel active time:		4000 ms
+	channel busy time:		800 ms
+	channel receive time:		400 ms
+	channel transmit time:		200 ms
+Survey data from phy1-ap0
+	frequency:			5200 MHz
+	channel active time:		60 ms
+	channel busy time:		9 ms
+	channel receive time:		4 ms
+	channel transmit time:		0 ms
+Survey data from phy1-ap0
+	frequency:			5220 MHz
+	channel active time:		60 ms
+	channel busy time:		9 ms
+	channel receive time:		4 ms
+	channel transmit time:		0 ms
+Survey data from phy1-ap0
+	frequency:			5240 MHz
+	channel active time:		60 ms
+	channel busy time:		9 ms
+	channel receive time:		4 ms
+	channel transmit time:		0 ms
+Survey data from phy1-ap0
+	frequency:			5260 MHz
+	channel active time:		60 ms
+	channel busy time:		9 ms
+	channel receive time:		4 ms
+	channel transmit time:		0 ms
+Survey data from phy1-ap0
+	frequency:			5280 MHz
+	channel active time:		60 ms
+	channel busy time:		9 ms
+	channel receive time:		4 ms
+	channel transmit time:		0 ms
+Survey data from phy1-ap0
+	frequency:			5300 MHz
+	channel active time:		60 ms
+	channel busy time:		9 ms
+	channel receive time:		4 ms
+	channel transmit time:		0 ms
+Survey data from phy1-ap0
+	frequency:			5320 MHz
+	channel active time:		60 ms
+	channel busy time:		9 ms
+	channel receive time:		4 ms
+	channel transmit time:		0 ms
+Survey data from phy1-ap0
+	frequency:			5500 MHz
+	channel active time:		60 ms
+	channel busy time:		9 ms
+	channel receive time:		4 ms
+	channel transmit time:		0 ms
+Survey data from phy1-ap0
+	frequency:			5520 MHz
+	channel active time:		60 ms
+	channel busy time:		9 ms
+	channel receive time:		4 ms
+	channel transmit time:		0 ms
+Survey data from phy1-ap0
+	frequency:			5540 MHz
+	channel active time:		60 ms
+	channel busy time:		9 ms
+	channel receive time:		4 ms
+	channel transmit time:		0 ms
+Survey data from phy1-ap0
+	frequency:			5560 MHz
+	channel active time:		60 ms
+	channel busy time:		9 ms
+	channel receive time:		4 ms
+	channel transmit time:		0 ms
+Survey data from phy1-ap0
+	frequency:			5580 MHz
+	channel active time:		60 ms
+	channel busy time:		9 ms
+	channel receive time:		4 ms
+	channel transmit time:		0 ms
+Survey data from phy1-ap0
+	frequency:			5600 MHz
+	channel active time:		60 ms
+	channel busy time:		9 ms
+	channel receive time:		4 ms
+	channel transmit time:		0 ms
+Survey data from phy1-ap0
+	frequency:			5620 MHz
+	channel active time:		60 ms
+	channel busy time:		9 ms
+	channel receive time:		4 ms
+	channel transmit time:		0 ms
+Survey data from phy1-ap0
+	frequency:			5640 MHz
+	channel active time:		60 ms
+	channel busy time:		9 ms
+	channel receive time:		4 ms
+	channel transmit time:		0 ms
+Survey data from phy1-ap0
+	frequency:			5660 MHz
+	channel active time:		60 ms
+	channel busy time:		9 ms
+	channel receive time:		4 ms
+	channel transmit time:		0 ms
+Survey data from phy1-ap0
+	frequency:			5680 MHz
+	channel active time:		60 ms
+	channel busy time:		9 ms
+	channel receive time:		4 ms
+	channel transmit time:		0 ms
+Survey data from phy1-ap0
+	frequency:			5700 MHz
+	channel active time:		60 ms
+	channel busy time:		9 ms
+	channel receive time:		4 ms
+	channel transmit time:		0 ms
+Survey data from phy1-ap0
+	frequency:			5720 MHz
+	channel active time:		60 ms
+	channel busy time:		9 ms
+	channel receive time:		4 ms
+	channel transmit time:		0 ms
+Survey data from phy1-ap0
+	frequency:			5745 MHz
+	channel active time:		60 ms
+	channel busy time:		9 ms
+	channel receive time:		4 ms
+	channel transmit time:		0 ms
+Survey data from phy1-ap0
+	frequency:			5765 MHz
+	channel active time:		60 ms
+	channel busy time:		9 ms
+	channel receive time:		4 ms
+	channel transmit time:		0 ms
+Survey data from phy1-ap0
+	frequency:			5785 MHz
+	channel active time:		60 ms
+	channel busy time:		9 ms
+	channel receive time:		4 ms
+	channel transmit time:		0 ms
+Survey data from phy1-ap0
+	frequency:			5805 MHz
+	channel active time:		60 ms
+	channel busy time:		9 ms
+	channel receive time:		4 ms
+	channel transmit time:		0 ms
+Survey data from phy1-ap0
+	frequency:			5825 MHz
+	channel active time:		60 ms
+	channel busy time:		9 ms
+	channel receive time:		4 ms
+	channel transmit time:		0 ms

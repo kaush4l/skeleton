@@ -751,6 +751,22 @@ balanced takes the middle of the two. Unit: points. Default 30, range 0 to
 A move is suggested only when it is at least this many points better than
 the channel in use. Unit: points. Default 10, range 0 to 100.
 
+### Same network on the other radio
+
+The hostapd way only, under "Advanced details", for a router with two radios
+(a 2.4 GHz and a 5 GHz one, like the Xiaomi Redmi AX6S). On: this network's
+name, password and security are sent on the other radio too, from a hostapd
+file of its own for that radio, with that radio's own abilities (a 2.4 GHz
+radio gets no 802.11ac or 802.11ax lines when it has none) and a channel of
+its own: channel 1 at 20 MHz on 2.4 GHz, channel 36 at 80 MHz on 5 GHz, changed
+in the settings file (`way_settings`, `also`, with `channel` and `width`). The
+other radio must be an access point already, and its channel, width and band
+are checked against its own rules, each problem naming the radio. The guest
+network and the power cap stay on the first radio. Switching the Wi-Fi off
+stops both. Default: off. Turning this off leaves the other radio's access point as it is
+(stop it yourself). Changing it is high impact. Expert note: a second
+`hostapd@<interface>.service` and `/etc/hostapd/<interface>.conf`.
+
 ### Resist key reinstallation
 
 The hostapd way only, under "Advanced details". On: the radio never resends

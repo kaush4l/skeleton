@@ -84,10 +84,11 @@ use wick_core::{
     WayAbout,
 };
 
+use super::channel_plan::BLOCKS_160;
 use super::{
-    air_looks, channel_check_step, check_alone, check_country_change, interface, is_radar, mobility_domain, notice, radio_rules, see_air,
-    see_country, see_hardware, Band, Country, Guest, GuestSecurity, OnAir, Radius, RadiusSecret, Security, Seen, Settings, Ssid,
-    WirelessNetwork, BLOCKS_80, WIDTHS_MHZ,
+    air_looks, band_label, channel_check_step, check_alone, check_channel, check_country_change, check_radio, check_radio_more, interface,
+    is_radar, mobility_domain, notice, radio_rules, see_air, see_country, see_hardware, Band, Country, Guest, GuestSecurity, OnAir,
+    OtherRadio, Radius, RadiusSecret, Security, Seen, Settings, Ssid, WirelessNetwork, BLOCKS_80, WIDTHS_MHZ,
 };
 use crate::net::{is_interface_name, parse_mac};
 use crate::programs::hostapd::{self as cli, Version, FIXED_SINCE, GUEST_SUFFIX};
@@ -105,6 +106,8 @@ pub const WAY: WayAbout = WayAbout {
         cli::READ_STATUS,
         cli::READ_STATIONS,
         cli::READ_VERSION,
+        cli::READ_DAEMON_VERSION,
+        cli::READ_BUILD,
         iw::READ_DEVICES,
         iw::READ_STATIONS,
         iw::READ_RADIOS,
@@ -121,6 +124,7 @@ pub const WAY: WayAbout = WayAbout {
         cli::RESTART,
         cli::STOP,
         cli::START,
+        SET_COUNTRY,
         iw::SET_POWER_LIMIT,
         iw::SET_POWER_AUTO,
         iw::SET_RADIO_POWER_LIMIT,
@@ -134,6 +138,23 @@ pub const WAY: WayAbout = WayAbout {
     ],
     source: file!(),
 };
+
+/// Setting the radio's country (`iw reg set DE`): the kernel's rules for
+/// every radio that does not keep its own country. hostapd reads each
+/// channel's flags (allowed, no initiating radiation, radar) when it
+/// starts, so the country must be on the radio before the restart; asked
+/// only of hostapd's own `country_code` line, an OpenWrt hostapd read the
+/// world rules first (AX6S-5).
+pub const SET_COUNTRY: Change = Change::high(
+    Allow::Program { program: "iw", args: &["reg", "set", "*"] },
+    "sets the country the radios follow: which channels and how much power are allowed",
+);
+
+/// `iw reg set <country>`; the country is two letters or digits (`DE`, or
+/// `00` for the world rules).
+fn set_country(country: &str) -> Command {
+    Command::program("iw", &["reg", "set", country])
+}
 
 /// The numbers only hostapd can tune: this way's own parameters, shown under
 /// "Advanced details" while it is the way in use.
@@ -221,11 +242,53 @@ pub struct Own {
     /// `br-guest`. Changed by editing the settings file.
     #[serde(default = "guest_bridge")]
     pub guest_bridge: String,
+    /// The same network on the machine's other radio (a router with a
+    /// 2.4 GHz and a 5 GHz radio): its own hostapd file and unit, the name,
+    /// password and security of this network, a channel and width of its
+    /// own, and the capability lines of that radio's band (AX6S-2). `None`:
+    /// one radio only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub also: Option<Second>,
+}
+
+/// Where the same network goes on the other radio: the channel and width,
+/// or 0 for the band's usual ([`Second::channel_for`]). Changed by editing
+/// the settings file; the form only switches it on and off.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Second {
+    #[serde(default)]
+    pub channel: u32,
+    #[serde(default)]
+    pub width: u32,
+}
+
+impl Second {
+    /// The channel and width on `band`: the owner's, else channel 1 at
+    /// 20 MHz on 2.4 GHz (every country allows it, and the three that do not
+    /// overlap are 1, 6 and 11) and channel 36 at 80 MHz on 5 GHz (no radar
+    /// listening before it sends); 80 becomes 20 on a radio that lists no
+    /// 80 MHz.
+    fn place(&self, band: Band, rules: &iw::RadioRules) -> (u32, u32) {
+        let (channel, width) = match band {
+            Band::TwoPointFour => (1, 20),
+            Band::Five => (36, 80),
+        };
+        let widths = rules.abilities(band == Band::Five).map(iw::BandAbilities::widths_mhz).unwrap_or_default();
+        let width = if self.width != 0 {
+            self.width
+        } else if widths.contains(&width) {
+            width
+        } else {
+            20
+        };
+        (if self.channel != 0 { self.channel } else { channel }, width)
+    }
 }
 
 impl Default for Own {
     fn default() -> Self {
-        Own { bridge: String::new(), resist_key_reinstallation: false, tuning: Tuning::default(), guest_bridge: guest_bridge() }
+        Own { bridge: String::new(), resist_key_reinstallation: false, tuning: Tuning::default(), guest_bridge: guest_bridge(), also: None }
     }
 }
 
@@ -238,8 +301,12 @@ fn guest_bridge() -> String {
 pub struct Facts {
     /// The hostapd file, as far as it could be read.
     pub file: FileState,
-    /// hostapd's version, if `hostapd_cli -v` could be read.
+    /// hostapd's version, if `hostapd_cli -v` (or, with no `hostapd_cli`,
+    /// `hostapd -v`) could be read.
     pub version: Option<Version>,
+    /// What the installed hostapd was built with; `None`: the binary could
+    /// not be read, so nothing says what it can run.
+    pub build: Option<cli::Build>,
     /// The guest bridge exists (`ip -j addr`); `None`: not read.
     pub guest_bridge_up: Option<bool>,
     /// The guest wall's table is loaded (`nft -j list ruleset`); `None`:
@@ -258,6 +325,13 @@ pub struct Facts {
     /// The router's own addresses on the home bridge (`ip -j addr`),
     /// link-local ones left out.
     pub bridge_addresses: Vec<IpAddr>,
+    /// The hostapd file of the other radio's interface, as far as it could
+    /// be read ([`Seen::others`]); `NotRead` when there is no other radio.
+    pub second_file: FileState,
+    /// The home bridge the machine has, when it is one wick knows by name
+    /// (`ip -j addr`): what a fresh adoption writes as `bridge=` when no
+    /// file says (AX6S-8: `br-wick`, or OpenWrt's `br-lan`).
+    pub home_bridge: Option<String>,
 }
 
 /// What the hostapd file needs to know about the radio.
@@ -276,9 +350,18 @@ pub struct RadioFacts {
     /// The block is shared with radar under the country the radio follows
     /// ([`is_radar`]), so hostapd must listen first (802.11h).
     pub radar: bool,
+    /// What the installed hostapd was built with ([`Facts::build`]); `None`:
+    /// not known, so every line wick has is written.
+    pub build: Option<cli::Build>,
 }
 
 impl RadioFacts {
+    /// Does the build hold what this line needs? A build that could not be
+    /// read is taken to hold everything (it did, before it was asked).
+    fn builds(&self, has: impl Fn(&cli::Build) -> bool) -> bool {
+        self.build.as_ref().is_none_or(has)
+    }
+
     pub fn of(settings: &Settings, seen: &Seen, facts: &Facts) -> RadioFacts {
         let abilities = seen.radio.as_ref().and_then(|r| r.abilities(settings.band == Band::Five)).cloned();
         RadioFacts {
@@ -287,8 +370,36 @@ impl RadioFacts {
             address: facts.radio_address,
             address_mask: facts.address_mask,
             bridge_addresses: facts.bridge_addresses.clone(),
+            build: facts.build.clone(),
         }
     }
+}
+
+/// A file's answer as a [`FileState`].
+fn file_state(answer: Option<&Answer>) -> FileState {
+    match answer {
+        None => FileState::NotRead,
+        Some(Answer::Text(text)) => FileState::Text(text.clone()),
+        Some(Answer::NoSuchFile) => FileState::Missing,
+        Some(Answer::Failed(why)) => FileState::Unreadable(why.clone()),
+    }
+}
+
+/// The access points on other radios than the one in use, one per radio
+/// (its first interface in `iw dev`), each with its own rules: a second
+/// radio is only taken when it is an access point now, so the uplink's
+/// client radio is never offered.
+fn other_radios(devices: &[iw::Radio], rules: &[iw::RadioRules], main: Option<&str>) -> Vec<OtherRadio> {
+    let mut found: Vec<OtherRadio> = Vec::new();
+    for device in devices.iter().filter(|d| d.is_access_point() && Some(d.phy.as_str()) != main) {
+        let Some(rules) = rules.iter().find(|r| r.phy == device.phy) else { continue };
+        if found.iter().any(|o| o.rules.phy == device.phy) || !is_interface_name(&device.interface) {
+            continue;
+        }
+        let address = device.address.as_deref().and_then(parse_mac);
+        found.push(OtherRadio { interface: device.interface.clone(), rules: rules.clone(), address });
+    }
+    found
 }
 
 /// This way's own fact: the hostapd file, as far as it could be read.
@@ -323,7 +434,16 @@ impl Way<WirelessNetwork> for Hostapd {
     }
 
     fn looks(&self, settings: &Settings, _own: &Own, seen: &Seen, _facts: &Facts) -> Vec<Look> {
-        let mut looks = vec![iw::devices(), iw::radios(), iw::regulatory(), cli::version(), ip::addresses(), nft::ruleset()];
+        let mut looks = vec![
+            iw::devices(),
+            iw::radios(),
+            iw::regulatory(),
+            cli::version(),
+            cli::daemon_version(),
+            cli::build(),
+            ip::addresses(),
+            nft::ruleset(),
+        ];
         if let Some(interface) = interface(settings, seen) {
             looks.push(cli::status(&interface));
             looks.push(cli::stations(&interface));
@@ -333,6 +453,9 @@ impl Way<WirelessNetwork> for Hostapd {
         if let Some(radio) = &seen.radio {
             looks.push(Look::file(&ADDRESS_MASKS.replace('*', &radio.phy)));
         }
+        if let Some(other) = seen.others.first() {
+            looks.push(Look::file(&file_path(&other.interface)));
+        }
         looks
     }
 
@@ -341,7 +464,8 @@ impl Way<WirelessNetwork> for Hostapd {
         let access_points: Vec<String> = radios.iter().filter(|r| r.is_access_point()).map(|r| r.interface.clone()).collect();
         let mut seen = Seen { access_points, ..Seen::default() };
         let version = see_version(answers, &mut seen);
-        let mut facts = Facts { version, ..see_guest_parts(own, answers) };
+        let build = see_build(settings, answers, &mut seen);
+        let mut facts = Facts { version, build, ..see_guest_parts(own, answers) };
         let Some(interface) = interface(settings, &seen) else {
             seen.source = "iw (no access point found)".into();
             return (seen, facts);
@@ -358,6 +482,11 @@ impl Way<WirelessNetwork> for Hostapd {
         if let Some(radio) = &seen.radio {
             let mask = answers.text(&Look::file(&ADDRESS_MASKS.replace('*', &radio.phy)));
             facts.address_mask = mask.and_then(|m| parse_mac(m.trim()));
+        }
+        let rules = answers.text(&iw::radios()).map(iw::parse_radios).unwrap_or_default();
+        seen.others = other_radios(&radios, &rules, mine.map(|m| m.phy.as_str()));
+        if let Some(other) = seen.others.first() {
+            facts.second_file = file_state(answers.get(&Look::file(&file_path(&other.interface))));
         }
         seen.also_on_air = radios
             .iter()
@@ -388,15 +517,10 @@ impl Way<WirelessNetwork> for Hostapd {
                 seen.source = format!("iw, because hostapd's control interface could not be asked ({why})");
             }
         }
-        facts.file = match answers.get(&Look::file(&file_path(&interface))) {
-            None => FileState::NotRead,
-            Some(Answer::Text(text)) => FileState::Text(text.clone()),
-            Some(Answer::NoSuchFile) => FileState::Missing,
-            Some(Answer::Failed(why)) => {
-                seen.notes.push(format!("The hostapd file could not be read ({why}); the settings may not match it."));
-                FileState::Unreadable(why.clone())
-            }
-        };
+        facts.file = file_state(answers.get(&Look::file(&file_path(&interface))));
+        if let FileState::Unreadable(why) = &facts.file {
+            seen.notes.push(format!("The hostapd file could not be read ({why}); the settings may not match it."));
+        }
         (seen, facts)
     }
 
@@ -407,10 +531,18 @@ impl Way<WirelessNetwork> for Hostapd {
     fn adopt(&self, seen: &Seen, facts: &Facts) -> (Settings, Own) {
         let interface =
             seen.on_air.as_ref().map(|a| a.interface.clone()).or_else(|| seen.access_points.first().cloned()).unwrap_or_default();
-        let (mut settings, own) = match &facts.file {
+        let (mut settings, mut own) = match &facts.file {
             FileState::Text(text) => from_file(text, &interface),
-            _ => (from_radio(seen.on_air.as_ref(), &interface), Own::default()),
+            _ => (
+                from_radio(seen.on_air.as_ref(), &interface),
+                Own { bridge: facts.home_bridge.clone().unwrap_or_default(), ..Own::default() },
+            ),
         };
+        // A file this way wrote for the other radio is the second network.
+        if let (Some(_), FileState::Text(text)) = (seen.others.first(), &facts.second_file) {
+            let (second, _) = from_file(text, "");
+            own.also = Some(Second { channel: second.channel, width: second.width });
+        }
         // Adopt what runs: a stopped access point stays off; a channel the
         // radio chose at start is the one to fall back to.
         settings.on = seen.on_air.is_some();
@@ -429,12 +561,23 @@ impl Way<WirelessNetwork> for Hostapd {
             FieldKind::Toggle,
             if own.resist_key_reinstallation { "on" } else { "off" },
         );
-        vec![field.advanced()]
+        let also = Field::new(
+            ALSO,
+            "Same network on the other radio",
+            "a hostapd file of its own for the other radio",
+            "On a router with a 2.4 GHz and a 5 GHz radio: send this network's name, password and security on the other radio too, on a channel of its own (1 at 20 MHz on 2.4 GHz, 36 at 80 MHz on 5 GHz; change them in the settings file). The other radio must be an access point already. Turning this off leaves that radio's access point as it is: stop it yourself.",
+            FieldKind::Toggle,
+            if own.also.is_some() { "on" } else { "off" },
+        );
+        vec![field.advanced(), also.advanced()]
     }
 
     fn take(&self, own: &mut Own, changes: &Changes) -> Vec<Problem> {
         if let Some(on) = changes.get(KEY_RETRIES_OFF) {
             own.resist_key_reinstallation = on == "on";
+        }
+        if let Some(on) = changes.get(ALSO) {
+            own.also = (on == "on").then(|| own.also.take().unwrap_or_default());
         }
         Vec::new()
     }
@@ -459,6 +602,10 @@ impl Way<WirelessNetwork> for Hostapd {
             return vec![Problem::general(says)];
         }
         let mut problems = check_country_change(old, new);
+        problems.extend(check_build(new, facts.build.as_ref()));
+        problems.extend(check_abilities(new, seen.radio.as_ref()));
+        problems.extend(check_second(new, own, seen, facts));
+        problems.extend(check_country_followed(old, new, seen));
         problems.extend(check_guest_parts(new, own, facts));
         if new.fast_roaming && facts.radio_address.is_none() {
             problems.push(Problem::about(
@@ -495,21 +642,22 @@ impl Way<WirelessNetwork> for Hostapd {
         let sending = seen.on_air.is_some();
         if !new.on {
             // Off: stop the access point if it sends; its file waits for on.
-            if !sending {
-                return Plan::empty();
+            let mut steps = second_steps(new, own, seen, facts);
+            if sending {
+                steps.insert(0, Step::new(format!("Switch the Wi-Fi off ({})", new.interface))
+                    .run(cli::stop(&new.interface))
+                    .undo(cli::start(&new.interface))
+                    .notice("Every Wi-Fi device drops until the Wi-Fi is switched on again. If you are on this Wi-Fi, you lose this page: without Keep, it comes back by itself."));
             }
-            let step = Step::new(format!("Switch the Wi-Fi off ({})", new.interface))
-                .run(cli::stop(&new.interface))
-                .undo(cli::start(&new.interface))
-                .notice("Every Wi-Fi device drops until the Wi-Fi is switched on again. If you are on this Wi-Fi, you lose this page: without Keep, it comes back by itself.");
-            return Plan::new(vec![step]);
+            return if steps.is_empty() { Plan::empty() } else { Plan::new(steps) };
         }
         let file = hostapd_file(new, own, &RadioFacts::of(new, seen, facts));
         let unchanged = matches!(current, FileState::Text(current) if meaningful(current) == meaningful(&file));
         let mut steps = Vec::new();
+        let service = format!("hostapd@{}.service", new.interface);
+        steps.extend(country_step(old, new, seen, (unchanged && sending).then_some(service.as_str())));
         if !unchanged {
             let path = file_path(&new.interface);
-            let service = format!("hostapd@{}.service", new.interface);
             let mut write = Command::write_file(&path, file);
             for (_, secret) in secrets(new) {
                 write = write.hiding(secret);
@@ -530,6 +678,7 @@ impl Way<WirelessNetwork> for Hostapd {
             );
         }
         steps.extend(power_step(old, new, seen, facts, !steps.is_empty()));
+        steps.extend(second_steps(new, own, seen, facts));
         if new.channel_check {
             steps.push(channel_check_step(&new.interface));
         }
@@ -650,22 +799,277 @@ fn power_command(facts: &Facts, interface: &str, most_dbm: Option<u32>) -> Comma
     }
 }
 
-/// hostapd's version from `hostapd_cli -v`, and what the page should say
-/// about it: nothing when it is new enough, a note when it is older than
-/// [`FIXED_SINCE`] or could not be read.
+/// hostapd's version from `hostapd_cli -v` (or, when that program is not
+/// installed, from the daemon's own `hostapd -v`), and what the page should
+/// say about it: nothing when it is new enough, a note when it is older
+/// than [`FIXED_SINCE`] or could not be read. A missing `hostapd_cli` is
+/// said as that, with where it comes from on OpenWrt (AX6S-13).
 fn see_version(answers: &Answers, seen: &mut Seen) -> Option<Version> {
-    let version = answers.text(&cli::version()).and_then(cli::parse_version);
-    match (version, answers.get(&cli::version())) {
+    let asked = answers.get(&cli::version());
+    let from_cli = answers.text(&cli::version()).and_then(cli::parse_version);
+    let cli_missing = matches!(asked, Some(Answer::Failed(why)) if cli::missing(why));
+    let version = from_cli.or_else(|| answers.text(&cli::daemon_version()).and_then(cli::parse_version));
+    if cli_missing {
+        seen.notes.push(
+            "hostapd_cli is not installed (on OpenWrt it is in the package hostapd-utils, not in wpad), so hostapd cannot be asked what it is doing: the page reads iw instead, which says less."
+                .to_string(),
+        );
+    }
+    match (version, asked) {
         (Some(v), _) if v < FIXED_SINCE => seen.warnings.push(format!(
             "hostapd {v} is older than {FIXED_SINCE}: it lacks the fixes for the Dragonblood (WPA3) and FragAttacks weaknesses. Update it on the Software page."
         )),
         (Some(_), _) => {}
+        (None, _) if cli_missing => seen.notes.push(format!(
+            "hostapd's version could not be read either (hostapd -v), so wick cannot say whether it is {FIXED_SINCE} or later."
+        )),
         (None, Some(Answer::Failed(why))) => seen.notes.push(format!(
             "hostapd's version could not be read ({why}), so wick cannot say whether it has the WPA3 and FragAttacks fixes ({FIXED_SINCE} or later)."
         )),
         (None, _) => seen.notes.push(format!("hostapd's version could not be read, so wick cannot say whether it is {FIXED_SINCE} or later.")),
     }
     version
+}
+
+/// What the installed hostapd was built with ([`cli::build`]), and what
+/// the page should say when a setting asks for more: the lines it cannot
+/// run are left out of the file, or refused ([`check_build`]). `None` when
+/// the binary could not be read; then every line is written, and the page
+/// says wick could not tell.
+fn see_build(settings: &Settings, answers: &Answers, seen: &mut Seen) -> Option<cli::Build> {
+    let Some(text) = answers.text(&cli::build()) else {
+        seen.notes.push(format!(
+            "What this hostapd was built with could not be read (grep of {}), so wick cannot tell whether it runs 802.11v, 802.11r or Enterprise lines.",
+            cli::BINARY
+        ));
+        return None;
+    };
+    let build = cli::Build::parse(text);
+    if settings.transition_help && !build.has_roaming_help() {
+        seen.warnings.push("This hostapd was built without 802.11v (bss_transition): \"Suggest a better access point\" is left out of the file, or hostapd would not start. Install the full wpad (wpad-mbedtls on OpenWrt) to use it.".to_string());
+    }
+    if settings.fast_roaming && !build.has_fast_roaming() {
+        seen.warnings.push("This hostapd was built without 802.11r (mobility_domain): fast handover is left out of the file, or hostapd would not start. Install the full wpad (wpad-mbedtls on OpenWrt) to use it.".to_string());
+    }
+    Some(build)
+}
+
+/// What the build cannot run, refused with why: Enterprise needs the
+/// RADIUS client, WPA3 needs `sae_pwe`. (802.11v and 802.11r are left out
+/// of the file instead; the page says so.) A build that could not be read
+/// refuses nothing.
+fn check_build(new: &Settings, build: Option<&cli::Build>) -> Vec<Problem> {
+    let Some(build) = build else { return Vec::new() };
+    let mut problems = Vec::new();
+    if new.security == Security::Enterprise && !build.has_enterprise() {
+        problems.push(Problem::about(
+            "security",
+            "This hostapd was built without the RADIUS client (auth_server_addr), which WPA2/WPA3-Enterprise needs: hostapd would stop on those lines and the Wi-Fi would go down. Install the full wpad (wpad-mbedtls on OpenWrt, not wpad-basic-mbedtls), or choose a password network.",
+        ));
+    }
+    let wpa3 = matches!(new.security, Security::Wpa2Wpa3 | Security::Wpa3)
+        || (new.guest.on && matches!(new.guest.security, GuestSecurity::Wpa2Wpa3 | GuestSecurity::Wpa3));
+    if wpa3 && !build.has_wpa3() {
+        problems.push(Problem::about(
+            "security",
+            "This hostapd was built without WPA3 (sae_pwe): hostapd would stop on the WPA3 lines. Choose WPA2 only, or install a wpad with WPA3.",
+        ));
+    }
+    problems
+}
+
+/// The radio must be one wick can write the capability lines for: its
+/// abilities (`iw phy`) are read, and it has the band chosen. Without
+/// them wick would write the board's template, which asks the radio for HE
+/// (802.11ax) whatever it has, and hostapd stops on a capability the driver
+/// does not report: so an unread radio is refused, not guessed (AX6S-2).
+fn check_abilities(new: &Settings, radio: Option<&iw::RadioRules>) -> Vec<Problem> {
+    if !new.on {
+        return Vec::new();
+    }
+    let Some(radio) = radio else {
+        return vec![Problem::about(
+            "on",
+            "The radio's abilities (iw phy) could not be read, so wick does not write the capability lines (HT, VHT, HE) it cannot check: hostapd stops on one the radio does not have.",
+        )];
+    };
+    let five = new.band == Band::Five;
+    if radio.abilities(five).is_some() {
+        return Vec::new();
+    }
+    let other = match radio.abilities(!five) {
+        Some(_) => format!(
+            " It lists the {} GHz band: choose that, or the other radio.",
+            band_label(if five { Band::TwoPointFour } else { Band::Five })
+        ),
+        None => String::new(),
+    };
+    vec![Problem::about(
+        "band",
+        format!("This radio ({}) lists no {} GHz band (iw phy), so it cannot send there.{other}", radio.phy, band_label(new.band)),
+    )]
+}
+
+/// The radio follows another country than the one chosen (`iw reg get`),
+/// so the channel list it gave (`iw phy`) is that country's: a channel,
+/// width or band chosen from it would be checked against the wrong rules.
+/// The country is set first, as a plan of its own ([`country_step`]).
+fn check_country_followed(old: &Settings, new: &Settings, seen: &Seen) -> Vec<Problem> {
+    let Some(followed) = seen.regulatory.as_ref().filter(|r| !r.self_managed && r.country != new.country.as_str()) else {
+        return Vec::new();
+    };
+    if old.country != new.country
+        || (old.band, old.channel, old.width, old.channel_auto) == (new.band, new.channel, new.width, new.channel_auto)
+    {
+        return Vec::new();
+    }
+    let says = format!(
+        "The radio follows {}'s rules (iw reg get), not {}'s, so the channels it lists are {}'s. Apply the country on its own first (it is set on the radio before the access point restarts); then choose the channel.",
+        followed.country, new.country, followed.country
+    );
+    vec![Problem::about("channel", says)]
+}
+
+/// The form key that puts the same network on the other radio.
+const ALSO: &str = "also_other_radio";
+
+/// The network of the other radio, worked out: its settings (the home
+/// network's name, password and security, the band that radio lists
+/// opposite to this one, a channel and width of its own), and what its
+/// hostapd file needs to know of it.
+struct SecondNetwork {
+    settings: Settings,
+    radio: RadioFacts,
+}
+
+/// The other radio's network, when the owner asked for it
+/// ([`Own::also`]) and the machine has another radio that is an access
+/// point ([`Seen::others`]). No guest network and no power cap go there:
+/// the guest network is one block on the first radio, and a cap is the
+/// radio's own.
+fn second_network(new: &Settings, own: &Own, seen: &Seen, facts: &Facts) -> Option<SecondNetwork> {
+    let wanted = own.also.as_ref()?;
+    let other = seen.others.first()?;
+    let lists = |five: bool| other.rules.abilities(five).is_some();
+    let band = match (new.band, lists(true), lists(false)) {
+        (Band::Five, _, true) => Band::TwoPointFour,
+        (_, true, _) => Band::Five,
+        (_, false, true) => Band::TwoPointFour,
+        (_, false, false) => return None,
+    };
+    let (channel, width) = wanted.place(band, &other.rules);
+    let settings = Settings {
+        interface: other.interface.clone(),
+        band,
+        channel,
+        channel_auto: false,
+        width,
+        guest: Guest { on: false, ..new.guest.clone() },
+        most_power_dbm: None,
+        survey: false,
+        channel_check: false,
+        ..new.clone()
+    };
+    let radio = RadioFacts {
+        abilities: other.rules.abilities(band == Band::Five).cloned(),
+        address: other.address,
+        address_mask: None,
+        bridge_addresses: facts.bridge_addresses.clone(),
+        radar: is_radar(Some(&other.rules), band, channel, width),
+        build: facts.build.clone(),
+    };
+    Some(SecondNetwork { settings, radio })
+}
+
+/// What the other radio's network needs that this radio's checks do not
+/// see: another radio to be on, and that radio's own rules and abilities
+/// for the band, channel and width it gets; each problem names the radio.
+fn check_second(new: &Settings, own: &Own, seen: &Seen, facts: &Facts) -> Vec<Problem> {
+    if own.also.is_none() || !new.on {
+        return Vec::new();
+    }
+    let problem = |says: String| Problem::about(ALSO, says);
+    let Some(second) = second_network(new, own, seen, facts) else {
+        return vec![problem("This machine has no other radio that is an access point now (iw dev), so the network cannot go on it. Make that radio's access point first, or switch this off.".into())];
+    };
+    let s = &second.settings;
+    let rules = seen.others.first().map(|o| &o.rules);
+    let mut found = check_channel(s.band, s.channel, s.width);
+    if let Some(rules) = rules {
+        found.extend(check_radio(s, Some(rules), seen.regulatory.as_ref()));
+        found.extend(check_radio_more(s, Some(rules)));
+    }
+    found.extend(check_abilities(s, rules));
+    found.into_iter().map(|p| problem(format!("The other radio ({}, {} GHz): {}", s.interface, band_label(s.band), p.says))).collect()
+}
+
+/// The steps for the other radio's hostapd: its file written and its
+/// access point restarted when the file differs, or its access point
+/// stopped when the Wi-Fi is switched off.
+fn second_steps(new: &Settings, own: &Own, seen: &Seen, facts: &Facts) -> Vec<Step> {
+    let (Some(other), Some(_)) = (seen.others.first(), own.also.as_ref()) else { return Vec::new() };
+    if !new.on {
+        let step = Step::new(format!("Switch the other radio's Wi-Fi off ({})", other.interface))
+            .run(cli::stop(&other.interface))
+            .undo(cli::start(&other.interface))
+            .notice("Every device on that radio's network drops until the Wi-Fi is switched on again.");
+        return vec![step];
+    }
+    let Some(second) = second_network(new, own, seen, facts) else { return Vec::new() };
+    let file = hostapd_file(&second.settings, own, &second.radio);
+    if matches!(&facts.second_file, FileState::Text(current) if meaningful(current) == meaningful(&file)) {
+        return Vec::new();
+    }
+    let (path, service) = (file_path(&other.interface), format!("hostapd@{}.service", other.interface));
+    let mut write = Command::write_file(&path, file);
+    for (_, secret) in secrets(new) {
+        write = write.hiding(secret);
+    }
+    let s = &second.settings;
+    let step =
+        Step::new(format!("Write the same network for the other radio ({}) to {path} and restart its access point", other.interface))
+            .run(write)
+            .run(manager::systemd(Action::Restart, &service))
+            .undo(manager::systemd(Action::Restart, &service))
+            .notice(format!(
+                "The other radio sends this network on {} GHz, {}. Its devices drop for about 5 s while that access point restarts.",
+                band_label(s.band),
+                super::channel_plan::Block { band: s.band, channel: s.channel, width: s.width }.said()
+            ));
+    vec![step]
+}
+
+/// Set the radio's country before hostapd reads its channel rules, when
+/// the radio does not follow the one chosen yet (`iw reg get`, or the
+/// country changes and nothing says what it follows now). Radios that keep
+/// their own country (`self-managed`) ignore it, so they get no step. When
+/// the file is unchanged and the access point sends, hostapd is restarted
+/// in the same step, so it reads the rules of the country (AX6S-5).
+fn country_step(old: &Settings, new: &Settings, seen: &Seen, restart: Option<&str>) -> Option<Step> {
+    let followed = seen.regulatory.as_ref();
+    if followed.is_some_and(|r| r.self_managed) {
+        return None;
+    }
+    let before = match followed {
+        Some(r) => r.country.clone(),
+        None if old.country != new.country => old.country.to_string(),
+        None => return None,
+    };
+    if before == new.country.as_str() {
+        return None;
+    }
+    let letters = |c: &str| c.len() == 2 && c.bytes().all(|b| b.is_ascii_alphanumeric());
+    let before = if letters(&before) { before } else { old.country.to_string() };
+    let mut step = Step::new(format!("Set the radio's country to {} before the access point reads its channel rules", new.country))
+        .run(set_country(new.country.as_str()))
+        .undo(set_country(&before))
+        .notice(format!(
+            "The radio follows {before}'s rules now; hostapd reads which channels are allowed when it starts, so the country is set first. Channels the new country does not allow stop the access point from starting."
+        ));
+    if let Some(service) = restart {
+        step = step.run(manager::systemd(Action::Restart, service)).undo(manager::systemd(Action::Restart, service));
+    }
+    Some(step)
 }
 
 /// Whether the guest network's other parts are on the machine: its bridge
@@ -677,13 +1081,20 @@ fn see_guest_parts(own: &Own, answers: &Answers) -> Facts {
     let ruleset = answers.text(&nft::ruleset()).and_then(|t| nft::parse_ruleset(t).ok());
     let home = interfaces.iter().flatten().filter(|i| i.ifname == own.bridge).flat_map(|i| &i.addr_info);
     let bridge_addresses = home.filter_map(|a| a.local.parse::<IpAddr>().ok()).filter(|a| !is_link_local(*a)).collect();
+    let home_bridge =
+        KNOWN_LAN_BRIDGES.iter().find(|name| interfaces.iter().flatten().any(|i| i.ifname == **name)).map(|name| name.to_string());
     Facts {
+        home_bridge,
         guest_bridge_up: interfaces.map(|list| list.iter().any(|i| i.ifname == own.guest_bridge)),
         guest_wall_up: ruleset.map(|rules| rules.has_table(nft::FAMILY, nft::GUEST.name)),
         bridge_addresses,
         ..Facts::default()
     }
 }
+
+/// The home bridges wick knows by name: its own, and OpenWrt's (netifd calls
+/// the LAN bridge `br-lan` on every board it runs on).
+const KNOWN_LAN_BRIDGES: [&str; 2] = [crate::networks::MAIN.bridge, "br-lan"];
 
 /// An IPv6 link-local address (fe80::/10), which names nobody beyond the link.
 fn is_link_local(address: IpAddr) -> bool {
@@ -698,6 +1109,7 @@ fn on_air_from_status(interface: &str, text: &str) -> Option<OnAir> {
     }
     let number = |key: &str| status.get(key).and_then(|v| v.parse::<u32>().ok());
     let width = match (status.get("vht_oper_chwidth").map(String::as_str), status.get("secondary_channel").map(String::as_str)) {
+        (Some("2"), _) => 160,
         (Some("1"), _) => 80,
         (_, Some("1")) | (_, Some("-1")) => 40,
         _ => 20,
@@ -729,19 +1141,22 @@ pub fn hostapd_file(s: &Settings, own: &Own, radio: &RadioFacts) -> String {
     if s.neighbour_report {
         lines.push("rrm_neighbor_report=1".into());
     }
-    if s.transition_help {
+    // A build without 802.11v or 802.11r stops on its lines: they are left
+    // out (the page says so), never written (AX6S-4).
+    if s.transition_help && radio.builds(cli::Build::has_roaming_help) {
         lines.push("bss_transition=1".into());
     }
+    let fast_roaming = s.fast_roaming && radio.builds(cli::Build::has_fast_roaming);
     lines.extend(["auth_algs=1".into(), "wpa=2".into()]);
-    lines.extend(security_lines(s.security, s.fast_roaming));
-    if s.fast_roaming {
+    lines.extend(security_lines(s.security, fast_roaming));
+    if fast_roaming {
         lines.extend(fast_roaming_lines(&s.name, radio.address));
     }
     if own.resist_key_reinstallation {
         lines.push("wpa_disable_eapol_key_retries=1".into());
     }
     match s.security {
-        Security::Enterprise => lines.extend(radius_lines(&s.radius, radio, !s.fast_roaming)),
+        Security::Enterprise => lines.extend(radius_lines(&s.radius, radio, !fast_roaming)),
         _ => lines.push(format!("wpa_passphrase={}", s.password.expose())),
     }
     if s.guest.on {
@@ -769,7 +1184,7 @@ const ACS: &str = "acs_survey";
 fn radio_lines(s: &Settings, own: &Own, radio: &RadioFacts) -> Vec<String> {
     let five = s.band == Band::Five;
     let center = center_channel(s.band, s.channel, s.width);
-    let wide = if s.width == 80 { 1 } else { 0 };
+    let wide = oper_chwidth(s.width);
     let mut lines = vec![
         format!("interface={}", s.interface),
         format!("bridge={}", own.bridge),
@@ -803,7 +1218,7 @@ fn radio_lines(s: &Settings, own: &Own, radio: &RadioFacts) -> Vec<String> {
         let pair = if s.channel_auto && s.width >= 40 { "[HT40+]" } else { ht40_flag(s.band, s.channel, s.width) };
         lines.extend(["ieee80211n=1".into(), format!("ht_capab={pair}{flags}")]);
     }
-    let vht = abilities.map_or(Some(VHT_FLAGS.to_string()), |a| a.vht.map(vht_flags));
+    let vht = abilities.map_or(Some(VHT_FLAGS.to_string()), |a| a.vht.map(|vht| vht_flags(vht, s.width == 160)));
     if let (true, Some(flags)) = (five, vht) {
         lines.extend(["ieee80211ac=1".into(), format!("vht_oper_chwidth={wide}")]);
         // With the channel chosen at start, hostapd works the centre out
@@ -858,13 +1273,27 @@ fn ht_flags(ht: u16) -> String {
     flags
 }
 
+/// hostapd's `vht_oper_chwidth` / `he_oper_chwidth` for a width: 0 is 20
+/// or 40 MHz, 1 is 80, 2 is 160 (hostapd.conf; 3 is 80+80, never written).
+fn oper_chwidth(width: u32) -> u32 {
+    match width {
+        80 => 1,
+        160 => 2,
+        _ => 0,
+    }
+}
+
 /// The template's VHT flags this radio reports, from its VHT capabilities
 /// field (IEEE 802.11-2020, VHT Capabilities Information field; hostapd.conf
 /// `vht_capab`). Each
 /// size is the radio's own, never more: hostapd refuses more than the
-/// driver reports. 160 MHz and antenna-pattern flags are left out, as on
-/// the board (this job offers at most 80 MHz).
-fn vht_flags(vht: u32) -> String {
+/// driver reports. The 160 MHz flags are written only for a network that is
+/// 160 MHz wide (`wide`): `[VHT160]` when the radio's "supported channel
+/// width set" (bits 2 and 3) says 160, `[VHT160-80PLUS80]` when it says 160
+/// and 80+80, and `[SHORT-GI-160]` when bit 6 is set; so a file for a
+/// narrower network is the same as before. Antenna-pattern flags are left
+/// out, as on the board.
+fn vht_flags(vht: u32, wide: bool) -> String {
     let mut flags = String::new();
     // Bits 0 and 1: the longest MPDU (3895, 7991 or 11454 octets).
     match vht & 0b11 {
@@ -875,6 +1304,16 @@ fn vht_flags(vht: u32) -> String {
     for (bit, flag) in [(1 << 4, "[RXLDPC]"), (1 << 5, "[SHORT-GI-80]")] {
         if vht & bit != 0 {
             flags.push_str(flag);
+        }
+    }
+    if wide {
+        match (vht >> 2) & 0b11 {
+            1 => flags.push_str("[VHT160]"),
+            2 => flags.push_str("[VHT160-80PLUS80]"),
+            _ => {}
+        }
+        if vht & (1 << 6) != 0 {
+            flags.push_str("[SHORT-GI-160]");
         }
     }
     // Bits 8 to 10: how many receive STBC streams (0 to 4).
@@ -1040,9 +1479,11 @@ fn ht40_flag(band: Band, channel: u32, width: u32) -> &'static str {
 }
 
 /// The centre channel of the block in use: the channel itself at 20 MHz,
-/// the middle of the pair at 40 MHz, the middle of the block of four at 80.
+/// the middle of the pair at 40 MHz, the middle of the block of four at 80,
+/// the middle of the block of eight at 160 (centres 50 and 114).
 fn center_channel(band: Band, channel: u32, width: u32) -> u32 {
     match (band, width) {
+        (Band::Five, 160) => BLOCKS_160.iter().find(|&&first| (first..first + 32).contains(&channel)).map_or(channel, |first| first + 14),
         (Band::Five, 80) => BLOCKS_80.iter().find(|&&first| (first..first + 16).contains(&channel)).map_or(channel, |first| first + 6),
         (Band::Five, 40) => {
             let pair_start = if ht40_flag(band, channel, 40) == "[HT40+]" { channel } else { channel.saturating_sub(4) };
@@ -1082,6 +1523,7 @@ fn from_file(text: &str, interface: &str) -> (Settings, Own) {
     s.channel_auto = matches!(get("channel"), Some(ACS | "0"));
     s.channel = get("channel").and_then(|c| c.parse().ok()).filter(|c| *c != 0).unwrap_or(s.channel);
     s.width = match (get("vht_oper_chwidth"), get("ht_capab").unwrap_or_default().contains("[HT40")) {
+        (Some("2"), _) => 160,
         (Some("1"), _) => 80,
         (_, true) => 40,
         _ => 20,
@@ -1535,7 +1977,10 @@ mod tests {
         let current = answering(&[(cli::version(), "hostapd_cli v2.10\n".into())]).adopted(this_job());
         assert!(!current.page().labels().join(" ").contains("hostapd's version"));
         assert!(!adopted(this_job()).page().labels().join(" ").contains("hostapd's version"), "the board's hostapd, 2.10, is read");
-        let unread = Board::recorded().answer_with(cli::version(), wick_core::Answer::Failed("no hostapd_cli".into())).adopted(this_job());
+        let unread = Board::recorded()
+            .answer_with(cli::version(), wick_core::Answer::Failed("no hostapd_cli".into()))
+            .answer_with(cli::daemon_version(), wick_core::Answer::Failed("no hostapd".into()))
+            .adopted(this_job());
         assert!(unread.page().labels().join(" ").contains("hostapd's version could not be read"));
     }
 
@@ -1718,10 +2163,13 @@ mod tests {
         assert!(file.contains("ht_capab=[HT40+][LDPC][SHORT-GI-20][TX-STBC][RX-STBC1][MAX-AMSDU-7935]\n"), "{file}");
         assert!(file.contains("vht_capab=[MAX-MPDU-11454][RXLDPC][SHORT-GI-80][RX-STBC-1][MAX-A-MPDU-LEN-EXP3]\n"), "{file}");
         assert!(!file.contains("he_su_beamformer=1") && file.contains("he_su_beamformee=1\n"));
+        // AX6S-2: an unreadable `iw phy` is a refusal, never the template
+        // (which asks every radio for HE, and a 2.4 GHz radio has none).
         let unread =
             Board::recorded().answer_with(iw::radios(), wick_core::Answer::Failed("iw is not installed".into())).adopted(this_job());
-        let template = written_file(&propose(&unread, &[("channel", "36")]));
-        assert!(template.contains(&format!("ht_capab=[HT40+]{HT_FLAGS}\n")), "the board's template when iw phy cannot be read");
+        let refused = propose(&unread, &[("channel", "36")]);
+        assert!(refused.problems().iter().any(|p| p.says.contains("abilities (iw phy) could not be read")), "{:?}", refused.problems());
+        assert!(refused.plan().is_empty(), "nothing is written for a radio wick cannot check");
     }
 
     #[test]

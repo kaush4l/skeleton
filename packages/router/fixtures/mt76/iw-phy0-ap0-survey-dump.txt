@@ -1,0 +1,80 @@
+# synthesized (not recorded; see README.md): iw-phy0-ap0-survey-dump.txt
+Survey data from phy0-ap0
+	frequency:			2412 MHz
+	channel active time:		60 ms
+	channel busy time:		9 ms
+	channel receive time:		4 ms
+	channel transmit time:		0 ms
+Survey data from phy0-ap0
+	frequency:			2417 MHz
+	channel active time:		60 ms
+	channel busy time:		9 ms
+	channel receive time:		4 ms
+	channel transmit time:		0 ms
+Survey data from phy0-ap0
+	frequency:			2422 MHz
+	channel active time:		60 ms
+	channel busy time:		9 ms
+	channel receive time:		4 ms
+	channel transmit time:		0 ms
+Survey data from phy0-ap0
+	frequency:			2427 MHz
+	channel active time:		60 ms
+	channel busy time:		9 ms
+	channel receive time:		4 ms
+	channel transmit time:		0 ms
+Survey data from phy0-ap0
+	frequency:			2432 MHz
+	channel active time:		60 ms
+	channel busy time:		9 ms
+	channel receive time:		4 ms
+	channel transmit time:		0 ms
+Survey data from phy0-ap0
+	frequency:			2437 MHz [in use]
+	noise:				-92 dBm
+	channel active time:		4000 ms
+	channel busy time:		800 ms
+	channel receive time:		400 ms
+	channel transmit time:		200 ms
+Survey data from phy0-ap0
+	frequency:			2442 MHz
+	channel active time:		60 ms
+	channel busy time:		9 ms
+	channel receive time:		4 ms
+	channel transmit time:		0 ms
+Survey data from phy0-ap0
+	frequency:			2447 MHz
+	channel active time:		60 ms
+	channel busy time:		9 ms
+	channel receive time:		4 ms
+	channel transmit time:		0 ms
+Survey data from phy0-ap0
+	frequency:			2452 MHz
+	channel active time:		60 ms
+	channel busy time:		9 ms
+	channel receive time:		4 ms
+	channel transmit time:		0 ms
+Survey data from phy0-ap0
+	frequency:			2457 MHz
+	channel active time:		60 ms
+	channel busy time:		9 ms
+	channel receive time:		4 ms
+	channel transmit time:		0 ms
+Survey data from phy0-ap0
+	frequency:			2462 MHz
+	channel active time:		60 ms
+	channel busy time:		9 ms
+	channel receive time:		4 ms
+	channel transmit time:		0 ms
+Survey data from phy0-ap0
+	frequency:			2467 MHz
+	channel active time:		60 ms
+	channel busy time:		9 ms
+	channel receive time:		4 ms
+	channel transmit time:		0 ms
+Survey data from phy0-ap0
+	frequency:			2472 MHz
+	channel active time:		60 ms
+	channel busy time:		9 ms
+	channel receive time:		4 ms
+	channel transmit time:		0 ms

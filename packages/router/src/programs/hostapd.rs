@@ -15,8 +15,21 @@
 //! (`hostapd_cli v2.10`, then a copyright line); both come from one source
 //! package, so it is hostapd's version too. It needs no socket and no root.
 //! [`FIXED_SINCE`] is the oldest hostapd wick writes WPA3 settings for.
+//!
+//! OpenWrt's `hostapd_cli` is a snapshot of hostapd's git tree, so its
+//! version line carries more after the numbers (`hostapd_cli v2.12-devel-
+//! 2025.08.26~ca266cc2`, `v2.11-devel-hostap_2_10-2793-g0a1b2c3`); only
+//! the two numbers count ([`parse_version`], AX6S-12). `hostapd_cli` is not
+//! in OpenWrt's `wpad` package but in `hostapd-utils`, so it may be
+//! missing: [`missing`] says whether an answer means that, and the daemon's
+//! own `hostapd -v` ([`daemon_version`]) gives the version then (AX6S-13).
+//!
+//! What a hostapd build can run is read from its binary ([`build`],
+//! [`Build`]): OpenWrt's `wpad-basic-*` builds leave out 802.11v and
+//! RADIUS (enterprise) and hostapd stops on a line it does not know, so
+//! the job writes only the lines the build holds (AX6S-4).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use wick_core::{Allow, Change, Command, Look};
 
@@ -32,11 +45,94 @@ pub fn version() -> Look {
     Look::command("hostapd_cli", &["-v"])
 }
 
+/// `hostapd -v`: the daemon's own version line, asked when `hostapd_cli`
+/// is missing. hostapd prints it on its error output.
+pub const READ_DAEMON_VERSION: Allow = Allow::Program { program: "hostapd", args: &["-v"] };
+
+pub fn daemon_version() -> Look {
+    Look::command("hostapd", &["-v"])
+}
+
+/// Where the hostapd program is on every board wick runs on (Debian,
+/// Ubuntu and OpenWrt put it in `/usr/sbin`).
+pub const BINARY: &str = "/usr/sbin/hostapd";
+
+/// The configuration keys that exist in hostapd only when the build was
+/// made with the feature: `bss_transition` (802.11v, `CONFIG_WNM_AP`),
+/// `mobility_domain` (802.11r, `CONFIG_IEEE80211R_AP`),
+/// `auth_server_addr` (the RADIUS client Enterprise needs; absent when
+/// built with `CONFIG_NO_RADIUS`) and `sae_pwe` (WPA3). hostapd's reader
+/// stops on a key it does not know ("unknown configuration item"), and
+/// each key's name is in the binary only when the build reads it.
+/// (Which source flag guards which key is read from hostapd's
+/// `config_file.c` from memory: unverified on a board, see the AX6S page.)
+pub const BUILD_KEYS: &[&str] = &["bss_transition", "mobility_domain", "auth_server_addr", "sae_pwe"];
+
+/// `grep -a -o -E 'bss_transition|...' /usr/sbin/hostapd`: each key the
+/// binary holds, one per line (`grep -a` reads the binary as text).
+pub const READ_BUILD: Allow =
+    Allow::Program { program: "grep", args: &["-a", "-o", "-E", "bss_transition|mobility_domain|auth_server_addr|sae_pwe", BINARY] };
+
+/// The question [`READ_BUILD`] allows.
+pub fn build() -> Look {
+    Look::command("grep", &["-a", "-o", "-E", "bss_transition|mobility_domain|auth_server_addr|sae_pwe", BINARY])
+}
+
+/// What the installed hostapd was built with: which of [`BUILD_KEYS`] it
+/// reads.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Build {
+    keys: BTreeSet<String>,
+}
+
+impl Build {
+    /// Read the answer of [`build`]: a [`BUILD_KEYS`] word on each line it
+    /// found; every other line is skipped.
+    pub fn parse(text: &str) -> Build {
+        Build { keys: text.lines().map(str::trim).filter(|line| BUILD_KEYS.contains(line)).map(str::to_string).collect() }
+    }
+
+    /// The build reads this key (one of [`BUILD_KEYS`]).
+    pub fn reads(&self, key: &str) -> bool {
+        self.keys.contains(key)
+    }
+
+    /// 802.11v: `bss_transition`.
+    pub fn has_roaming_help(&self) -> bool {
+        self.reads("bss_transition")
+    }
+
+    /// 802.11r: `mobility_domain`.
+    pub fn has_fast_roaming(&self) -> bool {
+        self.reads("mobility_domain")
+    }
+
+    /// WPA2/WPA3-Enterprise: the RADIUS client lines.
+    pub fn has_enterprise(&self) -> bool {
+        self.reads("auth_server_addr")
+    }
+
+    /// WPA3-Personal: `sae_pwe`.
+    pub fn has_wpa3(&self) -> bool {
+        self.reads("sae_pwe")
+    }
+}
+
+/// An answer that means the program is not installed (the shell's "not
+/// found", the system's "No such file"), as against one that failed
+/// otherwise.
+pub fn missing(why: &str) -> bool {
+    let why = why.to_ascii_lowercase();
+    ["not found", "no such file", "not installed", "cannot find"].iter().any(|words| why.contains(words))
+}
+
 /// What the board printed for this read and the radio's file, by the look that asks: the
 /// simulated machine answers with these (`simulated.rs` gathers every
 /// program's through [`super::RECORDINGS`]).
 pub const RECORDED: &[super::Recorded] = &[
     super::Recorded { asks: version, said: include_str!("../../fixtures/board/hostapd-cli-v.txt") },
+    super::Recorded { asks: daemon_version, said: include_str!("../../fixtures/board/hostapd-v.txt") },
+    super::Recorded { asks: build, said: include_str!("../../fixtures/board/hostapd-build.txt") },
     super::Recorded { asks: || Look::file("/etc/hostapd/wlp3s0.conf"), said: include_str!("../../fixtures/board/hostapd-wlp3s0.conf") },
 ];
 
@@ -61,11 +157,14 @@ impl std::fmt::Display for Version {
     }
 }
 
-/// Read `hostapd_cli v2.10` (the first line that starts so); a `-devel`
-/// or `-rc1` after the numbers is ignored. Anything else is `None`.
+/// Read `hostapd_cli v2.10` or `hostapd v2.10` (the first line that starts
+/// so); whatever follows the two numbers is ignored: `-devel`, `-rc1`, a
+/// git description (`-hostap_2_10-2793-g0a1b2c3`) or OpenWrt's snapshot
+/// date and commit (`-devel-2025.08.26~ca266cc2`). Anything else is
+/// `None`.
 pub fn parse_version(text: &str) -> Option<Version> {
-    let line = text.lines().map(str::trim).find(|l| l.starts_with("hostapd_cli v"))?;
-    let numbers = line.strip_prefix("hostapd_cli v")?;
+    let line = text.lines().map(str::trim).find(|l| l.starts_with("hostapd_cli v") || l.starts_with("hostapd v"))?;
+    let numbers = line.split_once(" v")?.1;
     let numbers = numbers.split(|c: char| !(c.is_ascii_digit() || c == '.')).next()?;
     let mut parts = numbers.split('.');
     let major = parts.next()?.parse().ok()?;
